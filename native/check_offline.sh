@@ -28,3 +28,19 @@ for suite in classic modern death-knight-v1 offline-standard-pools-v1 standard-s
 done
 test "$games" -eq 2250
 diff -qr "$run/ref/tests/goldens/pools" "$run/native/tests/goldens/pools"
+
+# 固定种子的断言依赖旧版随机池。与本次模拟生成的池分开校验，避免重录历史基准。
+cd "$run/native"
+ln -s "$root/fasterstone/engine" engine
+ln -s "$root/fasterstone/tests/engine-proof" tests/engine-proof
+pool=tests/goldens/pools/29ea592977fe61745aacb70dfe5f511ab240e9b051df570bdb2495b7b704b4d0.xml
+if [[ -f "$root/fasterstone/$pool" ]]; then
+    cp "$root/fasterstone/$pool" "$pool"
+else
+    curl -fsSL --retry 2 -o "$pool" "https://raw.githubusercontent.com/KeyStarr/SoloStone/8f586547d7b5050a39c3f19c9685c47c98913b07/$pool"
+fi
+echo f4b528f0ab868fd10125f925a1b29e96a9a53f5281f7b293ea4aedf3945ceebb > "$pool.sha256"
+echo "$(cat "$pool.sha256")  $pool" | sha256sum -c -
+for suite in clone events standard-sets; do
+    env -i PATH=/usr/bin:/bin HOME="$run" "$bin/EngineProof" "--$suite-only"
+done

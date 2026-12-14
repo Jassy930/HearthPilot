@@ -34,4 +34,3 @@ offline:
 check-offline: offline
 	cd .. && dotnet build exp/Experiment.csproj -c Release
 	bash check_offline.sh
-	cd ../fasterstone && env -i PATH=/usr/bin:/bin HOME="$$HOME" "$(CURDIR)/build/offline/EngineProof" --standard-sets-only
