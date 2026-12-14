@@ -281,17 +281,24 @@ internal static partial class TurnValueExperiment
     }
 
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Card, AutoPrintedCard> AutoPrinted = new();
-    private static AutoPrintedCard PrintedFor(Card card) => card == null ? null :
-        AutoPrinted.GetValue(card, static definition => new AutoPrintedCard(definition));
+    private static AutoPrintedCard PrintedFor(Card card)
+    {
+        if (card == null) return null;
+        var printed = CanonicalPrinted(card.InternId, card.Id);
+        // 组合或复制产生的定义可能同名但属性不同，只有原对象能共用卡表缓存。
+        return ReferenceEquals(printed?.Definition, card) ? printed :
+            AutoPrinted.GetValue(card, static definition => new AutoPrintedCard(definition));
+    }
     private static AutoPrintedCard[] AutoPrintedById = new AutoPrintedCard[1024];
     private static readonly object AutoPrintedSync = new();
 
-    private static AutoPrintedCard CanonicalPrinted(FairCard card)
+    private static AutoPrintedCard CanonicalPrinted(FairCard card) => CanonicalPrinted(card.CardInternId, card.CardId);
+
+    private static AutoPrintedCard CanonicalPrinted(int id, string cardId)
     {
-        int id = card.CardInternId;
+        if (id == 0) return null;
         var table = Volatile.Read(ref AutoPrintedById);
         if (id < table.Length && Volatile.Read(ref table[id]) is { } hit) return hit;
-        if (id == 0) return null;
         lock (AutoPrintedSync)
         {
             table = AutoPrintedById;
@@ -301,7 +308,9 @@ internal static partial class TurnValueExperiment
                 Volatile.Write(ref AutoPrintedById, table);
             }
             if (table[id] is { } existing) return existing;
-            var feature = PrintedFor(TryCard(card.CardId));
+            var definition = TryCard(cardId);
+            if (definition == null) return null;
+            var feature = new AutoPrintedCard(definition);
             Volatile.Write(ref table[id], feature);
             return feature;
         }
@@ -582,8 +591,8 @@ internal static partial class TurnValueExperiment
         bool ReusableToken(FairCard card, IPlayable entity, bool inHand = false) => cache != null &&
             entity is not (null or Unknown) && (entity.AppliedEnchantments?.Count ?? 0) == 0 &&
             (!inHand || entity.Card is { ConsumesHistory: false } definition && !PoweredUp.HasCondition(definition)) &&
-            !card.HasStoredSpell && entity.Card?.Id != "MEND_046t" &&
-            PayloadRules.Entries(entity, 1).FirstOrDefault() == null && card.Held == null &&
+            // ExtractComponents 只为 MEND_046t 读取键 1 的存储项，其他牌无须扫描实体表。
+            !card.HasStoredSpell && entity.Card?.Id != "MEND_046t" && card.Held == null &&
             PrintedFor(entity.Card).OldGodAbilities.Length == 0 &&
             entity[GameTag.MODULAR_ENTITY_PART_1] == 0 && entity[GameTag.MODULAR_ENTITY_PART_2] == 0 &&
             entity[AssembleRules.FirstHalf] == 0 && entity[AssembleRules.SecondHalf] == 0;

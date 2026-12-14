@@ -34,6 +34,12 @@ internal static partial class TurnValueExperiment
         Assert(Cards.FromId(titanBane).Cost == 9, "Y'Shaarj should cost 9");
         Assert(Cards.FromId(improvisor).Health == 3, "Tricksy Improviser should have 3 Health");
         Assert(Cards.FromId(brute).Cost == 3, "C'thrax Brute should cost 3");
+        var original = Cards.FromId(yeti);
+        var altered = original.Clone();
+        altered.Tags[GameTag.DURABILITY] = 7;
+        Assert(PrintedFor(altered).Durability == 7 && PrintedFor(original).Durability == 0 &&
+            ReferenceEquals(PrintedFor(original), CanonicalPrinted(original.InternId, original.Id)),
+            "printed features must separate modified copies sharing a card ID");
         var goliath = Build(Request("ROGUE", [Hand(aqir)], [yeti, crocolisk, yeti]));
         Play(goliath, goliath.Player1.HandZone.Single().Id);
         Assert(goliath.Player1.HandZone.Count == 2 && goliath.Player1.DeckZone.Count == 1,
