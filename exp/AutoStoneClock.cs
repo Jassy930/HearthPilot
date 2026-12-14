@@ -181,7 +181,7 @@ internal static partial class TurnValueExperiment
             (cards[i], cards[j]) = (cards[j], cards[i]);
         }
         for (int i = 0; i < slots.Length; i++)
-            ReplaceUnknown(null, own.Game, own, slots[i], cards[i]);
+            FairBotState.ReplaceUnknown(own.Game, own, slots[i], cards[i]);
     }
 
     private static int ClockRollout(Game game, int seat, ImportedDeck ownDeck, int seed, bool gold,

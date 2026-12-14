@@ -1,34 +1,10 @@
-using System.Linq.Expressions;
-using System.Reflection;
 using SabberStoneCore.Enums;
 using SabberStoneCore.Model;
 using SabberStoneCore.Tasks.PlayerTasks;
 
 internal static partial class TurnValueExperiment
 {
-    private static class BeamRandom
-    {
-        public static readonly Func<Game, long> DrawCount;
-
-        static BeamRandom()
-        {
-            try
-            {
-                var random = typeof(Game).GetProperty("Random", BindingFlags.Instance | BindingFlags.NonPublic);
-                if (random?.PropertyType != typeof(Util.DeepCloneableRandom) || random.GetGetMethod(true) == null)
-                    throw new MissingMemberException("Game.Random is not a readable DeepCloneableRandom property.");
-                var game = Expression.Parameter(typeof(Game), "game");
-                var count = Expression.Property(Expression.Property(game, random), nameof(Util.DeepCloneableRandom.DrawCount));
-                DrawCount = Expression.Lambda<Func<Game, long>>(count, game).Compile();
-            }
-            catch (Exception error) when (error is not OutOfMemoryException)
-            {
-                throw new InvalidOperationException("beam_ev could not bind the engine RNG counter Game.Random.DrawCount.", error);
-            }
-        }
-    }
-
-    private static long GetRngDrawCount(Game game) => BeamRandom.DrawCount(game);
+    private static long GetRngDrawCount(Game game) => game.Random.DrawCount;
 
     private static bool BeamStepIsRandom(Game before, Game after, int actor)
     {

@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using SabberStoneCore.Enums;
@@ -344,7 +343,7 @@ internal static partial class TurnValueExperiment
         foreach (var slot in enemy.HandZone.Concat(enemy.DeckZone).ToArray())
         {
             var replacement = primary.Main.First(card => card.Id != slot.Card.Id && !card.ChooseOne);
-            ReplaceUnknown(null, changed, enemy, slot, replacement.Id);
+            FairBotState.ReplaceUnknown(changed, enemy, slot, replacement.Id);
         }
         enemy.DeckCards.Clear();
         enemy.DeckCards.AddRange(primary.Main);
@@ -440,11 +439,11 @@ internal static partial class TurnValueExperiment
                 if (captureBeforeEndLog) beforeEndLog = trace.Log(seat).Clone();
             }
             // The engine snapshots suspended choices and cannot serialize an external event subscriber.
-            long draws = SrbRandom(game).DrawCount;
+            long draws = GetRngDrawCount(game);
             stochastic |= task.Controller.Choice != null;
             var evt = pass ? (AutoEventLog.PendingEvent?)null : replyLog.Before(game, task);
             ComboApply(game, trace, legal, task);
-            stochastic |= SrbRandom(game).DrawCount != draws || game.Player1.Choice != null || game.Player2.Choice != null;
+            stochastic |= GetRngDrawCount(game) != draws || game.Player1.Choice != null || game.Player2.Choice != null;
             if (evt != null) replyLog.After(game, evt);
             if (game.State != State.COMPLETE) trace.BeforeDecision(game);
             if (pass && !allowMultiplePasses && actions.Count != length) return null;
@@ -453,9 +452,6 @@ internal static partial class TurnValueExperiment
         if (game.State != State.COMPLETE && game.CurrentPlayer.PlayerId == seat) return null;
         return new SrbEndpoint(game, trace, beforeEnd, beforeDeck, replyLog, actions.ToArray(), stochastic, beforeEndLog);
     }
-
-    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_Random")]
-    private static extern Util.DeepCloneableRandom SrbRandom(Game game);
 
     private static string SrbPlanKey(SrbEndpoint endpoint, int seat) => ComboStateKey(endpoint.Game, seat) +
         (endpoint.BeforeEnd == null ? "" : ":" + ComboStateKey(endpoint.BeforeEnd, seat));

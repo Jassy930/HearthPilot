@@ -88,7 +88,7 @@ internal sealed record ImportedDeck(string Label, string Name, FormatType Format
             FormatType = first.Format, PoolFormat = GenerationFormat.Standard, EnableCorpses = true,
             StartPlayer = 1, Shuffle = true, RandomSeed = seed, SkipMulligan = false, History = true, Logging = false
         };
-        ExperimentMeta.UseManifest(config, meta.Manifest);
+        config.ReplayPools = meta.Manifest;
         var game = new Game(config);
         game.StartGame();
         return game;

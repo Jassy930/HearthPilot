@@ -341,7 +341,7 @@ internal static partial class TurnValueExperiment
             RandomSeed = Math.Max(1, req.Turn * 97 + req.OwnHand.Length * 13),
             SkipMulligan = false, History = true, Logging = false
         };
-        ExperimentMeta.UseManifest(config, meta.Manifest);
+        config.ReplayPools = meta.Manifest;
         var game = new Game(config);
         game.StartGame();
         game.Process(ChooseTask.Mulligan(game.Player1, new List<int>()));

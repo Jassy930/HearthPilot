@@ -1,7 +1,6 @@
 extern alias simulator;
 
 using System.Diagnostics;
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using SabberStoneCore.Enums;
 using SabberStoneCore.Model;
@@ -396,7 +395,7 @@ internal static partial class TurnValueExperiment
             int index = random.Next(pool.Count == 0 ? fallback.Length : pool.Count);
             string id = pool.Count == 0 ? fallback[index] : pool[index];
             if (pool.Count != 0) pool.RemoveAt(index);
-            ReplaceUnknown(null, game, actor, slot, id);
+            FairBotState.ReplaceUnknown(game, actor, slot, id);
         }
     }
 
@@ -634,8 +633,4 @@ internal static partial class TurnValueExperiment
     {
         if (!Simulation.Process(game, task)) throw new InvalidOperationException("Engine rejected a legal action.");
     }
-
-    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "ReplaceUnknown")]
-    private static extern void ReplaceUnknown(FairBotState _, Game game, Controller player, IPlayable old, string cardId,
-        int deckPosition = -1);
 }

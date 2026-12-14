@@ -1,6 +1,4 @@
-using System.Runtime.CompilerServices;
 using System.Xml.Linq;
-using SabberStoneCore.Config;
 using SabberStoneCore.Model;
 
 internal sealed class ExperimentMeta(OfflinePoolPolicy policy)
@@ -39,16 +37,10 @@ internal sealed class ExperimentMeta(OfflinePoolPolicy policy)
                 : knownSets.Contains(set) || knownExtras.Contains(cardId) ? "Inactive" : "Past";
             card.SetAttributeValue("scope", scope);
         }
-        return new ExperimentMeta(ParsePolicy(null, catalog));
+        return new ExperimentMeta(OfflinePoolPolicy.Parse(catalog));
     }
 
     private static HashSet<string> Values(IEnumerable<XElement> metas, string element, string attribute) =>
         metas.SelectMany(meta => meta.Elements(element)).Select(row => (string)row.Attribute(attribute))
             .ToHashSet(StringComparer.Ordinal);
-
-    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "Parse")]
-    private static extern OfflinePoolPolicy ParsePolicy(OfflinePoolPolicy _, XDocument catalog);
-
-    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "set_ReplayPools")]
-    internal static extern void UseManifest(GameConfig config, OfflinePoolManifest manifest);
 }

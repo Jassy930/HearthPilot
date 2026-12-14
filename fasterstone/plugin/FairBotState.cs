@@ -2020,7 +2020,7 @@ public sealed class FairBotState
         { _entities = roots.ToArray(); _count = _entities.Length; }
     }
 #endif
-    private static void ReplaceUnknown(EngineGame game, EngineController player, IPlayable old, string cardId, int deckPosition = -1)
+    internal static void ReplaceUnknown(EngineGame game, EngineController player, IPlayable old, string cardId, int deckPosition = -1)
     {
         var card = Cards.FromId(cardId);
         if (card == null || card.Type == CardType.INVALID) throw new ArgumentException("Unknown sampled card: " + cardId);

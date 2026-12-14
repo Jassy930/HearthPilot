@@ -890,13 +890,13 @@ internal static partial class TurnValueExperiment
             var game = TigerFixture(6);
             var root = Fair(game, 1, 0);
             var after = root.Apply(BotAction.From(Pass(game)));
-            long beforeCount = BeamRandom.DrawCount(root.FingerprintGame);
-            long afterCount = BeamRandom.DrawCount(after.FingerprintGame);
+            long beforeCount = GetRngDrawCount(root.FingerprintGame);
+            long afterCount = GetRngDrawCount(after.FingerprintGame);
             Require(afterCount == beforeCount + 1 && BeamStepIsRandom(root.FingerprintGame, after.FingerprintGame, 1),
                 $"The real BE_999 trigger did not increment the compiled RNG counter by one ({beforeCount} -> {afterCount}).");
             var reset = after.FingerprintGame.CloneExact();
             reset.SetRandomSeed(89);
-            Require(BeamRandom.DrawCount(reset) == 0 && BeamStepIsRandom(after.FingerprintGame, reset, 1),
+            Require(GetRngDrawCount(reset) == 0 && BeamStepIsRandom(after.FingerprintGame, reset, 1),
                 "A decrease in the RNG counter was missed.");
         });
 
@@ -1004,7 +1004,7 @@ internal static partial class TurnValueExperiment
             var afterDraw = Enumerable.Range(0, 16).Select(w => AutoSearchTasks(Fair(game, seed, w, explicitDeck).Apply(draw))).ToArray();
             int matches = afterDraw.Count(tasks => tasks.Any(t => BotAction.From(t).Equals(wisp)));
             int wispWorlds = afterDraw.Count(tasks => tasks.Any(t => t.Source?.Card.Id == "CS2_231"));
-            Require(BeamRandom.DrawCount(root.FingerprintGame) == BeamRandom.DrawCount(drawn.FingerprintGame) &&
+            Require(GetRngDrawCount(root.FingerprintGame) == GetRngDrawCount(drawn.FingerprintGame) &&
                 BeamStepIsRandom(root.FingerprintGame, drawn.FingerprintGame, 1),
                 "Own-deck uncertainty was missed when the engine RNG counter stayed unchanged.");
             var model = new BeamVerifyEvaluator

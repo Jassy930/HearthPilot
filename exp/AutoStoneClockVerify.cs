@@ -525,7 +525,7 @@ internal static partial class TurnValueExperiment
             foreach (var slot in slots)
             {
                 string replacement = primary.Main.First(card => card.Id != slot.Card.Id && !card.ChooseOne).Id;
-                ReplaceUnknown(null, game, foe, slot, replacement);
+                FairBotState.ReplaceUnknown(game, foe, slot, replacement);
             }
             if (field == ClockHidden.Deck)
             {

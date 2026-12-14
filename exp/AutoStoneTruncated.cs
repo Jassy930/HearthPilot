@@ -165,7 +165,7 @@ internal static partial class TurnValueExperiment
             var changed = game.CloneExact(history: true);
             var enemy = Seat(changed, 3 - seat);
             var replacement = own.Main.First(card => card.Id != enemy.HandZone[0].Card.Id);
-            ReplaceUnknown(null, changed, enemy, enemy.HandZone[0], replacement.Id);
+            FairBotState.ReplaceUnknown(changed, enemy, enemy.HandZone[0], replacement.Id);
             enemy.DeckCards.Clear();
             enemy.DeckCards.AddRange(own.Main);
             var first = SrbFair(game, seat, 17, trace.Ledger(seat));

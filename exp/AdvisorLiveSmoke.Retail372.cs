@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using SabberStoneCore.Actions;
 using SabberStoneCore.Config;
 using SabberStoneCore.Enchants;
@@ -969,7 +968,7 @@ internal static partial class TurnValueExperiment
             return game;
         }
 
-        Game Restore(Game game) => RestoreRetail372Snapshot(null, game.SaveSnapshot(), meta.Manifest);
+        Game Restore(Game game) => Game.LoadSnapshotWithPools(game.SaveSnapshot(), meta.Manifest);
 
         static AdvisorRequest Request(string heroClass, LiveHandCardDto[] hand, string[] deck = null) => new()
         {
@@ -1004,8 +1003,4 @@ internal static partial class TurnValueExperiment
             if (!condition) throw new InvalidOperationException($"37.2.2 Standard smoke: {reason}");
         }
     }
-
-    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "LoadSnapshotWithPools")]
-    private static extern Game RestoreRetail372Snapshot(Game _, byte[] data,
-        OfflinePoolManifest pools, GameConfig config = null);
 }

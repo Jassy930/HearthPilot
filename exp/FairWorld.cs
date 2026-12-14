@@ -95,7 +95,7 @@ internal static partial class TurnValueExperiment
             int index = random.Next(pool.Count);
             string id = pool[index];
             pool.RemoveAt(index);
-            ReplaceUnknown(null, game, actor, slot, id);
+            FairBotState.ReplaceUnknown(game, actor, slot, id);
         }
     }
 }
