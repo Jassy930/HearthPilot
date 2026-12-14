@@ -30,10 +30,15 @@ internal static partial class TurnValueExperiment
         public FrozenDictionary<string, double> MustKillBonus { get; init; }
     }
 
-    private sealed class TwoLayerPlanBook
+    private sealed partial class TwoLayerPlanBook
     {
         private sealed record Document(int SchemaVersion, TwoLayerThreat[] GlobalMustKillThreats,
             Dictionary<string, TwoLayerDeckPlan> Decks);
+
+        [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.SnakeCaseLower,
+            GenerationMode = JsonSourceGenerationMode.Metadata)]
+        [JsonSerializable(typeof(Document))]
+        private sealed partial class PlanJson : JsonSerializerContext { }
 
         private static readonly ConcurrentDictionary<string, Lazy<TwoLayerPlanBook>> Books =
             new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
@@ -43,8 +48,7 @@ internal static partial class TurnValueExperiment
         private TwoLayerPlanBook(string path)
         {
             using var stream = File.OpenRead(path);
-            var document = JsonSerializer.Deserialize<Document>(stream,
-                new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower });
+            var document = JsonSerializer.Deserialize(stream, PlanJson.Default.Document);
             if (document is not { SchemaVersion: 1, GlobalMustKillThreats: not null, Decks: not null })
                 throw new ArgumentException($"Invalid deck_plans schema in '{path}'. Expected schema_version 1.");
             GlobalMustKillBonus = document.GlobalMustKillThreats.ToFrozenDictionary(x => x.CardId, x => x.Bonus,
