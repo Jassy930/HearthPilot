@@ -87,7 +87,8 @@ internal static partial class TurnValueExperiment
         private byte[] Request(Action<BinaryWriter> encode)
         {
             ObjectDisposedException.ThrowIf(disposed != 0, this);
-            using var frame = new MemoryStream();
+            var frame = stepCaches?.Value.Frame ?? new MemoryStream();
+            frame.SetLength(0);
             frame.Position = sizeof(uint);
             using (var writer = new BinaryWriter(frame, Encoding.UTF8, leaveOpen: true)) encode(writer);
             long length = frame.Length - sizeof(uint);
@@ -174,14 +175,14 @@ internal static partial class TurnValueExperiment
         private static int VocabId(Dictionary<string, int> ids, string cardId) =>
             string.IsNullOrEmpty(cardId) ? 0 : ids.GetValueOrDefault(cardId);
 
-        private static void WriteFloats(BinaryWriter writer, float[] values, int count, bool bulk = false)
+        private static void WriteFloats(BinaryWriter writer, float[] values, int count)
         {
             if (values.Length != count) throw new InvalidDataException($"Expected {count} floats.");
-            if (bulk && BitConverter.IsLittleEndian) writer.Write(MemoryMarshal.AsBytes(values.AsSpan()));
+            if (BitConverter.IsLittleEndian) writer.Write(MemoryMarshal.AsBytes(values.AsSpan()));
             else foreach (float value in values) writer.Write(value);
         }
 
-        private static void WriteStateFields(BinaryWriter w, AutoState state, Dictionary<string, int> ids, bool bulk = false)
+        private static void WriteStateFields(BinaryWriter w, AutoState state, Dictionary<string, int> ids)
         {
             void WriteCounts(CountAtom[] items)
             {
@@ -190,14 +191,14 @@ internal static partial class TurnValueExperiment
                 foreach (var item in items) w.Write((float)item.Count);
             }
 
-            WriteFloats(w, state.Dense128, AutoDenseDim, bulk);
+            WriteFloats(w, state.Dense128, AutoDenseDim);
             WriteCounts(state.OwnDeck);
             WriteCounts(state.OppPlayed);
             w.Write(state.Tokens.Length);
             foreach (var token in state.Tokens) w.Write(VocabId(ids, token.CardId));
             foreach (var token in state.Tokens) w.Write((byte)token.Zone);
             foreach (var token in state.Tokens) w.Write((byte)token.Slot);
-            foreach (var token in state.Tokens) WriteFloats(w, token.Attrs, AutoTokAttrDim, bulk);
+            foreach (var token in state.Tokens) WriteFloats(w, token.Attrs, AutoTokAttrDim);
             foreach (var token in state.Tokens)
                 for (int i = 0; i < AutoMaxComp; i++)
                     w.Write(token.CompIds is { } components && i < components.Length ? VocabId(ids, components[i]) : 0);
@@ -349,13 +350,13 @@ internal static partial class TurnValueExperiment
             var misses = new List<(StepRowKey Key, int Index, int ActionCount)>();
             int cacheHits = 0, batchHits = 0;
             long originalLength = 4, expectedFloats = 0;
-            using var scratch = new MemoryStream();
-            using var writer = new BinaryWriter(scratch);
+            var scratch = cache.Scratch;
+            using var writer = new BinaryWriter(scratch, Encoding.UTF8, leaveOpen: true);
             for (int i = 0; i < states.Length; i++)
             {
                 int eventCount = ValidateOmittedHistory(eventHistories[i], ids);
                 scratch.SetLength(0);
-                WriteStateFields(writer, states[i], ids, bulk: true);
+                WriteStateFields(writer, states[i], ids);
                 writer.Write(0);
                 WriteActions(writer, actionSets[i], ids);
                 originalLength += scratch.Length + eventCount * WireEventBytes;
@@ -437,6 +438,8 @@ internal static partial class TurnValueExperiment
             private sealed record Entry(StepRowKey Key, (float, float[]) Result, int PayloadBytes);
             private readonly Dictionary<StepRowKey, LinkedListNode<Entry>> entries = new();
             private readonly LinkedList<Entry> recent = new();
+            // 每条连接同步收发。缓存只持有未命中行的独立副本。
+            public readonly MemoryStream Frame = new(), Scratch = new();
             private int payloadBytes;
             public long Batches, Rows, CacheHits, BatchHits, ServerRows;
 

@@ -39,7 +39,7 @@ namespace SabberStoneCore.CardSets.Client.Sets
             }) };
         }
         private static int Budget(IPlayable source)=>6+source.Game.HistoryFacts.Query.CompletedPlays()
-            .Where(f=>f.ControllerId==source.Controller.Id && f.DefinitionKnown).Sum(f=>f.Definition.Materialize()[GameTag.COST_BLOOD]);
+            .Where(f=>f.ControllerId==source.Controller.Id && f.DefinitionKnown).Sum(f=>f.Definition.ReadDefinition()[GameTag.COST_BLOOD]);
         [StandardCard("BE_287e",130637)]
         internal static void Boon(Card card)
         { card.Implemented=true;card.Power=new Power { Enchant=new Enchant(Effects.Health_N(1)) }; }
