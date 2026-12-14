@@ -1,6 +1,7 @@
 CXXFLAGS ?= -O3 -std=c++20 -Wall -Wextra
 CUDA_HOME ?= /usr/local/cuda
 AOT_CC ?= clang
+CPP_SOURCE ?= $(if $(wildcard ../compile.sh),..)
 
 build/matchups: matchups.cpp
 	mkdir -p build
@@ -41,9 +42,13 @@ sampler: build/matchups build/check_matchups build/policy_server cpp
 
 cpp:
 	mkdir -p build
-	set -e; out=$$(mktemp -d "$(CURDIR)/build/il2cxx.XXXXXXXX"); \
-		echo "C++ sources: $$out"; \
-		bash il2cxx/generate.sh "$$out"; \
+	set -e; if test -n "$(CPP_SOURCE)"; then \
+			out=$$(realpath "$(CPP_SOURCE)"); \
+		else \
+			out=$$(mktemp -d "$(CURDIR)/build/il2cxx.XXXXXXXX"); \
+			echo "C++ sources: $$out"; \
+			bash il2cxx/generate.sh "$$out"; \
+		fi; \
 		bash "$$out/compile.sh"; \
 		ln -sfnT "$$out/bin" build/cpp
 

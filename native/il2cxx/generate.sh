@@ -23,7 +23,8 @@ cp native/il2cxx/{compile.sh,IL2CXX-LICENSE} "$out/"
 
 mkdir "$out/sources"
 for project in exp/Experiment.csproj fasterstone/tests/engine-proof/EngineProof.csproj; do
-    dotnet build "$project" -c Release -p:HearthPilotSources="$out/sources" \
+    # 让 CallerFilePath 记录相对路径，异机运行源码检查时不能回读构建机的文件。
+    dotnet build "$project" -c Release --no-incremental -p:PathMap="$PWD=." -p:HearthPilotSources="$out/sources" \
         -p:CustomAfterMicrosoftCommonTargets="$PWD/native/il2cxx/SourceList.targets"
 done
 

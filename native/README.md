@@ -21,6 +21,28 @@ bash native/check_offline.sh native/build/cpp
 
 C++ 版本使用 [BDWGC](https://www.hboehm.info/gc/) 管理内存，沿用 Recyclone 的引用槽布局。[gc_engine.h](il2cxx/gc_engine.h) 负责线程注册、静态根、终结器和小对象批量分配。构建仍以现有 C# 源码为输入，并静态链接 .NET 发布的 POSIX、国际化、加密和压缩等原生 C 库。运行机需要 libgc、ICU 和 OpenSSL，采样不需要 CLR、JIT、.NET GC 或 Python 解释器。生成器对反射、开放泛型、事件、委托、快照和序列化的适配见 [engine.patch](il2cxx/engine.patch)。
 
+## 在没有 .NET SDK 的机器上重编
+
+从已完成转译的 Git 工作树打包。三份程序的 C++ 源码、五个 Linux x86-64 原生静态库、授权文件、公开数据和采样工具随包带走。导出的模型和第三方系统依赖单独准备。无需在目标机重复转译。
+
+```sh
+bash native/il2cxx/bundle.sh > HearthPilot-cpp.tar.gz
+mkdir HearthPilot-cpp
+tar -xzf HearthPilot-cpp.tar.gz -C HearthPilot-cpp
+cd HearthPilot-cpp
+CC=clang-18 CXX=clang++-18 make -C native cpp
+```
+
+解包目录会直接调用根目录的 `compile.sh`。也可在原工作树指定 `CPP_SOURCE=/绝对路径/HearthPilot-cpp` 复用这份源码。上面的 `cpp` 编译模拟器、搜索和验证程序。有 CUDA 和 LibTorch 的目标机可将最后一行的 `cpp` 目标换为 `sampler` 同时编译配对、推理和校验工具。包内不含 C#、托管程序集、Python 脚本或模型。可以直接运行以下离线检查。
+
+```sh
+native/build/cpp/Experiment client-wire-verify
+native/build/cpp/Experiment autostone-beam-ev-verify
+native/build/cpp/EngineProof --runtime-only
+```
+
+`EngineProof --untouchable-only` 和 `--reprint-identity-only` 要扫描原始 C#，请在对应 Git 工作树的 `fasterstone/` 下启动这份二进制。与普通版进行整库比较时，在已编译普通版的仓库根目录运行 `bash native/check_offline.sh /绝对路径/HearthPilot-cpp/bin`。
+
 ## 一次运行配对、采样和校验
 
 在仓库根目录执行。除了上述构建依赖，还需要 simdjson 开发包（Ubuntu 的 `libsimdjson-dev`），以及[导出和对照](#导出和对照)中配置的 `LIBTORCH`、CUDA Toolkit 和 `policy.pt`。首次可直接用 `sampler` 构建全部采样程序。已用 `cpp` 或 `check-cpp` 完成转译时，只需构建后三个工具。
@@ -36,6 +58,8 @@ bash native/sample.sh native/build/policy/policy.pt data/r12a-7010000 100 701000
 后五个数依次为热门牌组数、起始种子、种子数、进程数、每进程并发。后两个数可省略，默认 8 个进程、每进程 6 路，进程数最多为种子数。把 `100` 换成 `10` 即可从前十抽牌。示例的 256 个种子生成 512 局，每对交换先后手。输出目录必须是新目录。
 
 脚本启动专用的本机推理服务，预热两局，再用双方同权重、Gumbel K16、`group_k=1` 采样。它保留排表 `plan.json`、分片 `rollout-*.jsonl` 和日志。计时文件 `elapsed` 以秒为单位，从启动分片进程计至全部写完。用 `check_matchups` 校验后输出 `checked.json`，命令成功后再把分片交给训练。退出时关闭本次启动的服务。
+
+K16 指常规预算 `rollout_k=16`。原搜索器在可能当回合获胜时会把预算提高到 `lethal_k=64`。这一逻辑在 `lethal_ms=0` 时仍然生效。搜索也可能提前结束。`checked.json` 中的 `search_steps` 统计至少有一次搜索访问的多动作决策，`search_visits` 累加这些决策实际记录的访问次数。存在零访问的多动作决策时，另列 `zero_visit_steps`。
 
 分机部署时，采样目录只需保留 `native/sample.sh`、热门牌组 TSV、`native/build/{matchups,check_matchups,policy_server,cpp/Experiment}` 和 `exp/standard-decks-v3722.json`（预热用）。复制时跟随 `build/cpp` 符号链接。另备导出模型和动态库，包括 LibTorch、CUDA、simdjson、libgc、ICU 和 OpenSSL。用 `ldd` 检查目标机上的链接路径。
 
