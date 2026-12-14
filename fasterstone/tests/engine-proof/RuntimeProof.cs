@@ -41,6 +41,13 @@ internal static class RuntimeProof
         var args = Environment.GetCommandLineArgs();
         CheckArithmetic(args.Length);
         CheckRoots();
+        var literal = "开\0局🃏";
+        var copy = new string(literal.ToCharArray());
+        Core2026Proof.Check(ReferenceEquals("", string.Empty) && !ReferenceEquals(copy, literal) &&
+            ReferenceEquals(string.IsInterned(copy), literal) && ReferenceEquals(string.Intern(copy), literal),
+            "interned UTF-16 literal");
+        Expect<ArgumentNullException>(() => string.Intern(null));
+        Expect<ArgumentNullException>(() => string.IsInterned(null));
         Core2026Proof.Check(!typeof(Order).IsPrimitive && typeof(int).IsPrimitive &&
             !typeof(List<Order[]>).IsVisible && typeof(List<string>).IsVisible &&
             typeof(List<string>).GetDefaultMembers().Single() is PropertyInfo { Name: "Item" },
@@ -58,6 +65,10 @@ internal static class RuntimeProof
 
         Func<int> first = () => args.Length;
         Func<int> last = Answer;
+        Expect<PlatformNotSupportedException>(() => first.BeginInvoke(null, null));
+        Expect<PlatformNotSupportedException>(() => first.EndInvoke(null));
+        var pattern = new System.Text.RegularExpressions.Regex(@"^值=(\d+)$", System.Text.RegularExpressions.RegexOptions.Compiled);
+        Core2026Proof.Check(pattern.Match("值=19").Groups[1].Value == "19", "compiled regex or interpreter fallback");
         Core2026Proof.Check((first + last).Method.Name == nameof(Answer) &&
             (last + first).Target == first.Target && !(last + first).Method.IsStatic,
             "multicast delegate reports its last method and target");
