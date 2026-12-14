@@ -36,7 +36,9 @@ check-offline: offline
 	cd .. && dotnet build fasterstone/tests/engine-proof/EngineProof.csproj -c Release
 	bash check_offline.sh
 
-.PHONY: cpp check-cpp
+.PHONY: cpp check-cpp sampler
+sampler: build/matchups build/check_matchups build/policy_server cpp
+
 cpp:
 	mkdir -p build
 	set -e; out=$$(mktemp -d "$(CURDIR)/build/il2cxx.XXXXXXXX"); \

@@ -1,6 +1,6 @@
 # HSGuru 离线自博弈
 
-Linux x86-64 上可用 C++20 配对、CUDA 推理和校验轨迹。NativeAOT 编译整个离线规则库、模拟器、搜索与轨迹写入，不按热门牌表删减规则。准备好可执行文件、依赖库和模型后，采样机可以不安装 dotnet 和 Python 解释器。规则与搜索的源码仍是 C#，可执行文件包含 .NET 运行时组件和 GC。模型导出、对照测试和 ExIt 训练仍需 Python。
+Linux x86-64 的采样入口使用 C++20 生成配对、模拟对局、搜索、写出并校验轨迹，使用 C++ 和 CUDA 执行推理。构建读取整库 C# 源码，牌表只决定采样分布。采样机无需安装 .NET 或 Python。模型导出、Python 对照测试和 ExIt 训练另行执行。
 
 实测吞吐、搜索预算、独立评测与已知限制见[实验记录](RESULTS.md)。
 
@@ -21,9 +21,25 @@ bash native/check_offline.sh native/build/cpp
 
 C++ 版本使用 [BDWGC](https://www.hboehm.info/gc/) 管理内存，沿用 Recyclone 的引用槽布局。[gc_engine.h](il2cxx/gc_engine.h) 负责线程注册、静态根、终结器和小对象批量分配。构建仍以现有 C# 源码为输入，并静态链接 .NET 发布的 POSIX、国际化、加密和压缩等原生 C 库。运行机需要 libgc、ICU 和 OpenSSL，采样不需要 CLR、JIT、.NET GC 或 Python 解释器。生成器对反射、开放泛型、事件、委托、快照和序列化的适配见 [engine.patch](il2cxx/engine.patch)。
 
-这是实验入口。下文的采样命令可将 `engine` 改为 `native/build/cpp/Experiment` 做对照。完整回归和速度验收通过前，保留 NativeAOT 作为默认入口。
+## 一次运行配对、采样和校验
 
-## 构建和对照整套离线引擎
+在仓库根目录执行。除了上述构建依赖，还需要 simdjson 开发包（Ubuntu 的 `libsimdjson-dev`），以及[导出和对照](#导出和对照)中配置的 `LIBTORCH`、CUDA Toolkit 和 `policy.pt`。首次可直接用 `sampler` 构建全部采样程序。已用 `cpp` 或 `check-cpp` 完成转译时，只需构建后三个工具。
+
+```sh
+CC=clang-18 CXX=clang++-18 make -C native sampler
+# 已有 native/build/cpp 时执行这条增量构建命令
+make -C native build/matchups build/policy_server build/check_matchups
+mkdir -p data
+bash native/sample.sh native/build/policy/policy.pt data/r12a-7010000 100 7010000 256
+```
+
+后五个数依次为热门牌组数、起始种子、种子数、进程数、每进程并发。后两个数可省略，默认 8 个进程、每进程 6 路，进程数最多为种子数。把 `100` 换成 `10` 即可从前十抽牌。示例的 256 个种子生成 512 局，每对交换先后手。输出目录必须是新目录。
+
+脚本启动专用的本机推理服务，预热两局，再用双方同权重、Gumbel K16、`group_k=1` 采样。它保留排表 `plan.json`、分片 `rollout-*.jsonl` 和日志。计时文件 `elapsed` 以秒为单位，从启动分片进程计至全部写完。用 `check_matchups` 校验后输出 `checked.json`，命令成功后再把分片交给训练。退出时关闭本次启动的服务。
+
+分机部署时，采样目录只需保留 `native/sample.sh`、热门牌组 TSV、`native/build/{matchups,check_matchups,policy_server,cpp/Experiment}` 和 `exp/standard-decks-v3722.json`（预热用）。复制时跟随 `build/cpp` 符号链接。另备导出模型和动态库，包括 LibTorch、CUDA、simdjson、libgc、ICU 和 OpenSSL。用 `ldd` 检查目标机上的链接路径。
+
+## NativeAOT 对照构建
 
 在仓库根目录执行。构建机需要 .NET 10 SDK、Clang、zlib 开发包和 C++20 编译器。轨迹校验器使用 simdjson（Ubuntu 的 `libsimdjson-dev`）。若系统只有版本化的 Clang 命令，在 make 参数中加上 `AOT_CC=clang-18`。
 
@@ -33,7 +49,7 @@ uv run exp/test_check_matchups.py
 make -C native check-offline
 ```
 
-`offline` 将 `Experiment`、`HsSim`、`EngineProof` 和验证用的事件记录放在 `native/build/offline/`。采样只运行 `Experiment`。保留仓库中的牌表和规则数据，在仓库根目录运行。只需构建时可以跳过 `check-offline`。
+`offline` 将 `Experiment`、`HsSim`、`EngineProof` 和验证用的事件记录放在 `native/build/offline/`。这一版包含 .NET 运行时组件和 GC，保留作对照。只需构建时可以跳过 `check-offline`。
 
 `check-offline` 构建普通版作对照。先验证离线顾问快照、搜索和隐藏信息隔离，再逐字节比较卡牌表、候选动作和渲染结果、离线随机池、八组对战的动作记录、每步随机数状态及终局与历史摘要。导出路径含中文、空格和一个补充平面字符。最后跑命令行参数、多播委托、枚举、克隆、事件、圣盾、剧毒、目标选择、成就历史、随机池决策、快照类型编号、跨进程还原和全标准卡回归。候选动作使用固定评估器，无需 GPU。这项检查不计入神经搜索吞吐。
 
@@ -86,7 +102,7 @@ uv run --active python exp/test_native_server.py native/build/policy_server nati
 
 分组估值按位置区分起始局面和回合末候选，合批时保留它们的对应关系。新版服务可以加载前一版导出的 R12a。请用新版服务运行新导出的文件。
 
-## 完整采样和训练
+## 手动运行服务、采样和训练
 
 ```sh
 native/build/policy_server native/build/policy/policy.pt
@@ -101,15 +117,15 @@ native/build/policy_server native/build/policy/policy.pt
 ```sh
 printf 'R12a 端口号 '
 read -r port
-export AUTOSTONE_BENCH_CLIENT_CACHE=1 DOTNET_GCHeapCount=8
+export AUTOSTONE_BENCH_CLIENT_CACHE=1
 mkdir -p data
 run=$(mktemp -d "$PWD/data/run-XXXXXXXX")
-engine=native/build/offline/Experiment
+engine=native/build/cpp/Experiment
 model=gpu:127.0.0.1:$port/0
 "$engine" autostone-rollout model="$model" opp_model=self search_mode=gumbel rollout_k=16 group_k=1 \
     decks=exp/standard-decks-v3722.json first=6809998 seeds=1 workers=2 out="$run/warm.jsonl"
 time "$engine" autostone-rollout model="$model" opp_model=self search_mode=gumbel rollout_k=16 group_k=1 \
-    matchups=native/build/plan.json workers=48 out="$run/rollout-0.jsonl"
+    matchups=native/build/plan.json workers=6 out="$run/rollout-0.jsonl"
 native/build/check_matchups native/build/plan.json "$run"/rollout-*.jsonl
 ```
 
