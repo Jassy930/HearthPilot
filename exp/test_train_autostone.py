@@ -18,6 +18,26 @@ def write_games(path, games):
     path.write_text("".join(json.dumps(game) + "\n" for game in games), encoding="utf-8")
 
 
+class TrainingDefaultsTest(unittest.TestCase):
+    def test_subcommands_do_not_change_each_others_defaults(self):
+        with tempfile.TemporaryDirectory() as out:
+            for mode, args, target, expected in (
+                ("bc", ["--expert-dirs", out], "train_bc", (17, 8)),
+                ("value-ft", ["--init", "init.pt", "--data-dirs", out], "train_value_ft", (17, 8)),
+                ("delta-ft", ["--init", "init.pt", "--data", out], "train_delta_ft", (42, 8)),
+                ("grpo", ["--init", "init.pt"], "train_online", (17, 2)),
+                ("ppo", ["--init", "init.pt"], "train_online", (17, 2)),
+                ("exit", ["--init", "init.pt"], "train_online", (17, 2)),
+                ("exit", ["--init", "init.pt", "--seed", "0", "--batch-games", "4"], "train_online", (0, 4)),
+            ):
+                argv = ["train_autostone.py", mode, *args, "--out", out, "--no-bf16"]
+                with self.subTest(mode=mode), patch.object(sys, "argv", argv), patch.object(trainer, target) as train:
+                    trainer.main()
+                    parsed = train.call_args.args[0]
+                    self.assertEqual((parsed.seed, parsed.batch_games), expected)
+                    self.assertFalse(parsed.bf16)
+
+
 class DeltaFineTuningTest(unittest.TestCase):
     @staticmethod
     def game(seed=1, *, trajectory=False):

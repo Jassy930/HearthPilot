@@ -159,9 +159,11 @@ native/build/check_matchups native/build/plan.json "$run"/rollout-*.jsonl
 
 以下只训练刚验证过的分片。离线训练器按文件名收集 `rollout-*.jsonl` 和 `sibling-*.jsonl`，跳过 `warm.jsonl`。同一排表的不同性能测试不要混在一起训练。
 
+`delta-ft` 的默认种子为 42，其他模式为 17。`bc`、`value-ft` 和 `delta-ft` 默认每批 8 局，GRPO、PPO 和 ExIt 默认每批 2 局。修复子命令共享默认值的问题前，所有模式实际都默认用种子 42、每批 8 局。复跑旧实验时请显式保留当时的参数。下面的命令沿用 4,096 局实验的种子和批量。
+
 ```sh
 uv run --active python exp/train_autostone.py exit --init checkpoints/hearthpilot-r12a-eotv3-mild-18k.pt \
-    --offline-dirs "$run" --out "$run/train" --device cuda --bf16 --update-epochs 1 --batch-games 4 \
+    --offline-dirs "$run" --out "$run/train" --device cuda --bf16 --update-epochs 1 --batch-games 4 --seed 42 \
     --lr 0.000003 --mask-eot-dead-features --eot-mask-version 3
 ```
 

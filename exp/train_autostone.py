@@ -3226,9 +3226,9 @@ def main():
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--out", type=Path, required=True)
     common.add_argument("--device", default="cuda")
-    common.add_argument("--bf16", action="store_true")
+    common.add_argument("--bf16", action=argparse.BooleanOptionalAction, default=False)
     common.add_argument("--batch-games", type=int)
-    common.add_argument("--seed", type=int, default=17)
+    common.add_argument("--seed", type=int)
     common.add_argument("--in-turn-vf-weight", type=float, default=0.25)
     common.add_argument("--turn0-weight", type=float, default=1.5)
     common.add_argument("--aux-weight", type=float, default=0.1)
@@ -3278,7 +3278,6 @@ def main():
     value_ft.add_argument("--label-smoothing", type=float, default=0.02)
     value_ft.add_argument("--soft-kl-weight", type=float, default=0.5)
     delta_ft = modes.add_parser("delta-ft", parents=[common, eot_options], help="listwise sibling advantage fine-tuning")
-    delta_ft.set_defaults(seed=42, batch_games=8)
     delta_ft.add_argument("--data", type=Path, nargs="+", required=True)
     delta_ft.add_argument("--init", type=Path, required=True)
     delta_ft.add_argument("--epochs", type=int, default=6)
@@ -3381,8 +3380,11 @@ def main():
     if argv[:1] == ["--mode"] and len(argv) > 1 and argv[1] in ("delta-ft", "exit"):
         argv = argv[1:]
     args = parser.parse_args(argv)
+    # Parent argparse actions are shared. Setting a child default would also change its siblings.
+    if args.seed is None:
+        args.seed = 42 if args.mode == "delta-ft" else 17
     if args.batch_games is None:
-        args.batch_games = 8 if args.mode in ("bc", "value-ft") else 2
+        args.batch_games = 8 if args.mode in ("bc", "value-ft", "delta-ft") else 2
     if args.batch_games < 1:
         parser.error("--batch-games must be positive")
     if args.mode in ("delta-ft", "exit"):
