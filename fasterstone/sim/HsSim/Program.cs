@@ -39,10 +39,16 @@ public sealed class GoldenSuite
     public static string SerializeLegacy(GoldenSuite suite, JsonSerializerOptions json) => JsonSerializer.Serialize(suite, json) + "\n";
 }
 
+[JsonSerializable(typeof(GoldenSuite))]
+[JsonSerializable(typeof(Dictionary<string, int>))]
+[JsonSerializable(typeof(string[]))]
+internal sealed partial class SimulationJson : JsonSerializerContext { }
+
 public static class Program
 {
     public static readonly JsonSerializerOptions Json = new()
     {
+        TypeInfoResolver = SimulationJson.Default,
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
@@ -113,13 +119,28 @@ public static class Program
             }
             if (args[0] == "sim")
             {
-                var options = Options(args[1..], "suite", "seeds", "policy");
 #if SOURCE_ENGINE
+                var options = Options(args[1..], "suite", "seeds", "policy", "rng-trace");
+                using var trace = options.TryGetValue("rng-trace", out var path)
+                    ? new StreamWriter(new FileStream(path, FileMode.CreateNew, FileAccess.Write)) : null;
                 PoolSnapshots.Save();
+#else
+                var options = Options(args[1..], "suite", "seeds", "policy");
 #endif
                 foreach (var record in Cases(Get(options, "suite", "classic"), Seeds(Get(options, "seeds", "0..0")), Policy(options)))
                 {
-                    Simulation.Finish(record, Simulation.Run(record));
+                    Action<PlayerTask> observe = null;
+#if SOURCE_ENGINE
+                    if (trace != null)
+                    {
+                        trace.WriteLine(record.Id);
+                        observe = task => {
+                            var rng = task.Controller.Game.Random.CaptureState();
+                            trace.WriteLine($"{rng.AlgorithmVersion} {rng.DrawCount} {rng.State0} {rng.State1}");
+                        };
+                    }
+#endif
+                    Simulation.Finish(record, Simulation.Run(record, processed: observe));
                     Console.WriteLine(JsonSerializer.Serialize(record, Json));
                 }
                 return 0;
@@ -564,7 +585,7 @@ public static class Program
         Console.Error.WriteLine($"fuzz pool census: legacyBranchCalls={legacyPoolCalls}; callers={poolCallers.Count} [{string.Join(",", poolCallers.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => p.Key + "x" + p.Value))}]");
         if (legacyPoolCalls != 0) { failures["pool.legacy-branch-in-live-game"] = legacyPoolCalls; }
 #endif
-        Console.Error.WriteLine($"fuzz: games={count}; failures={failures.Values.Sum()}; completed={completed}; deterministic={deterministic}; cloneProbes={cloneProbes.ToString().ToLowerInvariant()}; cloneProbesPassed={probes}; reprintsPlayed={reprintsPlayed.Count}; reprintsTraded={JsonSerializer.Serialize(reprintsTraded.Order(StringComparer.Ordinal))}; invariants={JsonSerializer.Serialize(failures)}; wall={watch.Elapsed.TotalSeconds:F3}s");
+        Console.Error.WriteLine($"fuzz: games={count}; failures={failures.Values.Sum()}; completed={completed}; deterministic={deterministic}; cloneProbes={cloneProbes.ToString().ToLowerInvariant()}; cloneProbesPassed={probes}; reprintsPlayed={reprintsPlayed.Count}; reprintsTraded={JsonSerializer.Serialize(reprintsTraded.Order(StringComparer.Ordinal).ToArray(), Json)}; invariants={JsonSerializer.Serialize(failures, Json)}; wall={watch.Elapsed.TotalSeconds:F3}s");
         return failures.Count == 0 ? 0 : 1;
     }
 
