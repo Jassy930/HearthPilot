@@ -23,7 +23,7 @@ C++ 版本使用 [BDWGC](https://www.hboehm.info/gc/) 管理内存，沿用 Recy
 
 ## 在没有 .NET SDK 的机器上重编
 
-从已完成转译的 Git 工作树打包。三份程序的 C++ 源码、五个 Linux x86-64 原生静态库、授权文件、公开数据和采样工具随包带走。导出的模型和第三方系统依赖单独准备。无需在目标机重复转译。
+从已完成转译的 Git 工作树打包。三份程序的 C++ 源码、五个 Linux x86-64 原生静态库、授权文件、公开数据和采样工具随包带走。导出的模型和第三方系统依赖单独准备。解包后可直接按[独立包运行说明](il2cxx/README.md)编译。
 
 ```sh
 bash native/il2cxx/bundle.sh > HearthPilot-cpp.tar.gz
@@ -118,9 +118,9 @@ uv run --active python exp/test_native_server.py native/build/policy_server nati
 
 `policy_bench` 用轨迹前缀做固定输入回放，单位是模型输入行/秒。`test_native_server.py` 启动临时服务，用相同输入和批次与原版快速服务逐字节比对，再测并发请求与坏帧恢复。
 
-服务支持 V3 架构、128/44/6 维协议、最多 256 条事件，以及关闭掩码或使用回合结束掩码 v1 至 v3。把 `ckpt` 换成 `checkpoints/hearthpilot-v6-3722-baseline.pt` 并使用独立输出目录，即可导出配套的 V6。服务按权重读取历史模式。
+服务支持 V3 架构、128/44/6 维协议、最多 256 条事件，以及关闭掩码或使用回合结束掩码 v1 至 v3。把 `ckpt` 换成 `checkpoints/hearthpilot-v6-3722-baseline.pt` 或 `checkpoints/hearthpilot-r12-eotv3-18k.pt` 并使用独立输出目录，即可导出配套的 V6 或 R12。服务按权重读取历史模式。
 
-- R12a 使用 `none`。静态权重允许客户端缓存策略，单独估值仍须保留末事件来判断回合结束。
+- R12a 和 R12 使用 `none`。静态权重允许客户端缓存策略，单独估值仍须保留末事件来判断回合结束。
 - V6 使用 `full`。导出和推理均按当前玩家的事件游标截取历史。策略和估值分开合批，若前两名分数接近，按原始批次尺寸重算整批，保留 BF16 舍入顺序。
 - `prev_turns` 模式截到上一个对手回合，按实际长度推理。
 

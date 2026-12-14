@@ -16,7 +16,8 @@ else
 fi
 git ls-files -z -- LICENSE NOTICE 'exp/*.json' fasterstone/LICENSE fasterstone/NOTICE fasterstone/LICENSES \
     fasterstone/engine/LICENSE 'fasterstone/*.xml' 'fasterstone/*.json' 'fasterstone/*.b64' 'fasterstone/*.txt' \
-    'fasterstone/*.sha256' native/Makefile native/README.md native/RESULTS.md native/sample.sh \
+    'fasterstone/*.sha256' native/Makefile native/il2cxx/README.md native/RESULTS.md native/sample.sh \
     'native/*.tsv' 'native/*.cpp' 'native/*.h' |
-    tar --create --file=- --exclude=build --null --files-from=- --directory="$src" \
+    tar --create --file=- --exclude=build --transform='s|^native/il2cxx/README\.md$|README.md|;s|^native/RESULTS\.md$|RESULTS.md|' \
+        --null --files-from=- --directory="$src" \
         HsSim Experiment EngineProof fixtures pal compile.sh IL2CXX-LICENSE | gzip -1
