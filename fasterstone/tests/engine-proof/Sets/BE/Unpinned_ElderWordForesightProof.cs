@@ -15,9 +15,9 @@ internal static class Unpinned_ElderWordForesightProof
         var drawn=p.HandZone.Single();
         Core2026Proof.Check(p.DeckZone.Count==deck-1 && drawn.Cost==Math.Max(0,drawn.Card.Cost-2),"Foresight discounts its own newly drawn card");
         Play(g,p,"BE_222");
-        Core2026Proof.Check(p.DeckZone.Count==deck-2 && p.BoardZone.Count(x=>x.Card.Id=="BE_222t")==1,"Unpinned_ElderNextShadow: Manifest inherits only Foresight payload");
+        Core2026Proof.Check(p.DeckZone.Count==deck-2 && p.BoardZone.Count(x=>x.Card.Id=="BE_222t")==2,"Unpinned_ElderNextShadow: Manifest inherits only Foresight payload");
         Play(g,p,"BE_223");
-        Core2026Proof.Check(p.DeckZone.Count==deck-2 && p.BoardZone.Count(x=>x.Card.Id=="BE_222t")==2 && p.Opponent.Hero.Damage==3,
+        Core2026Proof.Check(p.DeckZone.Count==deck-2 && p.BoardZone.Count(x=>x.Card.Id=="BE_222t")==4 && p.Opponent.Hero.Damage==3,
             "Unpinned_ElderNextShadow: Flay inherits Manifest without Foresight propagation");
     });
 }

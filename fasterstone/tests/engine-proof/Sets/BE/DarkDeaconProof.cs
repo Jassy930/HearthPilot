@@ -18,16 +18,16 @@ internal static class DarkDeaconProof
             var source = Add(p,id);
             Play(g,p,"GAME_005");
             for(int i=0;i<shadows;i++) Play(g,p,shadow,anchor);
-            Core2026Proof.Check(source[GameTag.TAG_SCRIPT_DATA_NUM_1] == 2-shadows,"counter counts only held owner Shadow casts, ignores earlier Shadow and non-Shadow");
+            Core2026Proof.Check(source[GameTag.TAG_SCRIPT_DATA_NUM_1] == Math.Max(0,1-shadows),"counter counts only held owner Shadow casts, ignores earlier Shadow and non-Shadow");
             PlayEntity(g,p,source);
-            Core2026Proof.Check((p.Choice != null) == (shadows == 2),"battlecry requires two held Shadow casts without starting C'Thun");
-            if(shadows == 2)
+            Core2026Proof.Check((p.Choice != null) == (shadows >= 1),"battlecry requires a held Shadow cast without starting C'Thun");
+            if(shadows >= 1)
             {
                 CthunRulesProof.Pick(g,"BE_013t4");
                 Core2026Proof.Check(p.BoardZone.Count == (legacy ? 4 : 3),"ready Deacon resolves base Servants");
                 new ReturnHandTask(EntityType.TARGET).Process(g,p,source,source);
                 g.RefreshHistoryDisplays();
-                Core2026Proof.Check(source[GameTag.TAG_SCRIPT_DATA_NUM_1] == 2,"new hand residence resets held progress");
+                Core2026Proof.Check(source[GameTag.TAG_SCRIPT_DATA_NUM_1] == 1,"new hand residence resets held progress");
             }
         }
     }

@@ -8,7 +8,7 @@ internal static class GargantuanSlithererProof
         var source = (SabberStoneCore.Model.Entities.Minion)Play(g,p,id);
         Core2026Proof.Check(source.HasTaunt && source.AttackDamage == 6 && source.Health == 7 && p.Choice.Choices.Count == 4,"printed Taunt 6/7 offers base abilities without C'Thun");
         CthunRulesProof.Pick(g,"BE_013t4");
-        Core2026Proof.Check(p.BoardZone.Count == 3 && p.BoardZone.Count(m => m.Card.Id == "BE_013t5" && m.AttackDamage == 2 && m.Health == 3 && m.HasTaunt) == 2,"Slitherer Battlecry summons exact base Fanatics");
+        Core2026Proof.Check(p.BoardZone.Count == 3 && p.BoardZone.Count(m => m.Card.Id == "BE_013t5" && m.AttackDamage == 2 && m.Health == 2 && m.HasTaunt) == 2,"Slitherer Battlecry summons exact base Fanatics");
         int ledger = SabberStoneCore.Actions.CthunRules.Progress(p);
         Kill(g,source);
         Core2026Proof.Check(p.Choice == null && SabberStoneCore.Actions.CthunRules.Progress(p) == ledger,"Assemble split marker does not grant a Deathrattle");

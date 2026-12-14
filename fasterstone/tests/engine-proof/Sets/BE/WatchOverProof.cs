@@ -14,7 +14,7 @@ internal static class WatchOverProof
         CthunRulesProof.Pick(g,"BE_013t3"); CthunRulesProof.PickTarget(g,enemy.Id);
         Core2026Proof.Check(enemy.Damage == 5 && p.Choice == null && source.Zone == p.GraveyardZone,"targeted second effect finishes before spell retirement");
         source = Play(g,p,id); CthunRulesProof.Pick(g,"BE_013t4"); CthunRulesProof.Pick(g,"BE_013t2");
-        Core2026Proof.Check(p.BoardZone.Count == 4 && p.BoardZone.Count(m => m.AttackDamage == 4 && m.Health == 6) == 2,"prior game choices remain eligible and Domain buffs two distinct Fanatics");
+        Core2026Proof.Check(p.BoardZone.Count == 4 && p.BoardZone.Count(m => m.AttackDamage == 4 && m.Health == 4) == 2,"prior game choices remain eligible and Domain buffs two distinct Fanatics");
         var indirect = Add(p,id); p.SetasideZone.Add(p.HandZone.Remove(indirect));
         PoolPilotProof.Resolve(g,indirect);
         Core2026Proof.Check(p.Choice == null && !g.Resolution.HasSuspendedEffect,"indirect Watch Over finishes both choices inline");

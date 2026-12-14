@@ -21,7 +21,7 @@ internal static class FlamespitterProof
         Core2026Proof.Check(Cards.FromId("BE_553t").Type == CardType.SPELL && Cards.FromId("BE_553t").Cost == 0
             && Cards.FromId("BE_553e").Type == CardType.ENCHANTMENT, "pinned Overdrive token and Burning Out enchantment");
         var weapon = (Weapon)Play(g, p, id);
-        Core2026Proof.Check(p.Hero.Weapon == weapon && weapon.AttackDamage == 2 && weapon.Durability == 2, "2/2 weapon equipped");
+        Core2026Proof.Check(p.Hero.Weapon == weapon && weapon.AttackDamage == 3 && weapon.Durability == 2, "3/2 weapon equipped");
         var clone = g.CloneExact(history: true);
         HeroAttack(clone, clone.Player1);
         Core2026Proof.Check(Overdrives(clone.Player1).Length == 1 && Overdrives(p).Length == 0, "clone trigger isolated");

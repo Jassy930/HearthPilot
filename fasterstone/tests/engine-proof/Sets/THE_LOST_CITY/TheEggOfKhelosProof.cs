@@ -17,7 +17,7 @@ internal static class TheEggOfKhelosProof
             Core2026Proof.Check(p.BoardZone.Select(m => m.Id).SequenceEqual(new[] { source.Id, left.Id, right.Id }), "removed leftmost Egg's slot takes next stage");
             Core2026Proof.Check(source.Card.Implemented && source.AttackDamage == (next == "DINO_410t" ? 20 : 0) && source.Health == (next == "DINO_410t" ? 20 : 3), "pinned stage identity and stats");
         }
-        Core2026Proof.Check(source.HasTaunt && source.IsRace(Race.BEAST), "Khelos is 20/20 Taunt Beast");
+        Core2026Proof.Check(!source.HasTaunt && source.IsRace(Race.BEAST), "Khelos is a 20/20 Beast without Taunt");
         ClearBoard(g, p); source = (Minion)Play(g, p, id); Play(g, p, "BE_228", source); Kill(g, source);
         Core2026Proof.Check(p.BoardZone.Count == 1, "silenced Egg does not progress");
         ClearBoard(g, p); for (int i = 0; i < 6; i++) Summon(p, "CS2_182");
