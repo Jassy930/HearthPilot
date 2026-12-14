@@ -1104,20 +1104,15 @@ internal static partial class TurnValueExperiment
                     }
                     if (pending.Count > 0)
                     {
-                        var states = new AutoState[pending.Count];
-                        var events = new AutoEvent[pending.Count][];
-                        var actions = new AutoAction[pending.Count][];
+                        var inputs = new PolicyInput[pending.Count];
                         for (int i = 0; i < pending.Count; i++)
                         {
                             var (lane, tasks) = pending[i];
-                            var input = lane.Node is { } node ? node.Input ??= Sample() : Sample();
-                            states[i] = input.State;
-                            events[i] = input.Events;
-                            actions[i] = input.Actions;
+                            inputs[i] = lane.Node is { } node ? node.Input ??= Sample() : Sample();
 
                             PolicyInput Sample() => SampleSimulationPolicy(lane.State, lane.Log, tasks);
                         }
-                        var evaluations = model.EvaluateSteps(states, events, actions);
+                        var evaluations = EvaluatePolicyInputs(model, inputs);
                         for (int i = 0; i < pending.Count; i++)
                         {
                             var (lane, tasks) = pending[i];

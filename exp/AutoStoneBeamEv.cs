@@ -62,8 +62,6 @@ internal static partial class TurnValueExperiment
             public bool Applied;
         }
 
-        internal sealed record PolicyInput(AutoState State, AutoEvent[] Events, AutoAction[] Actions);
-
         private sealed class BeamReplay(int finalist, IReadOnlyList<BotAction> path, BeamReplayNode root)
         {
             public int Finalist { get; } = finalist;
@@ -207,18 +205,13 @@ internal static partial class TurnValueExperiment
                 if (!anyActive) break;
                 if (pending.Count != 0)
                 {
-                    var states = new AutoState[pending.Count];
-                    var histories = new AutoEvent[pending.Count][];
-                    var actions = new AutoAction[pending.Count][];
+                    var inputs = new PolicyInput[pending.Count];
                     for (int i = 0; i < pending.Count; i++)
                     {
                         var (lane, tasks) = pending[i];
-                        var input = lane.Node.Input ??= SampleSimulationPolicy(lane.Position.State, lane.Position.Log, tasks);
-                        states[i] = input.State;
-                        histories[i] = input.Events;
-                        actions[i] = input.Actions;
+                        inputs[i] = lane.Node.Input ??= SampleSimulationPolicy(lane.Position.State, lane.Position.Log, tasks);
                     }
-                    var evaluations = model.EvaluateSteps(states, histories, actions);
+                    var evaluations = EvaluatePolicyInputs(model, inputs);
                     for (int i = 0; i < pending.Count; i++)
                     {
                         var (lane, tasks) = pending[i];
@@ -470,22 +463,9 @@ internal static partial class TurnValueExperiment
             float[][] EvaluatePolicies((BeamPosition Position, PlayerTask[] Tasks)[] pending)
             {
                 if (pending.Length == 0) return [];
-                var states = new AutoState[pending.Length];
-                var histories = new AutoEvent[pending.Length][];
-                var actions = new AutoAction[pending.Length][];
-                for (int i = 0; i < pending.Length; i++)
-                {
-                    var (position, tasks) = pending[i];
-                    var input = SamplePolicy(position, tasks);
-                    states[i] = input.State;
-                    histories[i] = input.Events;
-                    actions[i] = input.Actions;
-                }
-                return model.EvaluateSteps(states, histories, actions).Select(item => item.PolicyLogits).ToArray();
+                var inputs = Array.ConvertAll(pending, row => SampleSimulationPolicy(row.Position.State, row.Position.Log, row.Tasks));
+                return EvaluatePolicyInputs(model, inputs).Select(item => item.PolicyLogits).ToArray();
             }
-
-            PolicyInput SamplePolicy(BeamPosition position, PlayerTask[] tasks) =>
-                SampleSimulationPolicy(position.State, position.Log, tasks);
 
             AutoSearchResult Win(BeamLane lane)
             {

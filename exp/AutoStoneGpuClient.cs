@@ -23,6 +23,23 @@ internal static partial class TurnValueExperiment
             CardClass ownClass, CardClass oppClass, int seed, int drawsPerMask);
     }
 
+    internal sealed class PolicyInput(AutoState state, AutoEvent[] events, AutoAction[] actions)
+    {
+        internal readonly AutoState State = state;
+        internal readonly AutoEvent[] Events = events;
+        internal readonly AutoAction[] Actions = actions;
+        // 搜索节点的输入生成后不再修改。编码只对同一客户端的词表有效。
+        internal Dictionary<string, int> EncodedWith;
+        internal AutoStoneGpuClient.StepRowKey Key;
+        internal long WireBytes;
+    }
+
+    private static (float ValueLogit, float[] PolicyLogits)[] EvaluatePolicyInputs(
+        IAutoStoneEvaluator model, PolicyInput[] rows) =>
+        model is AutoStoneGpuClient gpu ? gpu.EvaluateInputs(rows) :
+            model.EvaluateSteps(Array.ConvertAll(rows, r => r.State), Array.ConvertAll(rows, r => r.Events),
+                Array.ConvertAll(rows, r => r.Actions));
+
     internal sealed class AutoStoneGpuClient : IAutoStoneEvaluator, IDisposable
     {
         private const int MaxFrame = 64 * 1024 * 1024;
@@ -316,69 +333,89 @@ internal static partial class TurnValueExperiment
         {
             if (states.Length != eventHistories.Length || states.Length != actionSets.Length || states.Length > ushort.MaxValue)
                 throw new ArgumentException("Expected matching state, event and action batches of up to 65535 entries.");
-            if (states.Length == 0) return [];
+            var rows = new PolicyInput[states.Length];
+            for (int i = 0; i < rows.Length; i++)
+                rows[i] = new PolicyInput(states[i], eventHistories[i], actionSets[i]);
+            return EvaluateInputs(rows);
+        }
+
+        internal (float ValueLogit, float[] PolicyLogits)[] EvaluateInputs(PolicyInput[] rows)
+        {
+            if (rows.Length > ushort.MaxValue) throw new ArgumentException("Expected at most 65535 policy inputs.");
+            if (rows.Length == 0) return [];
             var ids = Vocabulary();
             if (stepCaches != null)
-                return EvaluateCachedSteps(states, eventHistories, actionSets, ids, stepCaches.Value);
+                return EvaluateCachedSteps(rows, ids, stepCaches.Value);
             var payload = Request(w =>
             {
                 w.Write((byte)3);
                 w.Write(slot);
-                w.Write((ushort)states.Length);
-                for (int i = 0; i < states.Length; i++)
+                w.Write((ushort)rows.Length);
+                foreach (var row in rows)
                 {
-                    WriteState(w, states[i], eventHistories[i], ids);
-                    WriteActions(w, actionSets[i], ids);
+                    WriteState(w, row.State, row.Events, ids);
+                    WriteActions(w, row.Actions, ids);
                 }
             });
-            using var reader = ReadResponse(payload, 5, actionSets.Sum(actions => 2L + actions.Length));
-            if (reader.ReadInt32() != states.Length)
+            using var reader = ReadResponse(payload, 5, rows.Sum(row => 2L + row.Actions.Length));
+            if (reader.ReadInt32() != rows.Length)
                 throw new InvalidDataException("AutoStone GPU returned the wrong number of steps.");
-            var results = new (float, float[])[states.Length];
+            var results = new (float, float[])[rows.Length];
             for (int i = 0; i < results.Length; i++)
-                results[i] = (ReadLogit(reader), ReadLogits(reader, actionSets[i].Length));
+                results[i] = (ReadLogit(reader), ReadLogits(reader, rows[i].Actions.Length));
             return results;
         }
 
         private (float ValueLogit, float[] PolicyLogits)[] EvaluateCachedSteps(
-            AutoState[] states, AutoEvent[][] eventHistories, AutoAction[][] actionSets,
-            Dictionary<string, int> ids, StepCache cache)
+            PolicyInput[] rows, Dictionary<string, int> ids, StepCache cache)
         {
-            var results = new (float, float[])[states.Length];
-            var repeats = new int[states.Length];
+            var results = new (float, float[])[rows.Length];
+            var repeats = new int[rows.Length];
             var pending = new Dictionary<StepRowKey, int>();
             var misses = new List<(StepRowKey Key, int Index, int ActionCount)>();
             int cacheHits = 0, batchHits = 0;
             long originalLength = 4, expectedFloats = 0;
             var scratch = cache.Scratch;
             using var writer = new BinaryWriter(scratch, Encoding.UTF8, leaveOpen: true);
-            for (int i = 0; i < states.Length; i++)
+            for (int i = 0; i < rows.Length; i++)
             {
-                int eventCount = ValidateOmittedHistory(eventHistories[i], ids);
-                scratch.SetLength(0);
-                WriteStateFields(writer, states[i], ids);
-                writer.Write(0);
-                WriteActions(writer, actionSets[i], ids);
-                originalLength += scratch.Length + eventCount * WireEventBytes;
+                var row = rows[i];
+                bool encoded = ReferenceEquals(row.EncodedWith, ids);
+                var key = row.Key;
+                long wireBytes = row.WireBytes;
+                if (!encoded)
+                {
+                    int eventCount = ValidateOmittedHistory(row.Events, ids);
+                    scratch.SetLength(0);
+                    WriteStateFields(writer, row.State, ids);
+                    writer.Write(0);
+                    WriteActions(writer, row.Actions, ids);
+                    wireBytes = scratch.Length + eventCount * WireEventBytes;
+                    key = new StepRowKey(scratch.GetBuffer().AsMemory(0, (int)scratch.Length));
+                }
+                originalLength += wireBytes;
                 if (originalLength > MaxFrame)
                     throw new InvalidDataException("AutoStone GPU request exceeds the frame limit.");
 
-                // Probe with the scratch bytes. Only a unique miss needs an owned row.
-                var key = new StepRowKey(scratch.GetBuffer().AsMemory(0, (int)scratch.Length));
-                if (cache.TryGet(key, out results[i]))
+                if (cache.TryGet(ref key, out results[i]))
                     cacheHits++;
                 else if (pending.TryGetValue(key, out int first))
                 {
                     repeats[i] = first + 1;
+                    key = rows[first].Key;
                     batchHits++;
                 }
                 else
                 {
-                    key = key.Copy();
+                    if (!encoded) key = key.Copy();
                     pending.Add(key, i);
-                    misses.Add((key, i, actionSets[i].Length));
-                    expectedFloats += 2L + actionSets[i].Length;
+                    misses.Add((key, i, row.Actions.Length));
+                    expectedFloats += 2L + row.Actions.Length;
                 }
+                // 命中、批内重复和首次未命中都必须保存独立字节，不能指向临时缓冲区。
+                row.Key = key;
+                row.WireBytes = wireBytes;
+                row.EncodedWith = ids;
             }
 
             if (misses.Count != 0)
@@ -400,7 +437,7 @@ internal static partial class TurnValueExperiment
             }
 
             cache.Batches++;
-            cache.Rows += states.Length;
+            cache.Rows += rows.Length;
             cache.CacheHits += cacheHits;
             cache.BatchHits += batchHits;
             cache.ServerRows += misses.Count;
@@ -412,7 +449,7 @@ internal static partial class TurnValueExperiment
             return results;
         }
 
-        private readonly struct StepRowKey : IEquatable<StepRowKey>
+        internal readonly struct StepRowKey : IEquatable<StepRowKey>
         {
             private readonly int hash;
             public readonly ReadOnlyMemory<byte> Bytes;
@@ -443,12 +480,13 @@ internal static partial class TurnValueExperiment
             private int payloadBytes;
             public long Batches, Rows, CacheHits, BatchHits, ServerRows;
 
-            public bool TryGet(StepRowKey key, out (float, float[]) result)
+            public bool TryGet(ref StepRowKey key, out (float, float[]) result)
             {
                 if (entries.TryGetValue(key, out var node))
                 {
                     recent.Remove(node);
                     recent.AddFirst(node);
+                    key = node.Value.Key;
                     result = node.Value.Result;
                     return true;
                 }

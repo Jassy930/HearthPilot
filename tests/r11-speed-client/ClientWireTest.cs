@@ -170,6 +170,27 @@ internal static class ClientWireTest
 
             Eval(client, (0f, History(), 2), (float.NegativeZero, History(), 2));
             Check(server.Batches.Last().Length == 2, "Exact byte equality collapsed +0 and -0.");
+#if ENGINE_SOURCE
+            var node = new PolicyInput(State(7), History(), Actions(7));
+            var same = new PolicyInput(State(7), History(), Actions(7));
+            client.EvaluateInputs([node, same, node]);
+            var bytes = server.Batches.Last().Single().WithoutEvents;
+            Eval(client, (8f, History(), 8));
+            requests = server.Batches.Count;
+            Check(client.EvaluateInputs([same, node]).All(x => x.PolicyLogits[0] == 7)
+                && server.Batches.Count == requests, "A reused node points at scratch bytes.");
+            Eval(client, many);
+            client.EvaluateInputs([node]);
+            Check(server.Batches.Last().Single().WithoutEvents.SequenceEqual(bytes), "Eviction lost a reusable input.");
+            var large = new PolicyInput(State(7), Enumerable.Repeat(History()[0], 256).ToArray(), Actions(7));
+            client.EvaluateInputs([large]);
+            ExpectInvalid(() => client.EvaluateInputs(Enumerable.Repeat(large, 7000).ToArray()));
+            using var otherServer = new WireServer(true, "none", alternate: true);
+            using var other = Client(otherServer);
+            other.EvaluateInputs([node]);
+            Check(!otherServer.Batches.Single().Single().WithoutEvents.SequenceEqual(bytes),
+                "A node reused card indices from another vocabulary.");
+#endif
         }
         Console.WriteLine("Client wire self-test passed.");
     }
@@ -184,11 +205,11 @@ sealed class WireServer : IDisposable
     public ConcurrentQueue<Row[]> Batches { get; } = new();
     public volatile bool RejectNext;
 
-    public WireServer(JsonNode? fixedWeights, JsonNode? mode)
+    public WireServer(JsonNode? fixedWeights, JsonNode? mode, bool alternate = false)
     {
         var vocab = new JsonObject
         {
-            ["vocab"] = new JsonObject { ["TEST"] = 1 },
+            ["vocab"] = alternate ? new JsonObject { ["OTHER"] = 1, ["TEST"] = 2 } : new JsonObject { ["TEST"] = 1 },
             ["dense_dim"] = 128, ["tok_attr_dim"] = 44, ["max_comp"] = 6,
         };
         if (fixedWeights != null) vocab["static_weights"] = fixedWeights;
