@@ -1183,7 +1183,9 @@ namespace SabberStoneCore.Model
             result.Cost = visible.Cost;
             result.ATK = visible.ATK;
             result.Health = visible.Health;
-            result.Races = Array.AsReadOnly(result._racesArray = visible.RacesArray);
+            // Array.AsReadOnly can return a shared wrapper for an empty array.
+            result._racesArray = (Race[])visible.RacesArray.Clone();
+            result.Races = new System.Collections.ObjectModel.ReadOnlyCollection<Race>(result._racesArray);
             result.PlayRequirements = new Dictionary<PlayReq, int>(PlayRequirements);
             result.Entourage = (string[])Entourage.Clone();
             return result;
