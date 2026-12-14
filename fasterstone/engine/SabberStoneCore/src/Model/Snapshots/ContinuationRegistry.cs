@@ -26,7 +26,7 @@ namespace SabberStoneCore.Model.Snapshots
         private ContinuationRegistry()
         {
             foreach (Type type in typeof(Game).Assembly.GetTypes().Where(t => !t.IsAbstract && typeof(ISimpleTask).IsAssignableFrom(t) &&
-                (t.Namespace == "SabberStoneCore.Tasks" || t.Namespace == "SabberStoneCore.Tasks.SimpleTasks")))
+                (SnapshotSchema.NamespaceOf(t) == "SabberStoneCore.Tasks" || SnapshotSchema.NamespaceOf(t) == "SabberStoneCore.Tasks.SimpleTasks")))
             {
                 string key = "legacy-task/" + type.Name + "/v1";
                 _recipes.Add(key, type);

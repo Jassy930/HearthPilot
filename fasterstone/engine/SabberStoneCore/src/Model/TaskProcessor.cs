@@ -144,7 +144,7 @@ namespace SabberStoneCore.Model
 
 		private static bool IsMortallyWounded(IEntity owner) => owner is ICharacter character && character.IsDead;
 
-		private readonly struct TriggerScope : IDisposable
+		internal readonly struct TriggerScope : IDisposable
 		{
 			private readonly Stack<Trigger> _stack;
 

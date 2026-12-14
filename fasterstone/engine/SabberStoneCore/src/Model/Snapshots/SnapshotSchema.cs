@@ -16,11 +16,18 @@ namespace SabberStoneCore.Model.Snapshots
     // Field-layout fingerprints reject incompatible engine revisions instead of losing new state.
     internal static class SnapshotSchema
     {
+        // NativeAOT can return a null Namespace for doubly nested types. Preserve the same sorted IDs.
+        internal static string NamespaceOf(Type type)
+        {
+            while (type.DeclaringType != null) type = type.DeclaringType;
+            return type.Namespace;
+        }
+
         // Append extensions after the original sorted table: historical definition bytes use these IDs.
         private static readonly Type[] Extensions = new[] { typeof(Rewind.RewindTransaction), typeof(Rewind.RewindStage),
             typeof(Kettle.PowerHistoryResetGame) }
             // Published Kettle options retain their executable task cache, including abstract list element types.
-            .Concat(typeof(Game).Assembly.GetTypes().Where(t => t.Namespace == "SabberStoneCore.Tasks.PlayerTasks" && t != typeof(Tasks.PlayerTasks.ActivateOldGodTask))
+            .Concat(typeof(Game).Assembly.GetTypes().Where(t => NamespaceOf(t) == "SabberStoneCore.Tasks.PlayerTasks" && t != typeof(Tasks.PlayerTasks.ActivateOldGodTask))
                 .OrderBy(t => t.FullName, StringComparer.Ordinal))
             .Concat(new[] { typeof(Tasks.SimpleTasks.LeylineRepeatTask) })
             // Card-state extensions also stay outside the historical sorted type IDs.
@@ -65,8 +72,9 @@ namespace SabberStoneCore.Model.Snapshots
         };
         private static readonly ConcurrentDictionary<Type, FieldInfo[]> FieldCache = new ConcurrentDictionary<Type, FieldInfo[]>();
         private static readonly Type[] Types = typeof(Game).Assembly.GetTypes()
-            // Installed meta metadata is not game state; preserve historical definition type IDs.
-            .Where(t => t != typeof(OfflinePoolPolicy.Meta) && !Extensions.Contains(t) && Namespaces.Contains(t.Namespace) && !t.IsDefined(typeof(CompilerGeneratedAttribute), false) &&
+            // Meta data and stack-local scopes must not shift persisted definition type IDs.
+            .Where(t => t != typeof(OfflinePoolPolicy.Meta) && t != typeof(TaskQueue.TriggerScope)
+                && !Extensions.Contains(t) && Namespaces.Contains(NamespaceOf(t)) && !t.IsDefined(typeof(CompilerGeneratedAttribute), false) &&
                 !t.Name.Contains("<") && !typeof(Delegate).IsAssignableFrom(t))
             .Concat(RegisteredDefinitionTypes())
             // Deliberately admitted cost state, outside the namespace-discovered schema.
