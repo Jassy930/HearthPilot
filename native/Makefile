@@ -1,5 +1,6 @@
 CXXFLAGS ?= -O3 -std=c++20 -Wall -Wextra
 CUDA_HOME ?= /usr/local/cuda
+AOT_CC ?= clang
 
 build/matchups: matchups.cpp
 	mkdir -p build
@@ -13,3 +14,20 @@ build/policy_server build/policy_bench:
 	$(CXX) $(CXXFLAGS) -isystem $(LIBTORCH)/include -isystem $(LIBTORCH)/include/torch/csrc/api/include \
 		-isystem $(CUDA_HOME)/include $< -o $@ -L$(LIBTORCH)/lib -Wl,-rpath,$(LIBTORCH)/lib \
 		-ltorch -ltorch_cpu -ltorch_cuda -lc10_cuda -lc10 -L$(CUDA_HOME)/lib64 -lcudart
+
+.PHONY: offline check-offline
+offline:
+	mkdir -p build/offline
+	set -e; cd ..; for project in exp/Experiment fasterstone/sim/HsSim/HsSim fasterstone/tests/engine-proof/EngineProof; do \
+		name=$${project##*/}; \
+		dotnet publish "$$project.csproj" -c Release -r linux-x64 --self-contained true \
+			-p:CustomAfterMicrosoftCommonProps="$(CURDIR)/Offline.props" -p:CppCompilerAndLinker="$(AOT_CC)" \
+			-o "$(CURDIR)/build/aot/$$name"; \
+		install -m755 "$(CURDIR)/build/aot/$$name/$$name" "$(CURDIR)/build/offline/$$name"; \
+	done
+	cp -R build/aot/EngineProof/event-traces build/aot/EngineProof/legacy-generation-v1.sha256 build/offline/
+
+check-offline: offline
+	cd .. && dotnet build exp/Experiment.csproj -c Release
+	bash check_offline.sh
+	cd ../fasterstone && env -i PATH=/usr/bin:/bin HOME="$$HOME" "$(CURDIR)/build/offline/EngineProof" --standard-sets-only
