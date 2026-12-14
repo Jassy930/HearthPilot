@@ -8,6 +8,16 @@ internal static class RuntimeProof
     private enum Unsigned : ushort { High = 65432 }
     private enum Wide : long { Negative = -234567899999 }
     private enum Flags64 : ulong { High = 0x735400001fffffff }
+    private class Container<T>
+    {
+        internal enum Code : short { Last = 3, Negative = -1, First = 1 }
+    }
+
+    private static class Registry
+    {
+        internal static readonly int Count = 1;
+        internal static int Counter => Count;
+    }
 
     [GroupProof("runtime")]
     internal static void Run()
@@ -23,6 +33,13 @@ internal static class RuntimeProof
             (last + first).Target == first.Target && !(last + first).Method.IsStatic,
             "multicast delegate reports its last method and target");
 
+        const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+        var members = typeof(Registry).GetMember("count*", flags | BindingFlags.IgnoreCase);
+        Core2026Proof.Check(members.Length == 2 && members[0] is PropertyInfo && members[1] is FieldInfo &&
+            typeof(Registry).GetMember(nameof(Registry.Count), MemberTypes.Field, flags) is FieldInfo[] &&
+            typeof(RuntimeProof).GetMember(nameof(Registry), flags).Single().MemberType == MemberTypes.NestedType &&
+            typeof(Registry).GetConstructors(flags).Single().IsStatic, "declared static and nested members");
+
         var fields = typeof(Order).GetFields(BindingFlags.Public | BindingFlags.Static);
         Core2026Proof.Check(fields.Select(f => f.Name).SequenceEqual(new[] { "Last", "Negative", "First" }),
             "reflection preserves declaration order");
@@ -33,6 +50,12 @@ internal static class RuntimeProof
         Core2026Proof.Check(Enum.GetName(typeof(Order), 2) == "Last" &&
             Enum.GetName(typeof(Order), (short)-1) == "Negative" && Enum.GetName(typeof(Order), uint.MaxValue) == null,
             "numeric enum lookup preserves the input width and signedness");
+        var nested = typeof(Container<>.Code);
+        Core2026Proof.Check(nested.GetEnumNames().SequenceEqual(new[] { "First", "Last", "Negative" }) &&
+            nested.GetEnumName((short)-1) == "Negative", "constants in open generic types");
+        var pair = MemberTypes.Constructor | MemberTypes.Method;
+        Core2026Proof.Check(pair.ToString() == "Constructor, Method" && $"{pair}" == pair.ToString() &&
+            $"{(Small)(-11)}" == "-11" && Small.Negative.ToString("X") == "F9", "composite and signed enums");
         CheckHash(Order.Negative, -1);
         CheckHash(Small.Negative, -7);
         CheckHash(Narrow.Negative, -278);
