@@ -445,7 +445,7 @@ diff --git a/IL2CXX/DefaultBuiltin.System.cs b/IL2CXX/DefaultBuiltin.System.cs
 +{'\t'}{'\t'}element->f_store_boxed(a_1, value);
  {'\t'}}}
  ", 0)
-@@ -581,6 +579,25 @@
+@@ -581,18 +579,28 @@
          );
      })
 +    .For(get(typeof(System.ComponentModel.DefaultValueAttribute)), (type, code) =>
@@ -457,21 +457,34 @@ diff --git a/IL2CXX/DefaultBuiltin.System.cs b/IL2CXX/DefaultBuiltin.System.cs
 +    })
      .For(get(typeof(GC)), (type, code) =>
      {
-+        code.For(
+         code.For(
 +            type.GetMethod(nameof(GC.GetAllocatedBytesForCurrentThread)),
 +            transpiler => ("\treturn v__thread_allocated_bytes;\n", 0)
 +        );
 +        code.For(
 +            type.GetMethod("_CollectionCount", BindingFlags.Static | BindingFlags.NonPublic),
-+            transpiler => ("    return f_engine()->v_last_collection_count.load(std::memory_order_relaxed);\n", 0)
++            transpiler => ("    GC_prof_stats_s stats; GC_get_prof_stats(&stats, sizeof(stats)); return stats.gc_no;\n", 0)
 +        );
 +        code.For(
 +            type.GetMethod("GetTotalMemory", BindingFlags.Static | BindingFlags.NonPublic, Type.EmptyTypes),
-+            transpiler => ("    return f_engine()->v_last_heap_bytes.load(std::memory_order_relaxed);\n", 0)
++            transpiler => ("    return f_engine()->f_load_count();\n", 0)
 +        );
-         code.For(
++        code.For(
              type.GetMethod("_Collect", BindingFlags.Static | BindingFlags.NonPublic),
-@@ -622,11 +639,5 @@
+-            transpiler => ($@"{'\t'}auto engine = f_engine();
+-{'\t'}if (!(a_1 & 2)) {{
+-{'\t'}{'\t'}engine->f_tick();
+-{'\t'}}} else if (a_1 & 4) {{
+-{'\t'}{'\t'}size_t n = uint32_t(a_0) > 1 ? 5 : 2;
+-{'\t'}{'\t'}for (size_t i = 0; i < n; ++i) engine->f_wait();
+-{'\t'}}} else {{
+-{'\t'}{'\t'}engine->f_collect();
+-{'\t'}}}
+-", 0)
++            transpiler => ("\tGC_gcollect();\n", 0)
+         );
+         // TODO
+@@ -622,11 +630,5 @@
              {
                  var t = types[0];
 -                var a = transpiler.Escape(t.MakeArrayType());
@@ -484,14 +497,14 @@ diff --git a/IL2CXX/DefaultBuiltin.System.cs b/IL2CXX/DefaultBuiltin.System.cs
 +                return ($"\treturn f__new_array<{transpiler.Escape(t.MakeArrayType())}, {transpiler.EscapeForMember(t)}>(a_0);\n", 1);
              }
          );
-@@ -636,5 +647,5 @@
+@@ -636,5 +638,5 @@
              {
                  var t = types[0];
 -                return ($"\treturn f__new_array<{transpiler.Escape(t.MakeArrayType())}, {transpiler.Escape(t)}>(a_0);\n", 0);
 +                return ($"\treturn f__new_array<{transpiler.Escape(t.MakeArrayType())}, {transpiler.EscapeForMember(t)}>(a_0);\n", 0);
              }
          );
-@@ -705,18 +716,35 @@
+@@ -705,18 +707,35 @@
      {
          code.For(
 -            type.GetMethod("DynamicInvokeImpl", declaredAndInstance),
@@ -538,7 +551,7 @@ diff --git a/IL2CXX/DefaultBuiltin.System.cs b/IL2CXX/DefaultBuiltin.System.cs
 +", 0)
          );
          code.For(
-@@ -724,25 +752,21 @@
+@@ -724,25 +743,21 @@
              transpiler => ("\treturn a_0->f_type() == a_1->f_type();\n", 1)
          );
 -        // TODO
@@ -573,14 +586,14 @@ diff --git a/IL2CXX/DefaultBuiltin.System.cs b/IL2CXX/DefaultBuiltin.System.cs
 +", 0)
          );
          code.For(
-@@ -791,4 +815,6 @@
+@@ -791,4 +806,6 @@
          code.For(create, transpiler =>
          {
 +            var vector = get(typeof(Utilities)).GetMethod(nameof(Utilities.CreateVector)) ?? throw new Exception();
 +            transpiler.Enqueue(vector);
              var invoke = get(typeof(RuntimeConstructorInfo)).GetMethod(nameof(MethodBase.Invoke), [get(typeof(BindingFlags)), get(typeof(Binder)), get(typeof(object[])), get(typeof(CultureInfo))]) ?? throw new Exception();
              transpiler.Enqueue(invoke);
-@@ -797,5 +823,6 @@
+@@ -797,5 +814,6 @@
  {'\t'}if (type->v__generic_definition) for (auto p = type->v__generic_arguments; *p; ++p) if ((*p)->f_type() != &t__type_of<t__type>::v__instance) {transpiler.GenerateThrow("Argument")};
  {'\t'}auto n = a_3 ? a_3->v__length : 0;
 -{'\t'}if (type->v__value_type && n <= 0) return type->f_new_zeroed();
@@ -588,7 +601,7 @@ diff --git a/IL2CXX/DefaultBuiltin.System.cs b/IL2CXX/DefaultBuiltin.System.cs
 +{'\t'}if (type->v__value_type && n <= 0) return type->f_store_nullable ? nullptr : type->f_new_zeroed();
  {'\t'}if (!type->v__constructors) std::cerr << ""no constructors: "" << f__string(type->v__full_name) << std::endl;
  {'\t'}t__runtime_constructor_info* constructor = nullptr;
-@@ -910,11 +937,12 @@
+@@ -910,11 +928,12 @@
              transpiler => (transpiler.GenerateCheckNull("a_0") + $@"{'\t'}switch (a_0->f_type()->v__size) {{
  {'\t'}case 1:
 -{'\t'}{'\t'}return *reinterpret_cast<uint8_t*>(a_0 + 1);
@@ -608,7 +621,7 @@ diff --git a/IL2CXX/DefaultBuiltin.System.cs b/IL2CXX/DefaultBuiltin.System.cs
 +        return static_cast<int32_t>(bits ^ (bits >> 32));
  {'\t'}}}
  ", 0)
-@@ -923,7 +951,33 @@
+@@ -923,7 +942,33 @@
              type.GetMethod(nameof(Enum.GetName), 1, [Type.MakeGenericMethodParameter(0)]),
              (transpiler, types) => ($@"{'\t'}auto type = &t__type_of<{transpiler.Escape(types[0])}>::v__instance;
 -{'\t'}if (!type->v__fields) throw std::runtime_error(""no fields: "" + f__string(type->v__full_name));
@@ -644,7 +657,7 @@ diff --git a/IL2CXX/DefaultBuiltin.System.cs b/IL2CXX/DefaultBuiltin.System.cs
 +    return f__new_string(std::to_string(bits));
  ", 0)
          );
-@@ -949,6 +1003,6 @@
+@@ -949,6 +994,6 @@
              type.GetMethod(nameof(Enum.IsDefined), 1, [Type.MakeGenericMethodParameter(0)]),
              (transpiler, types) => ($@"{'\t'}auto type = &t__type_of<{transpiler.Escape(types[0])}>::v__instance;
 -{'\t'}if (!type->v__fields) throw std::runtime_error(""no fields: "" + f__string(type->v__full_name));
@@ -653,7 +666,7 @@ diff --git a/IL2CXX/DefaultBuiltin.System.cs b/IL2CXX/DefaultBuiltin.System.cs
 +{'\t'}for (auto p = type->v__enum_literals; *p; ++p) if (std::memcmp((*p)->f_address(nullptr), &a_0, sizeof(a_0)) == 0) return true;
  {'\t'}return false;
  ", 0)
-@@ -988,101 +1042,38 @@
+@@ -988,101 +1033,38 @@
  ", 0)
          );
 -        // TODO
@@ -782,7 +795,7 @@ diff --git a/IL2CXX/DefaultBuiltin.System.cs b/IL2CXX/DefaultBuiltin.System.cs
 +            generateTryFormat(tr, $"&t__type_of<{tr.Escape(type)}>::v__instance", "&a_0");
          code.ForGeneric(
              type.GetMethod(nameof(Enum.TryFormat)),
-@@ -1094,13 +1085,40 @@
+@@ -1094,13 +1076,40 @@
              (transpiler, types) => types[0].IsEnum ? (generateTryFormatOfT(transpiler, types[0]), 0) : ($"\t{transpiler.GenerateThrow("InvalidOperation")};\n", 1)
          );
 -        // TODO
@@ -828,7 +841,7 @@ diff --git a/IL2CXX/DefaultBuiltin.System.cs b/IL2CXX/DefaultBuiltin.System.cs
 +", 0) : ($"\t{tr.GenerateThrow("Argument")};\n", 1)
          );
      })
-@@ -1173,8 +1191,13 @@
+@@ -1173,8 +1182,13 @@
  ", 0)
          );
 -        // TODO
@@ -844,7 +857,7 @@ diff --git a/IL2CXX/DefaultBuiltin.System.cs b/IL2CXX/DefaultBuiltin.System.cs
 +", 0)
          );
      })
-@@ -1484,5 +1507,5 @@
+@@ -1484,5 +1498,5 @@
          code.For(
              type.GetProperty("Invariant", BindingFlags.Static | BindingFlags.NonPublic)!.GetMethod,
 -            transpiler => ("\treturn true;\n", 1)
@@ -1203,6 +1216,20 @@ diff --git a/IL2CXX/Transpiler.Do.cs b/IL2CXX/Transpiler.Do.cs
 +                writer.WriteLine($"\nt__runtime_assembly v__assembly_{name}{{&t__type_of<t__runtime_assembly>::v__instance, u\"{assembly.FullName}\"sv, u\"{assembly.ManifestModule.ModuleVersionId}\"sv, {(method != assembly.EntryPoint ? "nullptr" : ShouldGenerateReflection(method.DeclaringType) ? $"&v__method_{Escape(method)}" : "reinterpret_cast<t__runtime_method_info*>(-1)")}, {(exportedTypes.Count > 0 ? $"v__exported_{name}" : "t__type::v__empty_types")}, {(allTypes.Count > 0 ? $"v__all_{name}" : "t__type::v__empty_types")}, {{{string.Join(",", names.Select(x => $"\n\t{{u\"{x}\"sv, {{v__resource_{name}__{Escape(x)}, sizeof(v__resource_{name}__{Escape(x)}) - 1}}}}"))}\n}}}};");
              }
              WriteRuntimeDefinition(definition, $"v__assembly_{name}", genericTypeDefinitionToConstructeds, writerForDeclarations, writer);
+@@ -357,5 +397,5 @@
+         writerForDeclarations.Write(staticDefinitions);
+         writerForDeclarations.WriteLine(@"
+-struct t_static
++struct t_static : t_gc_root
+ {");
+         writerForDeclarations.Write(staticMembers);
+@@ -372,5 +412,5 @@
+ }};
+
+-struct t_thread_static
++struct t_thread_static : t_gc_root
+ {{");
+         writerForDeclarations.Write(threadStaticMembers);
 @@ -406,4 +446,23 @@
  }
  }};
@@ -1915,6 +1942,42 @@ diff --git a/IL2CXX/Utilities.cs b/IL2CXX/Utilities.cs
 +    public static void ThrowMemberAccess() => throw new MemberAccessException();
      [MethodImpl(MethodImplOptions.NoInlining)]
      public static void ThrowNotSupported() => throw new NotSupportedException();
+diff --git a/IL2CXX/src/base.h b/IL2CXX/src/base.h
+--- a/IL2CXX/src/base.h
++++ b/IL2CXX/src/base.h
+@@ -87,5 +87 @@
+-	if (t_thread<t__type>::f_current()->f_on_stack(&a_target)) return std::atomic_ref(a_target).exchange(a_desired, std::memory_order_relaxed);
+-	if (a_desired) t_slot<t__type>::f_increment(a_desired);
+-	a_desired = std::atomic_ref(a_target).exchange(a_desired, std::memory_order_relaxed);
+-	if (a_desired) t_slot<t__type>::f_decrement(a_desired);
+-	return a_desired;
++	return std::atomic_ref(a_target).exchange(a_desired);
+@@ -97,9 +93 @@
+-	if (t_thread<t__type>::f_current()->f_on_stack(&a_target)) return std::atomic_ref(a_target).compare_exchange_strong(a_expected, a_desired);
+-	if (a_desired) t_slot<t__type>::f_increment(a_desired);
+-	if (std::atomic_ref(a_target).compare_exchange_strong(a_expected, a_desired)) {
+-		if (a_expected) t_slot<t__type>::f_decrement(a_expected);
+-		return true;
+-	} else {
+-		if (a_desired) t_slot<t__type>::f_decrement(a_desired);
+-		return false;
+-	}
++	return std::atomic_ref(a_target).compare_exchange_strong(a_expected, a_desired);
+diff --git a/IL2CXX/src/engine.cc b/IL2CXX/src/engine.cc
+--- a/IL2CXX/src/engine.cc
++++ b/IL2CXX/src/engine.cc
+@@ -20,0 +21 @@
++    v_thread__condition.notify_all();
+@@ -40,6 +41,3 @@
+-	size_t n = 0;
+-	v_object__heap.f_statistics([&](auto, auto, auto a_allocated, auto a_freed)
+-	{
+-		n += a_allocated - a_freed;
+-	});
+-	return n;
++    GC_word committed, free;
++    GC_get_heap_usage_safe(&committed, &free, nullptr, nullptr, nullptr);
++    return committed - free;
 diff --git a/IL2CXX/src/engine.h b/IL2CXX/src/engine.h
 --- a/IL2CXX/src/engine.h
 +++ b/IL2CXX/src/engine.h
@@ -1922,7 +1985,7 @@ diff --git a/IL2CXX/src/engine.h b/IL2CXX/src/engine.h
 +inline thread_local size_t v__thread_allocated_bytes = 0;
 @@ -53,0 +55 @@
 +	v__thread_allocated_bytes += a_size;
-@@ -87,0 +90,23 @@
+@@ -87,0 +90,24 @@
 +struct t_callback_scope : t_engine::t_attachment
 +{
 +	T_thread* RECYCLONE__SPILL v_managed = nullptr;
@@ -1933,6 +1996,7 @@ diff --git a/IL2CXX/src/engine.h b/IL2CXX/src/engine.h
 +		if (!v_thread) return;
 +		v_managed = f__new_zeroed<T_thread>();
 +		v_managed->v_internal = v_thread;
++        v_thread->v_owner = v_managed;
 +		t_engine::v_current_thread = v_managed;
 +		v_statics = std::make_unique<T_thread_static>();
 +	}
@@ -1946,91 +2010,379 @@ diff --git a/IL2CXX/src/engine.h b/IL2CXX/src/engine.h
 +};
 +
 +template<typename T_thread, typename T_thread_static>
-diff --git a/IL2CXX/src/recyclone/include/recyclone/engine.h b/IL2CXX/src/recyclone/include/recyclone/engine.h
---- a/IL2CXX/src/recyclone/include/recyclone/engine.h
-+++ b/IL2CXX/src/recyclone/include/recyclone/engine.h
-@@ -63,0 +64 @@
-+	static inline t_engine* v_host = nullptr;
-@@ -116 +116,0 @@
--		if (reinterpret_cast<uintptr_t>(a_p) & t_heap<t_object<T_type>>::c_UNIT - 1) return nullptr;
-@@ -139,0 +140,25 @@
-+	// Native callbacks (including SIGCHLD delivery) can run on threads outside f_start.
-+	struct t_attachment
-+	{
-+		t_thread<T_type>* v_thread = nullptr;
-+		t_attachment()
-+		{
-+			if (v_instance) return;
-+			v_instance = v_host;
-+			std::lock_guard lock(v_instance->v_thread__mutex);
-+			v_thread = new t_thread<T_type>;
-+			v_thread->f_initialize(this);
-+		}
-+		~t_attachment()
-+		{
-+			if (!v_thread) return;
-+			v_instance->f_finalize(v_thread);
-+			t_thread<T_type>::v_current = nullptr;
-+			t_slot<T_type>::t_increments::v_instance = nullptr;
-+			t_slot<T_type>::t_decrements::v_instance = nullptr;
-+			v_instance = nullptr;
-+		}
-+	};
-+
-+    std::atomic_size_t v_last_heap_bytes{0};
-+    std::atomic_size_t v_last_collection_count{0};
-@@ -377,0 +403,2 @@
-+        v_last_heap_bytes.store(v_object__heap.f_estimate_bytes(), std::memory_order_relaxed);
-+        v_last_collection_count.store(v_collector__collect, std::memory_order_relaxed);
-@@ -490 +517 @@
--	v_instance = this;
-+	v_instance = v_host = this;
-@@ -519,0 +547 @@
-+	v_host = nullptr;
-diff --git a/IL2CXX/src/recyclone/include/recyclone/heap.h b/IL2CXX/src/recyclone/include/recyclone/heap.h
---- a/IL2CXX/src/recyclone/include/recyclone/heap.h
-+++ b/IL2CXX/src/recyclone/include/recyclone/heap.h
-@@ -129,0 +130 @@
-+    size_t v_large_bytes = 0;
-@@ -165 +166,6 @@
--	void f_statistics(auto a_each) const
-+	size_t f_estimate_bytes()
-+    {
-+        std::lock_guard lock(v_mutex);
-+        return v_large_bytes + c_UNIT * ((1*v_of0.f_live()) + (2*v_of1.f_live()) + (4*v_of2.f_live()) + (8*v_of3.f_live()) + (16*v_of4.f_live()) + (32*v_of5.f_live()) + (64*v_of6.f_live()));
-+    }
-+    void f_statistics(auto a_each) const
-@@ -230,0 +237 @@
-+            v_large_bytes -= n;
-@@ -246,7 +253,9 @@
--		auto i = v_blocks.lower_bound(static_cast<T*>(a_p));
--		if (i == v_blocks.end() || i->first != a_p) {
--			if (i == v_blocks.begin()) return nullptr;
--			--i;
+@@ -89,0 +116 @@
++    v_do_finalize = a_finalize;
+@@ -90,0 +118 @@
++    v_thread__main->v_owner = thread;
+@@ -94 +122 @@
+-	f_start(finalizer, [this, a_finalize]
++	f_start(finalizer, [this]
+@@ -97 +125 @@
+-		f_finalizer(a_finalize);
++		f_finalizer();
+diff --git a/IL2CXX/src/handles.h b/IL2CXX/src/handles.h
+--- a/IL2CXX/src/handles.h
++++ b/IL2CXX/src/handles.h
+@@ -18 +18 @@
+-struct t__normal_handle : t__handle
++struct t__normal_handle : t__handle, t_gc_root
+diff --git a/IL2CXX/src/recyclone/include/recyclone/slot.h b/IL2CXX/src/recyclone/include/recyclone/slot.h
+--- a/IL2CXX/src/recyclone/include/recyclone/slot.h
++++ b/IL2CXX/src/recyclone/include/recyclone/slot.h
+@@ -24,81 +23,0 @@
+-	template<size_t A_SIZE>
+-	struct t_queue
+-	{
+-		static inline RECYCLONE__THREAD t_queue* v_instance;
+-
+-		RECYCLONE__ALWAYS_INLINE static void f_push(t_object<T_type>* a_object)
+-		{
+-			v_instance->f__push(a_object);
 -		}
--		size_t j = static_cast<char*>(a_p) - reinterpret_cast<char*>(i->first);
--		return j < i->second && (j & (c_UNIT << i->first->v_rank) - 1) == 0 ? static_cast<T*>(a_p) : nullptr;
-+		// A span or managed byref on the stack may be the only root of its array.
-+		auto address = reinterpret_cast<uintptr_t>(a_p);
-+		if (v_blocks.empty() || address < reinterpret_cast<uintptr_t>(v_blocks.begin()->first)) return nullptr;
-+		auto i = std::prev(v_blocks.upper_bound(static_cast<T*>(a_p)));
-+		auto offset = address - reinterpret_cast<uintptr_t>(i->first);
-+		if (offset >= i->second) return nullptr;
-+		if (i->first->v_rank == c_RANKX) return i->first;
-+		auto mask = (c_UNIT << i->first->v_rank) - 1;
-+		return reinterpret_cast<T*>(address - (offset & mask));
-@@ -270,0 +280 @@
-+    v_large_bytes += a_size;
+-
+-		t_object<T_type>* volatile* v_head = v_objects;
+-		t_object<T_type>* volatile* v_next = v_objects + A_SIZE / 8;
+-		t_object<T_type>* volatile v_objects[A_SIZE];
+-		std::atomic<t_object<T_type>* volatile*> v_epoch;
+-		t_object<T_type>* volatile* v_tail = v_objects + A_SIZE - 1;
+-
+-		void f_next() noexcept;
+-		RECYCLONE__ALWAYS_INLINE void f__push(t_object<T_type>* a_object)
+-		{
+-			assert(a_object->v_type != nullptr);
+-			*v_head = a_object;
+-			if (v_head == v_next)
+-				f_next();
+-			else
+-				[[likely]] ++v_head;
+-		}
+-		void f__flush(t_object<T_type>* volatile* a_epoch, auto a_do)
+-		{
+-			auto end = v_objects + A_SIZE - 1;
+-			if (a_epoch > v_objects)
+-				--a_epoch;
+-			else
+-				a_epoch = end;
+-			while (v_tail != a_epoch) {
+-				auto next = a_epoch;
+-				if (v_tail < end) {
+-					if (next < v_tail) next = end;
+-					++v_tail;
+-				} else {
+-					v_tail = v_objects;
+-				}
+-				while (true) {
+-					a_do(*v_tail);
+-					if (v_tail == next) break;
+-					++v_tail;
+-				}
+-			}
+-		}
+-	};
+-#ifdef NDEBUG
+-	struct t_increments : t_queue<16384>
+-#else
+-	struct t_increments : t_queue<128>
+-#endif
+-	{
+-		void f_flush()
+-		{
+-			this->f__flush(this->v_epoch.load(std::memory_order_acquire), [](auto x)
+-			{
+-				x->f_increment();
+-			});
+-		}
+-	};
+-#ifdef NDEBUG
+-	struct t_decrements : t_queue<32768>
+-#else
+-	struct t_decrements : t_queue<256>
+-#endif
+-	{
+-		t_object<T_type>* volatile* v_last = this->v_objects;
+-
+-		void f_flush()
+-		{
+-			this->f__flush(v_last, [](auto x)
+-			{
+-				x->f_decrement();
+-			});
+-			v_last = this->v_epoch.load(std::memory_order_acquire);
+-		}
+-	};
+-
+@@ -109,9 +27,0 @@
+-	static void f_increment(t_object<T_type>* a_p)
+-	{
+-		t_increments::f_push(a_p);
+-	}
+-	static void f_decrement(t_object<T_type>* a_p)
+-	{
+-		t_decrements::f_push(a_p);
+-	}
+-
+@@ -121 +30,0 @@
+-		if (a_p) t_increments::f_push(a_p);
+@@ -128,2 +37 @@
+-		if (a_p) t_increments::f_push(a_p);
+-		if (auto p = std::atomic_ref(v_p).exchange(a_p, std::memory_order_relaxed)) t_decrements::f_push(p);
++		std::atomic_ref(v_p).store(a_p, std::memory_order_relaxed);
+@@ -136,4 +44 @@
+-	void f_destruct()
+-	{
+-		if (auto p = static_cast<t_object<T_type>*>(*this)) t_decrements::f_push(p);
+-	}
++	void f_destruct() {}
+@@ -167,18 +71,0 @@
+-
+-template<typename T_type>
+-template<size_t A_SIZE>
+-void t_slot<T_type>::t_queue<A_SIZE>::f_next() noexcept
+-{
+-	auto engine = f_engine<T_type>();
+-	engine->f_tick();
+-	if (v_head < v_objects + A_SIZE - 1) {
+-		++v_head;
+-		while (v_tail == v_head) engine->f_wait();
+-		auto tail = v_tail;
+-		v_next = std::min(tail < v_head ? v_objects + A_SIZE - 1 : tail - 1, v_head + A_SIZE / 8);
+-	} else {
+-		v_head = v_objects;
+-		while (v_tail == v_head) engine->f_wait();
+-		v_next = std::min(v_tail - 1, v_head + A_SIZE / 8);
+-	}
+-}
 diff --git a/IL2CXX/src/types.cc b/IL2CXX/src/types.cc
 --- a/IL2CXX/src/types.cc
 +++ b/IL2CXX/src/types.cc
-@@ -151 +151 @@
+@@ -6,122 +6,98 @@
+-void t__weak_pointer::f_attach(t_root<t_slot_of<t__object>>& a_target)
+-{
+-	v_target = a_target;
+-	if (!v_target) return;
+-	auto extension = v_target->f_extension();
+-	std::lock_guard lock(extension->v_weak_pointers__mutex);
+-	if (!extension->v_weak_pointers__cycle) extension->v_weak_pointers__cycle.f_raw().store(a_target.f_raw().exchange(nullptr, std::memory_order_relaxed), std::memory_order_relaxed);
+-	this->v_previous = extension->v_weak_pointers.v_previous;
+-	this->v_next = static_cast<t__weak_pointer*>(&extension->v_weak_pointers);
+-	this->v_previous->v_next = this->v_next->v_previous = this;
+-}
+-
+-t_object<t__type>* t__weak_pointer::f_detach()
+-{
+-	if (!v_target) return nullptr;
+-	auto extension = v_target->v_extension;
+-	std::lock_guard lock(extension->v_weak_pointers__mutex);
+-	this->v_previous->v_next = this->v_next;
+-	this->v_next->v_previous = this->v_previous;
+-	return extension->v_weak_pointers.v_next == &extension->v_weak_pointers ? extension->v_weak_pointers__cycle.f_raw().exchange(nullptr, std::memory_order_relaxed) : nullptr;
+-}
+-
+-t__weak_pointer::t__weak_pointer(t__object* a_target, bool a_final) : v_final(a_final)
+-{
+-	t_root<t_slot_of<t__object>> p = a_target;
+-	f_engine()->f_revive([&](auto)
+-	{
+-		f_attach(p);
+-	});
+-}
+-
+-t__weak_pointer::t__weak_pointer(t__object* a_target, t_object<t__type>* a_dependent)
+-{
+-	if (!a_target) a_dependent = nullptr;
+-	if (a_dependent) t_slot<t__type>::f_increment(a_dependent);
+-	t_root<t_slot_of<t__object>> p = a_target;
+-	f_engine()->f_revive([&](auto)
+-	{
+-		f_attach(p);
+-		v_dependent = a_dependent;
+-	});
+-}
+-
+-t__weak_pointer::~t__weak_pointer()
+-{
+-	if (auto p = f_engine()->f_revive([&](auto a_revive)
+-	{
+-		auto p = f_detach();
+-		if (p) a_revive(p);
+-		return p;
+-	})) t_slot<t__type>::f_decrement(p);
+-	if (v_dependent) t_slot<t__type>::f_decrement(v_dependent);
+-}
+-
+-std::pair<t_object<t__type>*, t_object<t__type>*> t__weak_pointer::f_get() const
+-{
+-	return f_engine()->f_revive([&](auto a_revive)
+-	{
+-		if (v_target) a_revive(v_target);
+-		return std::make_pair(v_target, v_dependent);
+-	});
+-}
+-
+-void t__weak_pointer::f_target__(t__object* a_p)
+-{
+-	t_root<t_slot<t__type>> dependent;
+-	t_root<t_slot_of<t__object>> p = a_p;
+-	if (auto q = f_engine()->f_revive([&](auto a_revive)
+-	{
+-		if (!a_p) v_dependent = dependent.f_raw().exchange(v_dependent, std::memory_order_relaxed);
+-		auto q = f_detach();
+-		if (q) a_revive(q);
+-		f_attach(p);
+-		return q;
+-	})) t_slot<t__type>::f_decrement(q);
+-}
+-
+-void t__weak_pointer::f_dependent__(t_object<t__type>* a_p)
+-{
+-	if (v_final) throw std::runtime_error("cannot have a dependent.");
+-	t_root<t_slot<t__type>> dependent = a_p;
+-	f_engine()->f_revive([&](auto)
+-	{
+-		if (v_target) v_dependent = dependent.f_raw().exchange(v_dependent, std::memory_order_relaxed);
+-	});
+-}
+-
+-t__extension::~t__extension()
+-{
+-	for (auto p = v_weak_pointers.v_next; p != &v_weak_pointers; p = p->v_next) {
+-		p->v_target = nullptr;
+-		p->v_dependent = nullptr;
+-	}
+-}
+-
+-void t__extension::f_detach()
+-{
+-	for (auto p = v_weak_pointers.v_next; p != &v_weak_pointers; p = p->v_next) {
+-		if (p->v_final) continue;
+-		p->v_target = nullptr;
+-		p->v_dependent = nullptr;
+-		p->v_previous->v_next = p->v_next;
+-		p->v_next->v_previous = p->v_previous;
+-	}
+-}
+-
+-void t__extension::f_scan(t_scan<t__type> a_scan)
+-{
+-	std::lock_guard lock(v_weak_pointers__mutex);
+-	a_scan(v_weak_pointers__cycle);
+-	for (auto p = v_weak_pointers.v_next; p != &v_weak_pointers; p = p->v_next) a_scan(p->v_dependent);
+-}
+-
+-t__extension* t__object::f_extension()
+-{
+-	auto p = std::atomic_ref(v_extension).load(std::memory_order_consume);
+-	if (p) return p;
+-	t__extension* q = nullptr;
+-	p = new t__extension;
+-	if (std::atomic_ref(v_extension).compare_exchange_strong(q, p, std::memory_order_consume)) return p;
+-	delete p;
+-	return q;
++static std::mutex weak_lock;
++
++t__object* t__weak_pointer::f_acquire() const {
++    auto slot = const_cast<void**>(&v_target);
++    return static_cast<t__object*>(GC_call_with_alloc_lock([](void* address) {
++        return *static_cast<void**>(address);
++    }, slot));
++}
++
++t__weak_pointer::t__weak_pointer(t__object* key, bool final) : v_final(final) {
++    f_target__(key);
++}
++
++t__weak_pointer::t__weak_pointer(t__object* key, t_object<t__type>* dependent) {
++    f_target__(key);
++    if (dependent) f_dependent__(dependent);
++}
++
++t__weak_pointer::~t__weak_pointer() {
++    f_target__(nullptr);
++}
++
++std::pair<t_object<t__type>*, t_object<t__type>*> t__weak_pointer::f_get() const {
++    std::lock_guard guard(weak_lock);
++    auto key = f_acquire();
++    return {key, key && v_link ? v_link->value : nullptr};
++}
++
++void t__weak_pointer::f_target__(t__object* key) {
++    std::lock_guard guard(weak_lock);
++    t__dependency* prev = nullptr;
++    if (auto old = f_acquire()) {
++        if (old == key) return;
++        if (v_final) GC_unregister_long_link(&v_target);
++        else GC_unregister_disappearing_link(&v_target);
++        if (v_link) {
++            prev = v_link;
++            auto ptr = &old->f_extra()->v_dependents;
++            while (*ptr != prev) ptr = &(*ptr)->next;
++            *ptr = prev->next;
++        }
++        GC_reachable_here(old);
++    }
++    v_link = nullptr;
++    v_target = key;
++    if (!key) return;
++    if (prev) {
++        auto ext = key->f_extra();
++        prev->next = ext->v_dependents;
++        ext->v_dependents = v_link = prev;
++    }
++    if (GC_base(key)) {
++        auto result = v_final ? GC_register_long_link(&v_target, key)
++                              : GC_general_register_disappearing_link(&v_target, key);
++        if (result != GC_SUCCESS) throw std::bad_alloc();
++    }
++    GC_reachable_here(key);
++}
++
++void t__weak_pointer::f_dependent__(t_object<t__type>* value) {
++    std::lock_guard guard(weak_lock);
++    auto key = f_acquire();
++    if (!key) return;
++    if (!v_link) {
++        // Only the key traces this node. A value pointing back to its key cannot keep the pair alive.
++        auto ext = key->f_extra();
++        auto node = GC_malloc(sizeof(t__dependency));
++        if (!node) throw std::bad_alloc();
++        ext->v_dependents = v_link = new(node) t__dependency{value, ext->v_dependents};
++    } else v_link->value = value;
++    GC_reachable_here(key);
++}
++
++t__extension* t__object::f_extra() {
++    std::atomic_ref slot(v_extension);
++    auto other = slot.load(std::memory_order_acquire);
++    if (other) return other;
++    auto ext = static_cast<t__extension*>(GC_malloc(sizeof(t__extension)));
++    if (!ext) throw std::bad_alloc();
++    return slot.compare_exchange_strong(other, ext) ? ext : other;
++}
++
++t__monitor* t__object::f_extension() {
++    std::atomic_ref slot(f_extra()->v_monitor);
++    auto other = slot.load(std::memory_order_acquire);
++    if (other) return other;
++    auto data = GC_malloc(sizeof(t__monitor));
++    if (!data) throw std::bad_alloc();
++    auto ext = new(data) t__monitor;
++    if (!slot.compare_exchange_strong(other, ext)) {
++        ext->~t__monitor();
++        GC_free(ext);
++        return other;
++    }
++    GC_register_finalizer_unreachable(ext, [](void* p, void*) {
++        static_cast<t__monitor*>(p)->~t__monitor();
++    }, nullptr, nullptr, nullptr);
++    return ext;
+@@ -151 +127 @@
 -t__object* t__runtime_constructor_info::f_create(t__runtime_constructor_info* RECYCLONE__SPILL a_this, t__object* RECYCLONE__SPILL a_parameters)
 +t__object* t__runtime_constructor_info::f_create(t__runtime_constructor_info* RECYCLONE__SPILL a_this, t__object* RECYCLONE__SPILL a_parameters, int32_t* a_entered)
-@@ -154 +154 @@
+@@ -154 +130 @@
 -	a_this->v__invoke(p, a_parameters);
 +	a_this->v__invoke(p, a_parameters, a_entered);
-@@ -304,3 +304,10 @@
+@@ -304,3 +280,10 @@
 -	if (a_interface->v__generic_definition)
 -		for (auto p = v__interfaces; *p; ++p)
 -			if ((*p)->f_assignable_to_variant(a_interface)) return &v__interface_to_methods.at(*p);
@@ -2044,31 +2396,115 @@ diff --git a/IL2CXX/src/types.cc b/IL2CXX/src/types.cc
 +                v__element->f_assignable_to(static_cast<t__type*>(arg))) return &v__interface_to_methods.at(*p);
 +        }
 +    }
-@@ -322,0 +330,2 @@
+@@ -322,0 +306,2 @@
 +	// Interfaces have no BaseType but still convert to object in variance checks.
 +	if (a_type == &t__type_of<t__object>::v__instance && !v__pointer && !v__by_ref) return true;
 diff --git a/IL2CXX/src/types.h b/IL2CXX/src/types.h
 --- a/IL2CXX/src/types.h
 +++ b/IL2CXX/src/types.h
-@@ -133,0 +134 @@
+@@ -4 +4 @@
+-#include <recyclone/engine.h>
++#include "gc_engine.h"
+@@ -13,0 +14 @@
++struct t__monitor;
+@@ -24 +25,2 @@
+-	t__extension* f_extension();
++	t__extension* f_extra();
++    t__monitor* f_extension();
+@@ -33,41 +35,33 @@
+-struct t__weak_pointers
+-{
+-	t__weak_pointer* v_previous;
+-	t__weak_pointer* v_next;
+-
+-	t__weak_pointers();
+-};
+-
+-struct t__weak_pointer : t__weak_pointers
+-{
+-	t__object* v_target;
+-	t_object<t__type>* v_dependent = nullptr;
+-	const bool v_final = false;
+-
+-	void f_attach(t_root<t_slot_of<t__object>>& a_target);
+-	t_object<t__type>* f_detach();
+-
+-	t__weak_pointer(t__object* a_target, bool a_final);
+-	t__weak_pointer(t__object* a_target, t_object<t__type>* a_dependent);
+-	~t__weak_pointer();
+-	std::pair<t_object<t__type>*, t_object<t__type>*> f_get() const;
+-	void f_target__(t__object* a_p);
+-	void f_dependent__(t_object<t__type>* a_p);
+-};
+-
+-inline t__weak_pointers::t__weak_pointers() : v_previous(static_cast<t__weak_pointer*>(this)), v_next(static_cast<t__weak_pointer*>(this))
+-{
+-}
+-
+-struct t__extension
+-{
+-	t__weak_pointers v_weak_pointers;
+-	t_slot<t__type> v_weak_pointers__cycle{};
+-	std::mutex v_weak_pointers__mutex;
+-	std::recursive_timed_mutex v_mutex;
+-	std::thread::id v_owner;
+-	std::condition_variable_any v_condition;
+-
+-	~t__extension();
+-	void f_detach();
+-	void f_scan(t_scan<t__type> a_scan);
++struct t__dependency {
++    t_object<t__type>* value;
++    t__dependency* next;
++};
++
++struct t__weak_pointer {
++    // GC clears the key before this untraced handle can observe a dead dependent.
++    void* v_target = nullptr;
++    t__dependency* v_link = nullptr;
++    bool v_final = false;
++    static void* operator new(size_t size) {
++        if (auto p = GC_malloc_atomic_uncollectable(size)) return p;
++        throw std::bad_alloc();
++    }
++    static void operator delete(void* p) { GC_free(p); }
++    t__object* f_acquire() const;
++    t__weak_pointer(t__object*, bool);
++    t__weak_pointer(t__object*, t_object<t__type>*);
++    ~t__weak_pointer();
++    std::pair<t_object<t__type>*, t_object<t__type>*> f_get() const;
++    void f_target__(t__object*);
++    void f_dependent__(t_object<t__type>*);
++};
++
++struct t__extension {
++    t__dependency* v_dependents;
++    t__monitor* v_monitor;
++};
++
++struct t__monitor {
++    std::recursive_timed_mutex v_mutex;
++    std::thread::id v_owner;
++    std::condition_variable_any v_condition;
+@@ -133,0 +128 @@
 +    bool v__visible = true; // Generic parameters are visible.
-@@ -145,2 +146,3 @@
+@@ -145,2 +140,3 @@
 -
 -	t__runtime_field_info(t__type* a_type, t__type* a_declaring_type, std::u16string_view a_name, int32_t a_attributes, t__custom_attribute* const* a_custom_attributes, t__type* a_field_type, void*(*a_address)(void*)) : t__field_info(a_type, a_declaring_type, a_name, a_attributes, a_custom_attributes), v__field_type(a_field_type), f_address(a_address)
 +	t__abstract_type* v__open_type;
 +
 +	t__runtime_field_info(t__type* a_type, t__type* a_declaring_type, std::u16string_view a_name, int32_t a_attributes, t__custom_attribute* const* a_custom_attributes, t__type* a_field_type, void*(*a_address)(void*), t__abstract_type* a_open_type = nullptr) : t__field_info(a_type, a_declaring_type, a_name, a_attributes, a_custom_attributes), v__field_type(a_field_type), v__open_type(a_open_type), f_address(a_address)
-@@ -158,0 +161,2 @@
+@@ -158,0 +155,2 @@
 +	std::u16string_view v__name;
 +	t__custom_attribute* const* v__custom_attributes;
-@@ -164,3 +168,3 @@
+@@ -164,3 +162,3 @@
 -	t__object*(*v__invoke)(t__object*, t__object*);
 -
 -	t__method_base(t__type* a_type, t__type* a_declaring_type, std::u16string_view a_name, int32_t a_attributes, t__custom_attribute* const* a_custom_attributes, t__runtime_parameter_info* const* a_parameters, t__object*(*a_invoke)(t__object*, t__object*)) : t__member_info(a_type, a_declaring_type, a_name, a_attributes, a_custom_attributes), v__parameters(a_parameters), v__invoke(a_invoke)
 +	t__object*(*v__invoke)(t__object*, t__object*, int32_t*);
 +
 +	t__method_base(t__type* a_type, t__type* a_declaring_type, std::u16string_view a_name, int32_t a_attributes, t__custom_attribute* const* a_custom_attributes, t__runtime_parameter_info* const* a_parameters, t__object*(*a_invoke)(t__object*, t__object*, int32_t*)) : t__member_info(a_type, a_declaring_type, a_name, a_attributes, a_custom_attributes), v__parameters(a_parameters), v__invoke(a_invoke)
-@@ -178,5 +182,5 @@
+@@ -178,5 +176,5 @@
 -	static t__object* f_create(t__runtime_constructor_info* RECYCLONE__SPILL a_this, t__object* RECYCLONE__SPILL a_parameters);
 -
 -	t__object*(*v__create)(t__runtime_constructor_info*, t__object*);
@@ -2079,28 +2515,46 @@ diff --git a/IL2CXX/src/types.h b/IL2CXX/src/types.h
 +	t__object*(*v__create)(t__runtime_constructor_info*, t__object*, int32_t*);
 +
 +	t__runtime_constructor_info(t__type* a_type, t__type* a_declaring_type, std::u16string_view a_name, int32_t a_attributes, t__custom_attribute* const* a_custom_attributes, t__runtime_parameter_info* const* a_parameters, t__object*(*a_invoke)(t__object*, t__object*, int32_t*), t__object*(*a_create)(t__runtime_constructor_info*, t__object*, int32_t*)) : t__constructor_info(a_type, a_declaring_type, a_name, a_attributes, a_custom_attributes, a_parameters, a_invoke), v__create(a_create)
-@@ -194,0 +199 @@
+@@ -194,0 +193 @@
 +	t__custom_attribute* const* v__return_attributes;
-@@ -210 +215,2 @@
+@@ -210 +209,2 @@
 -		t__object*(*a_invoke)(t__object*, t__object*), void* a_function,
 +		t__custom_attribute* const* a_return_attributes,
 +		t__object*(*a_invoke)(t__object*, t__object*, int32_t*), void* a_function,
-@@ -217 +223 @@
+@@ -217 +217 @@
 -	) : t__method_info(a_type, a_declaring_type, a_name, a_attributes, a_custom_attributes, a_parameters, a_invoke), v__return_type(a_return_type), v__function(a_function),
 +	) : t__method_info(a_type, a_declaring_type, a_name, a_attributes, a_custom_attributes, a_parameters, a_invoke), v__return_type(a_return_type), v__return_attributes(a_return_attributes), v__function(a_function),
-@@ -252,0 +259 @@
+@@ -252,0 +253 @@
 +	std::u16string_view v__mvid;
-@@ -254,0 +262 @@
+@@ -254,0 +256 @@
 +	t__type* const* v__all_types;
-@@ -257 +265 @@
+@@ -257 +259 @@
 -	t__runtime_assembly(t__type* a_type, std::u16string_view a_full_name, t__runtime_method_info* a_entry_point, t__type* const* a_exported_types, std::map<std::u16string_view, std::pair<uint8_t*, size_t>>&& a_resources);
 +	t__runtime_assembly(t__type* a_type, std::u16string_view a_full_name, std::u16string_view a_mvid, t__runtime_method_info* a_entry_point, t__type* const* a_exported_types, t__type* const* a_all_types, std::map<std::u16string_view, std::pair<uint8_t*, size_t>>&& a_resources);
-@@ -276,0 +285 @@
+@@ -276,0 +279 @@
 +    void (*v__run_initializer)() = nullptr;
-@@ -313,0 +323,2 @@
+@@ -313,0 +317,2 @@
 +	t__runtime_field_info* const* v__enum_literals = nullptr;
 +    bool v__enum_flags = false;
-@@ -390,0 +402,7 @@
+@@ -358,16 +363 @@
+-	void f_scan(t_object<t__type>* a_this, t_scan<t__type> a_scan)
+-	{
+-		if (auto p = std::atomic_ref(static_cast<t__object*>(a_this)->v_extension).load(std::memory_order_consume)) p->f_scan(a_scan);
+-		f_scan_(a_this, a_scan);
+-	}
+-	void f_finalize(t_object<t__type>* a_this, t_scan<t__type> a_scan)
+-	{
+-		f_scan(a_this, a_scan);
+-		auto p = static_cast<t__object*>(a_this);
+-		delete p->v_extension;
+-		p->v_extension = nullptr;
+-	}
+-	void f_prepare_for_finalizer(t_object<t__type>* a_this)
+-	{
+-		if (auto p = static_cast<t__object*>(a_this)->v_extension) p->f_detach();
+-	}
++	void f_scan(t_object<t__type>* obj, t_scan<t__type> scan) { f_scan_(obj, scan); }
+@@ -390,0 +381,7 @@
 +	void (*f_store_nullable)(t__object*, void*) = nullptr;
 +	void f_store_boxed(t__object* value, void* destination) const
 +	{
@@ -2108,10 +2562,10 @@ diff --git a/IL2CXX/src/types.h b/IL2CXX/src/types.h
 +		else if (f_store_nullable) f_store_nullable(value, destination);
 +		else f_copy(f_unbox(value), 1, destination);
 +	}
-@@ -583 +601 @@
+@@ -583 +580 @@
 -inline t__runtime_assembly::t__runtime_assembly(t__type* a_type, std::u16string_view a_full_name, t__runtime_method_info* a_entry_point, t__type* const* a_exported_types, std::map<std::u16string_view, std::pair<uint8_t*, size_t>>&& a_resources) : t__assembly(-1), v__full_name(a_full_name), v__entry_point(a_entry_point), v__exported_types(a_exported_types), v__resources(std::move(a_resources))
 +inline t__runtime_assembly::t__runtime_assembly(t__type* a_type, std::u16string_view a_full_name, std::u16string_view a_mvid, t__runtime_method_info* a_entry_point, t__type* const* a_exported_types, t__type* const* a_all_types, std::map<std::u16string_view, std::pair<uint8_t*, size_t>>&& a_resources) : t__assembly(-1), v__full_name(a_full_name), v__mvid(a_mvid), v__entry_point(a_entry_point), v__exported_types(a_exported_types), v__all_types(a_all_types), v__resources(std::move(a_resources))
-@@ -606,0 +625,10 @@
+@@ -606,0 +604,10 @@
 +template<typename T_interface>
 +inline const std::pair<void**, void**>* f__implementation(t__object* object)
 +{
@@ -2122,19 +2576,19 @@ diff --git a/IL2CXX/src/types.h b/IL2CXX/src/types.h
 +    return impl;
 +}
 +
-@@ -610 +638 @@
+@@ -610 +617 @@
 -	return a_this->f_type()->f_implementation(&t__type_of<T_interface>::v__instance)->second[A_i];
 +	return f__implementation<T_interface>(a_this)->second[A_i];
-@@ -616,2 +644,3 @@
+@@ -616,2 +623,3 @@
 -	auto p = a_this->f_type()->f_implementation(&t__type_of<T_interface>::v__instance)->first[A_i];
 -	*a_site = p;
 +	auto p = f__implementation<T_interface>(a_this)->first[A_i];
 +    // A variant thunk would re-dispatch using the previous receiver's type arguments.
 +    if (a_this->f_type()->v__interface_to_methods.contains(&t__type_of<T_interface>::v__instance)) *a_site = p;
-@@ -630 +659 @@
+@@ -630 +638 @@
 -	return reinterpret_cast<void**>(a_this->f_type()->f_implementation(&t__type_of<T_interface>::v__instance)->second[A_i])[A_j];
 +	return reinterpret_cast<void**>(f__implementation<T_interface>(a_this)->second[A_i])[A_j];
-@@ -636,2 +665,3 @@
+@@ -636,2 +644,3 @@
 -	auto p = reinterpret_cast<void**>(a_this->f_type()->f_implementation(&t__type_of<T_interface>::v__instance)->first[A_i])[A_j];
 -	*a_site = p;
 +	auto p = reinterpret_cast<void**>(f__implementation<T_interface>(a_this)->first[A_i])[A_j];
@@ -2199,6 +2653,20 @@ diff --git a/IL2CXX/src/utilities.cc b/IL2CXX/src/utilities.cc
 -	});
 -	return p;
 +    return f__new_string(f__u16string(a_x));
+@@ -120 +160,3 @@
+-	std::vector<t_root<t_slot_of<t_System_2eText_2eStringBuilder>>> chunks;
++	// The native vector is not a GC root. The head links all previous chunks.
++    auto head = a_p;
++    std::vector<t_System_2eText_2eStringBuilder*> chunks;
+@@ -137,0 +180 @@
++    GC_reachable_here(head);
+@@ -143 +186,3 @@
+-	std::vector<t_root<t_slot_of<t_System_2eText_2eStringBuilder>>> chunks;
++	// The native vector is not a GC root. The head links all previous chunks.
++    auto head = a_p;
++    std::vector<t_System_2eText_2eStringBuilder*> chunks;
+@@ -162,0 +208 @@
++    GC_reachable_here(head);
 diff --git a/IL2CXX/src/utilities.h b/IL2CXX/src/utilities.h
 --- a/IL2CXX/src/utilities.h
 +++ b/IL2CXX/src/utilities.h
@@ -2356,10 +2824,14 @@ diff --git a/IL2CXX.Console/Program.cs b/IL2CXX.Console/Program.cs
 +            GenerateReflection = t => reflection.Contains(t) || (t.IsConstructedGenericType && reflection.Contains(t.GetGenericTypeDefinition()))
          };
          var definition = TextWriter.Null;
-@@ -303,4 +367,8 @@
+@@ -303,4 +367,12 @@
  target_include_directories({name} PRIVATE src .)
  target_link_libraries({name} recyclone  $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:dl>)
 +if(UNIX)
++  find_path(GC_INCLUDE_DIR gc/gc.h)
++  find_library(GC_LIBRARY gc)
++  target_include_directories({name} PRIVATE ""${{GC_INCLUDE_DIR}}"")
++  target_link_libraries({name} ""${{GC_LIBRARY}}"")
 +  target_link_libraries({name} ""${{PAL}}/libSystem.Native.a"" ""${{PAL}}/libSystem.Globalization.Native.a""
 +    ""${{PAL}}/libSystem.Security.Cryptography.Native.OpenSsl.a"" ""${{PAL}}/libSystem.IO.Compression.Native.a"" ""${{PAL}}/libaotminipal.a"" z)
 +endif()

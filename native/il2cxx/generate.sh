@@ -11,6 +11,7 @@ git -C "$tool" fetch -q --depth 1 --no-tags https://github.com/shin1m/IL2CXX.git
 git -C "$tool" checkout -q --detach FETCH_HEAD
 git -C "$tool" submodule update --init --depth 1 -- IL2CXX/src/recyclone
 git -C "$tool" apply --unidiff-zero --whitespace=error-all "$PWD/native/il2cxx/engine.patch"
+cp native/il2cxx/gc_engine.h "$tool/IL2CXX/src/"
 
 project=$tool/IL2CXX.Console/IL2CXX.Console.csproj
 dotnet build "$project" -c Release -p:PalVersion="$version"

@@ -6,7 +6,7 @@ Linux x86-64 上可用 C++20 配对、CUDA 推理和校验轨迹。NativeAOT 编
 
 ## 整库转译为 C++20
 
-在 Linux x86-64 上使用 .NET SDK 10.0.402（运行时 10.0.13）、Git、CMake、Ninja、Clang 18、binutils-gold 和 zlib 开发包。首次生成会下载固定版本的 [IL2CXX](https://github.com/shin1m/IL2CXX/tree/26198063207b7120dd8822bbba22fc87bfe2195b)、它锁定的 Recyclone 和 NuGet 依赖。建议为每次构建预留 25 GiB 磁盘空间。并发编译占用较多内存，默认 4 路。
+在 Linux x86-64 上使用 .NET SDK 10.0.402（运行时 10.0.13）、Git、CMake、Ninja、Clang 18、binutils-gold、zlib 和 BDWGC 开发包（Ubuntu 的 `libgc-dev`）。首次生成会下载固定版本的 [IL2CXX](https://github.com/shin1m/IL2CXX/tree/26198063207b7120dd8822bbba22fc87bfe2195b)、它锁定的 Recyclone 和 NuGet 依赖。建议为每次构建预留 25 GiB 磁盘空间。并发编译占用较多内存，默认 4 路。
 
 ```sh
 CC=clang-18 CXX=clang++-18 make -C native cpp
@@ -19,7 +19,7 @@ bash native/check_offline.sh native/build/cpp
 
 再逐程序集检查 `root` 和 `translated` 日志。生成器核对每个业务类型，以及该类型声明的所有带 IL 实现的非抽象方法和构造函数。遗漏类型或已确定类型参数的方法会让生成失败。开放泛型模板单独计数，具体实例由闭合调用生成。实际行为还要通过对照测试验证。同一库会出现在多个程序里，统计整库数量时只计一次。
 
-C++ 版本使用 Recyclone 管理内存。构建仍以现有 C# 源码为输入，并静态链接 .NET 发布的 POSIX、国际化、加密和压缩等原生 C 库。运行机需要 ICU 和 OpenSSL，采样不需要 CLR、JIT、.NET GC 或 Python 解释器。生成器对反射、开放泛型、事件、委托、快照和 JSON 的适配见 [engine.patch](il2cxx/engine.patch)。
+C++ 版本使用 [BDWGC](https://www.hboehm.info/gc/) 管理内存，沿用 Recyclone 的引用槽布局。[gc_engine.h](il2cxx/gc_engine.h) 负责线程注册、静态根、终结器和小对象批量分配。构建仍以现有 C# 源码为输入，并静态链接 .NET 发布的 POSIX、国际化、加密和压缩等原生 C 库。运行机需要 libgc、ICU 和 OpenSSL，采样不需要 CLR、JIT、.NET GC 或 Python 解释器。生成器对反射、开放泛型、事件、委托、快照和序列化的适配见 [engine.patch](il2cxx/engine.patch)。
 
 这是实验入口。下文的采样命令可将 `engine` 改为 `native/build/cpp/Experiment` 做对照。完整回归和速度验收通过前，保留 NativeAOT 作为默认入口。
 

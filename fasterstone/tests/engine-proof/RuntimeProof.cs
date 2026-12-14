@@ -1,4 +1,6 @@
 using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 internal static class RuntimeProof
 {
@@ -8,6 +10,7 @@ internal static class RuntimeProof
     private enum Unsigned : ushort { High = 65432 }
     private enum Wide : long { Negative = -234567899999 }
     private enum Flags64 : ulong { High = 0x735400001fffffff }
+    [ThreadStatic] private static object threadRoot;
     private class Container<T>
     {
         internal enum Code : short { Last = 3, Negative = -1, First = 1 }
@@ -37,6 +40,7 @@ internal static class RuntimeProof
     {
         var args = Environment.GetCommandLineArgs();
         CheckArithmetic(args.Length);
+        CheckRoots();
         Core2026Proof.Check(!typeof(Order).IsPrimitive && typeof(int).IsPrimitive &&
             !typeof(List<Order[]>).IsVisible && typeof(List<string>).IsVisible &&
             typeof(List<string>).GetDefaultMembers().Single() is PropertyInfo { Name: "Item" },
@@ -87,7 +91,29 @@ internal static class RuntimeProof
         CheckHash(Unsigned.High, 65432);
         CheckHash(Wide.Negative, ((long)Wide.Negative).GetHashCode());
         CheckHash(Flags64.High, ((ulong)Flags64.High).GetHashCode());
-        Console.WriteLine("PASS arithmetic, command line, multicast delegates and enums");
+        Console.WriteLine("PASS arithmetic, GC roots, command line, multicast delegates and enums");
+    }
+
+    private static void CheckRoots()
+    {
+        var table = new ConditionalWeakTable<object, byte[]>();
+        var handle = GCHandle.Alloc(new object());
+        try
+        {
+            var thread = new Thread(() =>
+            {
+                threadRoot = handle.Target;
+                table.Add(threadRoot, new byte[] { 17 });
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            });
+            thread.Start();
+            thread.Join();
+            GC.Collect();
+            Core2026Proof.Check(threadRoot == null && table.TryGetValue(handle.Target, out var bytes) &&
+                bytes[0] == 17 && table.Remove(handle.Target), "GC handle keeps its dependent across threads");
+        }
+        finally { handle.Free(); }
     }
 
     private static void CheckArithmetic(int n)
