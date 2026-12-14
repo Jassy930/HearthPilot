@@ -238,7 +238,11 @@ internal static partial class TurnValueExperiment
         public bool Debug { get; set; }
     }
 
-    private static readonly JsonSerializerOptions AdvisorJsonOpts = new() { PropertyNameCaseInsensitive = true };
+    private static readonly JsonSerializerOptions AdvisorJsonOpts = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        TypeInfoResolver = WorkerJson.Default
+    };
 
     private static Card TryCard(string cardId)
     {

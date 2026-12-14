@@ -11,6 +11,27 @@ dotnet "$ref/Experiment.dll" v7-export-cards out="$run/cards.ref.json"
 env -i PATH=/usr/bin:/bin HOME="$run" "$bin/Experiment" v7-export-cards out="$run/cards.json"
 cmp "$run/cards.ref.json" "$run/cards.json"
 
+worker=(env -i PATH=/usr/bin:/bin HOME="$run" "$bin/Experiment")
+"${worker[@]}" advisor-live-smoke
+"${worker[@]}" autostone-beam-ev-verify
+
+# 先用固定评估器生成候选，再核对实际写出的字段、空值和隐藏信息。
+srb=(decks=exp/standard-decks-v3722.json workers=1)
+for variant in ref native; do
+    if [[ "$variant" == ref ]]; then
+        app=(dotnet "$ref/Experiment.dll")
+    else
+        app=("${worker[@]}")
+    fi
+    "${app[@]}" autostone-srb-sample "${srb[@]}" fixture=1 score_s5=0 seeds=3 target_roots=4 \
+        search_mode=gumbel rollout_k=16 out="$run/$variant.roots"
+    "${app[@]}" autostone-srb-render "${srb[@]}" in="$run/$variant.roots" out="$run/$variant.render"
+    test "$(wc -l < "$run/$variant.render")" -eq 4
+done
+cmp "$run/ref.roots" "$run/native.roots"
+cmp "$run/ref.render" "$run/native.render"
+"${worker[@]}" autostone-srb-render-verify "${srb[@]}" in="$run/native.roots" cases=4
+
 # 两版各自创建随机池快照，不复用对方的文件，也不写仓库里的历史夹具。
 mkdir "$run/ref" "$run/native"
 games=0

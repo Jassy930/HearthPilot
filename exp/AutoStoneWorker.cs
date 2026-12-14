@@ -2191,6 +2191,12 @@ internal static partial class TurnValueExperiment
     [JsonSerializable(typeof(CandidateDumpRecord))]
     [JsonSerializable(typeof(SrbRootRecord))]
     [JsonSerializable(typeof(SrbRolloutRecord))]
+    [JsonSerializable(typeof(SrbRenderedRoot), GenerationMode = JsonSourceGenerationMode.Metadata)]
+    [JsonSerializable(typeof(SrbRenderedCard[]))]
+    [JsonSerializable(typeof(SrbRenderedCount[]))]
+    [JsonSerializable(typeof(SrbProcessSummary))]
+    [JsonSerializable(typeof(AdvisorRequest))]
+    [JsonSerializable(typeof(AdvisorPresetDto))]
     [JsonSerializable(typeof(VerifyReport))]
     [JsonSerializable(typeof(Dictionary<string, int>))]
     [JsonSerializable(typeof(VocabRequest))]
@@ -2205,6 +2211,8 @@ internal static partial class TurnValueExperiment
         TypeInfoResolver = System.Text.Json.Serialization.Metadata.JsonTypeInfoResolver.Combine(
             WorkerJson.Default, new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver())
     };
+    // The rendered schema distinguishes explicit nulls from missing fields.
+    private static readonly JsonSerializerOptions SrbRenderJson = new() { TypeInfoResolver = AutoJson.TypeInfoResolver };
 
     private sealed record PlanDeck(string Label, string Code);
     private sealed record MatchPlan([property: JsonRequired] int First, PlanDeck[] Decks, int[][] Pairs)

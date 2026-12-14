@@ -16,7 +16,9 @@ make -C native check-offline
 
 `offline` 将 `Experiment`、`HsSim`、`EngineProof` 和验证用的事件记录放在 `native/build/offline/`。采样只运行 `Experiment`。保留仓库中的牌表和规则数据，在仓库根目录运行。只需构建时可以跳过 `check-offline`。
 
-`check-offline` 构建普通版作对照。它逐字节比较导出的卡牌表、离线随机池、八组对战的动作记录、每步随机数状态及终局与历史摘要，再跑克隆、事件、圣盾、剧毒和全标准卡回归。模拟使用独立临时目录，失败时打印路径并保留对照文件。固定种子测试需要旧版随机池。仓库本地缺少该文件时，脚本通过 curl 从 [SoloStone 固定版本](https://github.com/KeyStarr/SoloStone/tree/8f586547d7b5050a39c3f19c9685c47c98913b07/tests/goldens/pools) 读取并校验 SHA-256。离线时可提前将脚本中指定的 XML 放在 `fasterstone/tests/goldens/pools/`。训练和采样都不需要下载这份历史文件。
+`check-offline` 构建普通版作对照。先验证离线顾问快照、搜索和隐藏信息隔离，再逐字节比较卡牌表、候选动作和渲染结果、离线随机池、八组对战的动作记录、每步随机数状态及终局与历史摘要。最后跑克隆、事件、圣盾、剧毒和全标准卡回归。候选动作使用固定评估器，无需 GPU。这项检查不计入神经搜索吞吐。
+
+模拟使用独立临时目录，失败时打印路径并保留对照文件。固定种子测试需要旧版随机池。仓库本地缺少该文件时，脚本通过 curl 从 [SoloStone 固定版本](https://github.com/KeyStarr/SoloStone/tree/8f586547d7b5050a39c3f19c9685c47c98913b07/tests/goldens/pools) 读取并校验 SHA-256。离线时可提前将脚本中指定的 XML 放在 `fasterstone/tests/goldens/pools/`。训练和采样都不需要下载这份历史文件。
 
 ## 生成配对
 

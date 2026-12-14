@@ -29,7 +29,7 @@ internal static partial class TurnValueExperiment
         {
             var position = SrbReplayRoot(root, run);
             // Preserve explicit null fields through SrbProcess's shared JSON writer.
-            return JsonSerializer.SerializeToElement(SrbRenderRoot(root, position, maxCandidates));
+            return JsonSerializer.SerializeToElement(SrbRenderRoot(root, position, maxCandidates), SrbRenderJson);
         }, limit);
     }
 
@@ -442,7 +442,7 @@ internal static partial class TurnValueExperiment
                 var endpoints = new List<(SrbCandidate Candidate, SrbRenderedCandidate Rendered, SrbEndpoint Endpoint)>();
                 var original = SrbRenderRoot(root, position, maxCandidates, (candidate, rendered, endpoint) =>
                     endpoints.Add((candidate, rendered, endpoint)));
-                string jsonOrig = JsonSerializer.Serialize(original);
+                string jsonOrig = JsonSerializer.Serialize(original, SrbRenderJson);
                 if (!string.IsNullOrEmpty(root.Opponent) && root.Opponent != original.OwnClass &&
                     root.Opponent != original.OppClass &&
                     jsonOrig.Contains(JsonEncodedText.Encode(root.Opponent).ToString(), StringComparison.Ordinal))
@@ -517,8 +517,8 @@ internal static partial class TurnValueExperiment
 
     private static string SrbRenderStateDifference(SrbRenderedState original, SrbRenderedState changed)
     {
-        var left = JsonSerializer.SerializeToElement(original);
-        var right = JsonSerializer.SerializeToElement(changed);
+        var left = JsonSerializer.SerializeToElement(original, SrbRenderJson);
+        var right = JsonSerializer.SerializeToElement(changed, SrbRenderJson);
         return Difference(left, right, "$");
 
         static string Difference(JsonElement a, JsonElement b, string path)

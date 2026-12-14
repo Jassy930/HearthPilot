@@ -949,6 +949,8 @@ internal static partial class TurnValueExperiment
         }
     }
 
+    private sealed record SrbProcessSummary(int roots, int errors, double seconds);
+
     private static int SrbProcess(Dictionary<string, string> options, AutoRun run, Func<SrbRootRecord, object> process,
         int limit = int.MaxValue, Func<SrbRootRecord, bool> include = null)
     {
@@ -976,7 +978,8 @@ internal static partial class TurnValueExperiment
         });
         using (var writer = V7Output(path))
             foreach (var row in output.OfType<object>()) AutoWrite(writer, row);
-        Console.WriteLine(JsonSerializer.Serialize(new { roots = roots.Length, errors, seconds = timer.Elapsed.TotalSeconds }));
+        Console.WriteLine(JsonSerializer.Serialize(new SrbProcessSummary(roots.Length, errors, timer.Elapsed.TotalSeconds),
+            WorkerJson.Default.SrbProcessSummary));
         return errors == 0 ? 0 : 1;
 
         static SrbRootRecord ReadRoot(string line) => JsonSerializer.Deserialize<SrbRootRecord>(line, AutoJson)
