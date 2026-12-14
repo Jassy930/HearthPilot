@@ -11,6 +11,10 @@
       <Type Name="System.Text.Json.Serialization.Converters.SmallObjectWithParameterizedConstructorConverter`5[[TurnValueExperiment+EffectAtom, Experiment],[System.String, System.Private.CoreLib],[System.Int32, System.Private.CoreLib],[System.Double, System.Private.CoreLib],[System.Double, System.Private.CoreLib]]" Dynamic="Required All" />
       <!-- 计时摘要的匿名类型与 object 共享引用类型的泛型实现。 -->
       <Type Name="System.Text.Json.Serialization.Converters.SmallObjectWithParameterizedConstructorConverter`5[[System.Object, System.Private.CoreLib],[System.Int32, System.Private.CoreLib],[System.Double, System.Private.CoreLib],[System.Object, System.Private.CoreLib],[System.Object, System.Private.CoreLib]]" Dynamic="Required All" />
+      <Type Name="System.Text.Json.Serialization.Converters.SmallObjectWithParameterizedConstructorConverter`5[[System.Object, System.Private.CoreLib],[System.Int32, System.Private.CoreLib],[System.Int64, System.Private.CoreLib],[System.Double, System.Private.CoreLib],[System.Double, System.Private.CoreLib]]" Dynamic="Required All" />
+      <!-- 未指定词表时，审计报告中的未知效果计数为 null。 -->
+      <Type Name="System.Text.Json.Serialization.Metadata.JsonPropertyInfo`1[[System.Nullable`1[[System.Int64, System.Private.CoreLib]], System.Private.CoreLib]]" Dynamic="Required All" />
+      <Type Name="System.Text.Json.Serialization.Converters.NullableConverter`1[[System.Int64, System.Private.CoreLib]]" Dynamic="Required All" />
     </Assembly>
   </Application>
 </Directives>
