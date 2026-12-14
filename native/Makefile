@@ -6,6 +6,10 @@ build/matchups: matchups.cpp
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) $< -o $@
 
+build/check_matchups: check_matchups.cpp
+	mkdir -p build
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) $< -o $@ $(LDFLAGS) -lsimdjson
+
 build/policy_server: policy_server.cpp inference.h wire.h
 build/policy_bench: policy_bench.cpp
 build/policy_server build/policy_bench:

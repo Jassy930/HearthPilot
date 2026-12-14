@@ -1,0 +1,124 @@
+#include <simdjson.h>
+#include <cmath>
+#include <fstream>
+#include <iostream>
+#include <set>
+#include <vector>
+
+using namespace std;
+using simdjson::dom::element;
+
+static void require(bool ok, const char* message) {
+    if (!ok) throw invalid_argument(message);
+}
+
+struct Check {
+    int64_t first, groups;
+    vector<pair<string_view, string_view>> pairs;
+    vector<bool> seen;
+    set<string_view> primary, opponent;
+    size_t games = 0, mirrors = 0, steps = 0, searched = 0, zero = 0;
+
+    Check(element plan, int64_t k) : first(plan["First"].get_int64()), groups(k) {
+        vector<string_view> labels;
+        set<string_view> unique;
+        for (element deck : plan["Decks"].get_array()) {
+            string_view label = deck["Label"].get_string();
+            require(unique.insert(label).second, "Duplicate deck label");
+            labels.push_back(label);
+        }
+        require(groups >= 1 && groups <= 8 && labels.size() >= 2 && first >= 0 && first <= INT32_MAX,
+                "Invalid match plan or group count");
+        for (element p : plan["Pairs"].get_array()) {
+            require(p.get_array().size() == 2, "Invalid pair");
+            auto deck = [&](size_t i) {
+                uint64_t index = p.at(i).get_uint64();
+                require(index < labels.size(), "Invalid deck index");
+                return labels[index];
+            };
+            pairs.emplace_back(deck(0), deck(1));
+        }
+        require(!pairs.empty() && pairs.size() <= uint64_t(INT32_MAX - first) + 1, "Invalid seed range");
+        seen.resize(2 * groups * pairs.size());
+    }
+
+    void game(element g) {
+        int64_t seed = g["Seed"].get_int64(), seat = g["Seat"].get_int64(), group = g["GroupId"].get_int64();
+        require(seed >= first && uint64_t(seed - first) < pairs.size() && seat >= 1 && seat <= 2 &&
+                group >= 0 && group < groups && g["Winner"].get_uint64().value() <= 2, "Invalid game");
+        size_t index = ((seed - first) * 2 + seat - 1) * groups + group;
+        require(!seen[index], "Duplicate game");
+        seen[index] = true;
+        auto [a, b] = pairs[seed - first];
+        require(g["Primary"].get_string().value() == a && g["Opponent"].get_string().value() == b, "Wrong decks");
+        primary.insert(a);
+        opponent.insert(b);
+        mirrors += a == b;
+        unsigned seats = 0;
+        for (element step : g["Steps"].get_array()) {
+            size_t n = step["Actions"].get_array().size();
+            uint64_t actor = step["Seat"].get_uint64();
+            require(actor >= 1 && actor <= 2 && step["ChosenIdx"].get_uint64().value() < n, "Invalid action");
+            ++steps;
+            if (n == 1) continue;
+            auto q = step["SearchQ"].get_array().value(), visits = step["SearchVisits"].get_array().value();
+            require(q.size() == n && visits.size() == n && isfinite(step["RootValueLogit"].get_double().value()),
+                    "Invalid search");
+            for (element score : q) require(isfinite(score.get_double().value()), "Non-finite search score");
+            bool visited = false;
+            for (element v : visits) visited |= v.get_uint64().value() != 0;
+            if (visited) {
+                ++searched;
+                seats |= 1u << (actor - 1);
+            } else ++zero;
+        }
+        require(seats == 3, "Missing two-sided search");
+        ++games;
+    }
+
+    void finish() {
+        if (games != seen.size()) throw invalid_argument("Expected " + to_string(seen.size()) +
+                                                       " games, got " + to_string(games));
+        set<string_view> decks = primary, archetypes;
+        decks.insert(opponent.begin(), opponent.end());
+        for (auto label : decks) archetypes.insert(label.substr(0, label.rfind(" #")));
+        cout << "{\"mirrors\":" << mirrors << ",\"steps\":" << steps << ",\"search_steps\":" << searched;
+        if (zero) cout << ",\"zero_visit_steps\":" << zero;
+        cout << ",\"games\":" << games << ",\"primary\":" << primary.size()
+             << ",\"opponent\":" << opponent.size() << ",\"decks\":" << decks.size()
+             << ",\"archetypes\":" << archetypes.size() << "}\n";
+    }
+};
+
+int main(int argc, char** argv) try {
+    int groups = 1;
+    if (argc >= 4 && string_view(argv[argc - 2]) == "--group-k") {
+        string_view value = argv[argc - 1];
+        require(value.size() == 1 && value[0] >= '1' && value[0] <= '8', "Expected group_k in 1..8");
+        groups = value[0] - '0';
+        argc -= 2;
+    }
+    require(argc >= 3, "Usage: check_matchups PLAN.json ROLLOUT.jsonl... [--group-k N]");
+    // 牌组标签引用排表的解析缓冲区，轨迹另用一个解析器逐行读取。
+    simdjson::dom::parser plan, rows;
+    Check check(plan.load(argv[1]).value(), groups);
+    string line;
+    for (int i = 2; i < argc; ++i) {
+        ifstream input(argv[i]);
+        size_t number = 0;
+        try {
+            while (getline(input, line)) {
+                if (++number == 1 && line.starts_with("\xef\xbb\xbf")) line.erase(0, 3);
+                check.game(rows.parse(line).value());
+            }
+            require(input.eof() && !input.bad(), "Read error");
+        } catch (const exception& e) {
+            throw runtime_error(string(argv[i]) + ":" + to_string(number) + ": " + e.what());
+        }
+    }
+    check.finish();
+    return 0;
+} catch (const exception& e) {
+    cerr << e.what() << '\n';
+    return 1;
+}
