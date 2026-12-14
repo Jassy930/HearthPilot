@@ -352,9 +352,10 @@ def check_milestones(args, checkpoint):
                                         model=model, rollout_k=8, plan_reuse=1, out=args.out / "reuse.jsonl"), timeout=600)
         assert duel["errors"] == 0 and duel["planReuseHits"] > 0, duel
         corpus = args.out / "combo.jsonl"
-        probe = run_worker(worker_command(args, "autostone-combo-probe", first=6950000, seeds=2, workers=4,
+        # Concurrent BF16 batches can change the policy path. Stop at two cases, allowing for games without one.
+        probe = run_worker(worker_command(args, "autostone-combo-probe", first=6950000, seeds=8, workers=1,
                                          model=model, target_states=2, unistone=args.expert_unistone, out=corpus), timeout=600)
-        assert probe["errors"] == 0 and probe["states"] > 0, probe
+        assert probe["errors"] == 0 and probe["states"] == 2, probe
         replay = run_worker(worker_command(args, "autostone-combo-eval", **{"in": corpus}, model=model, workers=2,
                                           rollout_k=8, out=args.out / "combo-summary.json"), timeout=600)
         assert replay["replayed_ok"] == replay["states"] == probe["states"], replay
