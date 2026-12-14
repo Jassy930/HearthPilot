@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 
 internal static class RuntimeProof
 {
@@ -48,6 +49,14 @@ internal static class RuntimeProof
             "interned UTF-16 literal");
         Expect<ArgumentNullException>(() => string.Intern(null));
         Expect<ArgumentNullException>(() => string.IsInterned(null));
+        Expect<ArgumentException>(() => typeof(List<>).MakeGenericType(typeof(int), typeof(string)));
+        Expect<ArgumentNullException>(() => typeof(List<>).MakeGenericType(new Type[] { null }));
+        object stats = new Dictionary<string, Dictionary<string, object>>
+        {
+            ["turn"] = new() { ["count"] = 2, ["ids"] = new SortedSet<string>(StringComparer.Ordinal) { "b", "a" } }
+        };
+        Core2026Proof.Check(JsonSerializer.Serialize(stats) == """{"turn":{"count":2,"ids":["a","b"]}}""",
+            "boxed JSON collections must keep their concrete shape");
         Core2026Proof.Check(!typeof(Order).IsPrimitive && typeof(int).IsPrimitive &&
             !typeof(List<Order[]>).IsVisible && typeof(List<string>).IsVisible &&
             typeof(List<string>).GetDefaultMembers().Single() is PropertyInfo { Name: "Item" },
