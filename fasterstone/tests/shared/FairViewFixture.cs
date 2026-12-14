@@ -9,7 +9,6 @@ using SabberStoneCore.Model;
 using SabberStoneCore.Model.Decisions;
 using SabberStoneCore.Model.Entities;
 using SabberStoneCore.Tasks.PlayerTasks;
-using static QuestNativeProof;
 using SabberStoneCore.Actions;
 
 // Fair search over own-deck offers (Dark Gift deck Discover, Tracking) and effects that read hidden cards.
@@ -24,27 +23,27 @@ internal static partial class FairViewHiddenOfferProof
     {
         var live = hiddenPlayer == 1 ? source.Player1 : source.Player2;
         var hidden = hiddenPlayer == 1 ? view.Player1 : view.Player2;
-        Check(hidden.HandZone.Count == live.HandZone.Count && hidden.DeckZone.Count == live.DeckZone.Count,
+        QuestNativeProof.Check(hidden.HandZone.Count == live.HandZone.Count && hidden.DeckZone.Count == live.DeckZone.Count,
             "private live hand/deck slots cannot disappear");
         bool Anonymous(IPlayable actor) => actor is EngineUnknown && string.IsNullOrEmpty(actor.Card.Id)
             && actor.ChooseOnePlayables == null && actor.AppliedEnchantments?.Any() != true
             && actor.NativeTags.Keys.All(tag => tag == GameTag.ENTITY_ID || tag == GameTag.CONTROLLER
                 || tag == GameTag.ZONE || tag == GameTag.ZONE_POSITION);
-        Check(hidden.HandZone.All(Anonymous) && hidden.DeckZone.All(Anonymous),
+        QuestNativeProof.Check(hidden.HandZone.All(Anonymous) && hidden.DeckZone.All(Anonymous),
             "canonical private hand/deck actors must stay Unknown without descendants, buffs or links");
         foreach (int id in privateIds)
         {
             var original = source.IdEntityDic[id];
             if (original.Zone == live.HandZone)
-                Check(Anonymous(hidden.HandZone[original.ZonePosition]), "canonical held actor is hidden");
+                QuestNativeProof.Check(Anonymous(hidden.HandZone[original.ZonePosition]), "canonical held actor is hidden");
             else if (original.Zone == live.DeckZone)
-                Check(hidden.DeckZone.All(Anonymous), "canonical deck actors are hidden");
+                QuestNativeProof.Check(hidden.DeckZone.All(Anonymous), "canonical deck actors are hidden");
             else
             {
-                Check(original.Zone?.Type == SabberStoneCore.Enums.Zone.SETASIDE
+                QuestNativeProof.Check(original.Zone?.Type == SabberStoneCore.Enums.Zone.SETASIDE
                     || original[GameTag.ZONE] == (int)SabberStoneCore.Enums.Zone.REMOVEDFROMGAME
                     || original is Enchantment, "only retired/private offboard actors may be absent");
-                Check(!view.IdEntityDic.TryGetValue(id, out var retired) || retired is EngineUnknown,
+                QuestNativeProof.Check(!view.IdEntityDic.TryGetValue(id, out var retired) || retired is EngineUnknown,
                     "retired private actor must be absent or Unknown");
             }
         }
@@ -69,15 +68,15 @@ internal static partial class FairViewHiddenOfferProof
             if (actor == null || !seen.Add(actor)) return;
             if (actor is IPlayable playable)
             {
-                Check(view.IdEntityDic.TryGetValue(playable.Id, out var registered) && ReferenceEquals(playable, registered),
+                QuestNativeProof.Check(view.IdEntityDic.TryGetValue(playable.Id, out var registered) && ReferenceEquals(playable, registered),
                     "reachable actor bypasses canonical registry");
                 if (privateGraph.Contains(playable.Id))
-                    Check(playable is EngineUnknown || playable is Enchantment schedule
+                    QuestNativeProof.Check(playable is EngineUnknown || playable is Enchantment schedule
                         && schedule.Card.Id == "CATA_EVENT_001e" && schedule.Target == hidden
                         && schedule[GameTag.ATTACHED] == hidden.Id,
                         "private descendant/reference retains its definition or target");
                 if (registered is EngineUnknown)
-                    Check(string.IsNullOrEmpty(playable.Card.Id), "reference reveals hidden definition");
+                    QuestNativeProof.Check(string.IsNullOrEmpty(playable.Card.Id), "reference reveals hidden definition");
                 foreach (var branch in playable.ChooseOnePlayables ?? Array.Empty<IPlayable>()) Visit(branch);
             }
             foreach (var attachment in actor.AppliedEnchantments ?? Enumerable.Empty<Enchantment>()) Visit(attachment);

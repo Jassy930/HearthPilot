@@ -28,6 +28,11 @@ internal static class Experiment
 
     private static int Main(string[] args)
     {
+        if (args.FirstOrDefault() == "client-wire-verify")
+        {
+            ClientWireTest.Run();
+            return 0;
+        }
         if (args.FirstOrDefault() == "lab-info")
             return TurnValueExperiment.LabInfo(args[1..]);
         if (args.FirstOrDefault() == "lab-play")

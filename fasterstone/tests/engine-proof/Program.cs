@@ -5,6 +5,7 @@ using SabberStoneCore.Enums;
 using SabberStoneCore.Model;
 using SabberStoneCore.Tasks.PlayerTasks;
 
+if (args.Length == 2 && args[0] == "--il-calls") { SharedFixtureProof.CheckIl(args[1]); return; }
 if (args.Contains("--ai-frontier-only")) { AiFrontierProof.Run(); return; }
 if (args.Contains("--renew-replay")) { Environment.Exit(PinnedReplayEngineProof.Renew(args)); return; }
 if (args.Contains("--rerecord-replay")) { Environment.Exit(PinnedReplayEngineProof.Rerecord(args)); return; }

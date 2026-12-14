@@ -10,6 +10,7 @@
     <StartupObject>Experiment</StartupObject>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../tests/r11-speed-client/ClientWireTest.cs" Link="tests/ClientWireTest.cs" />
     <ProjectReference Include="$(FasterStone)/engine/SabberStoneCore/SabberStoneCore.csproj" />
     <ProjectReference Include="$(FasterStone)/sim/HsSim/HsSim.csproj" Aliases="simulator" />
     <Compile Include="$(FasterStone)/plugin/LocalDecks.cs;$(FasterStone)/plugin/LocalDeckCards.cs;$(FasterStone)/plugin/LocalCardCatalog.cs" />

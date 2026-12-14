@@ -30,6 +30,15 @@ diff --git a/IL2CXX/DefaultBuiltin.Runtime.cs b/IL2CXX/DefaultBuiltin.Runtime.cs
 +", 0)
          );
          code.For(
+@@ -152,6 +166,6 @@
+         SetupMethodBase(get, type, code);
+         code.For(
+-            type.GetMethod(nameof(MethodBase.Invoke), [get(typeof(object[]))]),
+-            transpiler => (transpiler.GenerateCheckNull("a_0") + $"\treturn a_0->v__create(a_0, a_1);\n", 0)
++            type.GetMethod(nameof(RuntimeConstructorInfo.InvokeCore)),
++            transpiler => (transpiler.GenerateCheckNull("a_0") + $"\treturn a_0->v__create(a_0, a_1, a_2);\n", 0)
+         );
+     })
 @@ -195,8 +209,21 @@
  {'\t'}}};
  {'\t'}size_t n = 0;
@@ -78,6 +87,15 @@ diff --git a/IL2CXX/DefaultBuiltin.Runtime.cs b/IL2CXX/DefaultBuiltin.Runtime.cs
 +{'\t'}a_0->v__field_type->f_store_boxed(a_2, a_0->f_address(a_0->v__declaring_type->f_unbox(const_cast<t__object*&>(a_1))));
  ", 0)
          );
+@@ -298,6 +327,6 @@
+         );
+         code.For(
+-            type.GetMethod(nameof(MethodBase.Invoke), [get(typeof(object)), get(typeof(object[]))]),
+-            transpiler => (transpiler.GenerateCheckNull("a_0") + $"\treturn a_0->v__invoke(a_1, a_2);\n", 0)
++            type.GetMethod(nameof(RuntimeMethodInfo.InvokeCore)),
++            transpiler => (transpiler.GenerateCheckNull("a_0") + $"\treturn a_0->v__invoke(a_1, a_2, a_3);\n", 0)
+         );
+         code.For(
 @@ -319,8 +348,9 @@
              type.GetMethod(nameof(RuntimeMethodInfo.GetParentDefinition)),
              transpiler => (transpiler.GenerateCheckNull("a_0") + $@"{'\t'}if (!(a_0->v__attributes & {(int)MethodAttributes.Virtual})) return nullptr;
@@ -110,7 +128,30 @@ diff --git a/IL2CXX/DefaultBuiltin.Runtime.cs b/IL2CXX/DefaultBuiltin.Runtime.cs
 +    return p;
  ", 0)
          );
-@@ -380,4 +420,11 @@
+@@ -357,27 +397,19 @@
+         );
+         code.For(
+-            type.GetMethod(nameof(PropertyInfo.GetValue), [get(typeof(object)), get(typeof(object[]))]),
+-            transpiler => (transpiler.GenerateCheckNull("a_0") + $@"{'\t'}if (!a_0->v__get) [[unlikely]] {transpiler.GenerateThrow("Argument")};
+-{'\t'}return a_0->v__get->v__invoke(a_1, a_2);
+-", 0)
+-        );
+-        code.For(
+             type.GetProperty(nameof(PropertyInfo.SetMethod))!.GetMethod,
+             transpiler => (transpiler.GenerateCheckNull("a_0") + $"\treturn a_0->v__set;\n", 0)
+         );
+         code.For(
+-            type.GetMethod(nameof(PropertyInfo.SetValue), [get(typeof(object)), get(typeof(object)), get(typeof(object[]))]),
+-            transpiler => (transpiler.GenerateCheckNull("a_0") + $@"{'\t'}if (!a_0->v__set) [[unlikely]] {transpiler.GenerateThrow("Argument")};
+-{'\t'}auto n = a_3 ? a_3->v__length : 0;
+-{'\t'}auto RECYCLONE__SPILL p = f__new_array<{transpiler.Escape(get(typeof(object[])))}, {transpiler.Escape(get(typeof(object)))}>(n + 1);
+-{'\t'}*std::copy_n(a_3->f_data(), n, p->f_data()) = a_2;
+-{'\t'}a_0->v__set->v__invoke(a_1, p);
+-", 0)
+-        );
+-        code.For(
+             type.GetProperty(nameof(PropertyInfo.PropertyType))!.GetMethod,
+             transpiler => (transpiler.GenerateCheckNull("a_0") + "\treturn a_0->v__property_type;\n", 0)
          );
      })
 +    .For(get(typeof(RuntimeGenericParameter)), (type, code) =>
@@ -122,14 +163,14 @@ diff --git a/IL2CXX/DefaultBuiltin.Runtime.cs b/IL2CXX/DefaultBuiltin.Runtime.cs
 +    })
      .For(get(typeof(RuntimeType)), (type, code) =>
      {
-@@ -393,5 +440,5 @@
+@@ -393,5 +425,5 @@
          code.For(
              type.GetProperty(nameof(Type.FullName))!.GetMethod,
 -            transpiler => (transpiler.GenerateCheckNull("a_0") + "\treturn f__new_string(a_0->v__full_name);\n", 0)
 +            transpiler => (transpiler.GenerateCheckNull("a_0") + "\treturn a_0->v__full_name.empty() ? nullptr : f__new_string(a_0->v__full_name);\n", 0)
          );
          code.For(
-@@ -427,7 +474,19 @@
+@@ -427,7 +459,19 @@
              type.GetMethod(nameof(Type.GetEnumName)),
              transpiler => (transpiler.GenerateCheckNull("a_0") + transpiler.GenerateCheckArgumentNull("a_1") + $@"{'\t'}if (!a_0->v__enum) throw std::runtime_error(""not enum"");
 -{'\t'}if (!a_0->v__fields) throw std::runtime_error(""no fields: "" + f__string(a_0->v__full_name));
@@ -152,7 +193,7 @@ diff --git a/IL2CXX/DefaultBuiltin.Runtime.cs b/IL2CXX/DefaultBuiltin.Runtime.cs
 +        if (integer(a_0, (*p)->f_address(nullptr)) == value) return f__new_string((*p)->v__name);
  {'\t'}return nullptr;
  ", 0)
-@@ -436,9 +495,9 @@
+@@ -436,9 +480,9 @@
              type.GetMethod(nameof(Type.GetEnumNames)),
              transpiler => (transpiler.GenerateCheckArgumentNull("a_0") + $@"{'\t'}if (!a_0->v__enum) throw std::runtime_error(""not enum"");
 -{'\t'}if (!a_0->v__fields) throw std::runtime_error(""no fields: "" + f__string(a_0->v__full_name));
@@ -166,7 +207,7 @@ diff --git a/IL2CXX/DefaultBuiltin.Runtime.cs b/IL2CXX/DefaultBuiltin.Runtime.cs
 +{'\t'}for (size_t i = 0; i < n; ++i) p->f_data()[i] = f__new_string(a_0->v__enum_literals[i]->v__name);
  {'\t'}return p;
  ", 0)
-@@ -447,11 +506,12 @@
+@@ -447,11 +491,12 @@
              type.GetMethod(nameof(Type.GetEnumValues)),
              transpiler => (transpiler.GenerateCheckArgumentNull("a_0") + $@"{'\t'}if (!a_0->v__enum) throw std::runtime_error(""not enum"");
 -{'\t'}if (!a_0->v__fields) throw std::runtime_error(""no fields: "" + f__string(a_0->v__full_name));
@@ -183,7 +224,7 @@ diff --git a/IL2CXX/DefaultBuiltin.Runtime.cs b/IL2CXX/DefaultBuiltin.Runtime.cs
 +{'\t'}{'\t'}{'\t'}std::memcpy(a_p, a_0->v__enum_literals[i]->f_address(nullptr), a_0->v__size);
  {'\t'}{'\t'}{'\t'}a_p += a_0->v__size;
  {'\t'}{'\t'}}}
-@@ -576,4 +636,11 @@
+@@ -576,4 +621,11 @@
              type.GetProperty(nameof(Type.IsGenericTypeDefinition))!.GetMethod,
              transpiler => (transpiler.GenerateCheckNull("a_0") + "\treturn a_0->v__generic_definition && a_0->v__generic_definition == a_0;\n", 0)
 +        );
@@ -195,7 +236,7 @@ diff --git a/IL2CXX/DefaultBuiltin.Runtime.cs b/IL2CXX/DefaultBuiltin.Runtime.cs
 +", 0)
          );
          code.For(
-@@ -730,10 +797,25 @@
+@@ -730,10 +782,25 @@
              transpiler => (transpiler.GenerateCheckNull("a_0") + "\treturn a_0->v__pointer;\n", 0)
          );
 -        // TODO
@@ -225,7 +266,7 @@ diff --git a/IL2CXX/DefaultBuiltin.Runtime.cs b/IL2CXX/DefaultBuiltin.Runtime.cs
 +        );
          code.For(
              type.GetMethod(nameof(RuntimeType.ValueGetHashCode)),
-@@ -745,5 +827,14 @@
+@@ -745,5 +812,14 @@
                  transpiler.Enqueue(seed);
                  transpiler.Enqueue(compute);
 -                return ($@"{'\t'}auto seed = {transpiler.Escape(seed)}();
@@ -436,33 +477,44 @@ diff --git a/IL2CXX/DefaultBuiltin.System.cs b/IL2CXX/DefaultBuiltin.System.cs
 +                return ($"\treturn f__new_array<{transpiler.Escape(t.MakeArrayType())}, {transpiler.EscapeForMember(t)}>(a_0);\n", 0);
              }
          );
-@@ -704,4 +715,15 @@
-     .For(get(typeof(Delegate)), (type, code) =>
+@@ -705,18 +716,35 @@
      {
-+        code.For(
+         code.For(
+-            type.GetMethod("DynamicInvokeImpl", declaredAndInstance),
+-            transpiler => (transpiler.GenerateCheckNull("a_0") + $@"{'\t'}auto p = a_0->f_type()->v__invoke_method;
+-{'\t'}if (!p) throw std::runtime_error(""no invoke method: "" + f__string(a_0->f_type()->v__full_name));
+-{'\t'}return p->v__invoke(a_0, a_1);
+-", 0)
+-        );
+-        // TODO
+-        code.For(
+-            type.GetMethod(nameof(Equals)),
 +            type.GetMethod(nameof(Delegate.CreateDelegate), [get(typeof(Type)), get(typeof(object)), get(typeof(MethodInfo)), get(typeof(bool))]),
-+            transpiler =>
-+            {
+             transpiler =>
+             {
+-                var identifier = transpiler.Escape(type);
+-                return ($"\treturn a_1 && a_1->f_type() == &t__type_of<{identifier}>::v__instance && std::memcmp(static_cast<t__object*>(a_0) + 1, a_1 + 1, sizeof({identifier})) == 0;\n", 0);
 +                var create = transpiler.typeofRuntimeMethodInfo.GetMethod(nameof(MethodInfo.CreateDelegate), [get(typeof(Type)), get(typeof(object))])!;
 +                transpiler.Enqueue(create);
 +                return ($@"    if (!a_2 || a_2->f_type() != &t__type_of<t__runtime_method_info>::v__instance) {transpiler.GenerateThrow("Argument")};
 +    return {transpiler.Escape(create)}(static_cast<t__runtime_method_info*>(a_2), a_0, a_1);
 +", 0);
+             }
++        );
++        code.For(
++            type.GetMethod("DynamicInvokeImpl", declaredAndInstance),
++            transpiler =>
++            {
++                var invoke = transpiler.typeofRuntimeMethodInfo.GetMethod(nameof(MethodInfo.Invoke), [get(typeof(object)), get(typeof(BindingFlags)), get(typeof(Binder)), get(typeof(object[])), get(typeof(CultureInfo))])!;
++                transpiler.Enqueue(invoke);
++                return (transpiler.GenerateCheckNull("a_0") + $@"    auto p = a_0->f_type()->v__invoke_method;
++    if (!p) throw std::runtime_error(""no invoke method: "" + f__string(a_0->f_type()->v__full_name));
++    return {transpiler.Escape(invoke)}(p, a_0, 0, nullptr, a_1, nullptr);
++", 0);
 +            }
 +        );
-         code.For(
-             type.GetMethod("DynamicInvokeImpl", declaredAndInstance),
-@@ -711,12 +733,13 @@
- ", 0)
-         );
--        // TODO
-         code.For(
-             type.GetMethod(nameof(Equals)),
--            transpiler =>
--            {
--                var identifier = transpiler.Escape(type);
--                return ($"\treturn a_1 && a_1->f_type() == &t__type_of<{identifier}>::v__instance && std::memcmp(static_cast<t__object*>(a_0) + 1, a_1 + 1, sizeof({identifier})) == 0;\n", 0);
--            }
++        code.For(
++            type.GetMethod(nameof(Equals)),
 +            tr => ($@"    if (a_0 == a_1) return true;
 +    if (!a_1 || a_0->f_type() != a_1->f_type()) return false;
 +    auto other = static_cast<{tr.Escape(type)}*>(a_1);
@@ -472,7 +524,7 @@ diff --git a/IL2CXX/DefaultBuiltin.System.cs b/IL2CXX/DefaultBuiltin.System.cs
 +", 0)
          );
          code.For(
-@@ -724,25 +747,21 @@
+@@ -724,25 +752,21 @@
              transpiler => ("\treturn a_0->f_type() == a_1->f_type();\n", 1)
          );
 -        // TODO
@@ -507,14 +559,14 @@ diff --git a/IL2CXX/DefaultBuiltin.System.cs b/IL2CXX/DefaultBuiltin.System.cs
 +", 0)
          );
          code.For(
-@@ -797,5 +816,5 @@
+@@ -797,5 +821,5 @@
  {'\t'}if (type->v__generic_definition) for (auto p = type->v__generic_arguments; *p; ++p) if ((*p)->f_type() != &t__type_of<t__type>::v__instance) {transpiler.GenerateThrow("Argument")};
  {'\t'}auto n = a_3 ? a_3->v__length : 0;
 -{'\t'}if (type->v__value_type && n <= 0) return type->f_new_zeroed();
 +{'\t'}if (type->v__value_type && n <= 0) return type->f_store_nullable ? nullptr : type->f_new_zeroed();
  {'\t'}if (!type->v__constructors) std::cerr << ""no constructors: "" << f__string(type->v__full_name) << std::endl;
  {'\t'}t__runtime_constructor_info* constructor = nullptr;
-@@ -910,11 +929,12 @@
+@@ -910,11 +934,12 @@
              transpiler => (transpiler.GenerateCheckNull("a_0") + $@"{'\t'}switch (a_0->f_type()->v__size) {{
  {'\t'}case 1:
 -{'\t'}{'\t'}return *reinterpret_cast<uint8_t*>(a_0 + 1);
@@ -534,7 +586,7 @@ diff --git a/IL2CXX/DefaultBuiltin.System.cs b/IL2CXX/DefaultBuiltin.System.cs
 +        return static_cast<int32_t>(bits ^ (bits >> 32));
  {'\t'}}}
  ", 0)
-@@ -923,7 +943,33 @@
+@@ -923,7 +948,33 @@
              type.GetMethod(nameof(Enum.GetName), 1, [Type.MakeGenericMethodParameter(0)]),
              (transpiler, types) => ($@"{'\t'}auto type = &t__type_of<{transpiler.Escape(types[0])}>::v__instance;
 -{'\t'}if (!type->v__fields) throw std::runtime_error(""no fields: "" + f__string(type->v__full_name));
@@ -570,7 +622,7 @@ diff --git a/IL2CXX/DefaultBuiltin.System.cs b/IL2CXX/DefaultBuiltin.System.cs
 +    return f__new_string(std::to_string(bits));
  ", 0)
          );
-@@ -949,6 +995,6 @@
+@@ -949,6 +1000,6 @@
              type.GetMethod(nameof(Enum.IsDefined), 1, [Type.MakeGenericMethodParameter(0)]),
              (transpiler, types) => ($@"{'\t'}auto type = &t__type_of<{transpiler.Escape(types[0])}>::v__instance;
 -{'\t'}if (!type->v__fields) throw std::runtime_error(""no fields: "" + f__string(type->v__full_name));
@@ -579,7 +631,7 @@ diff --git a/IL2CXX/DefaultBuiltin.System.cs b/IL2CXX/DefaultBuiltin.System.cs
 +{'\t'}for (auto p = type->v__enum_literals; *p; ++p) if (std::memcmp((*p)->f_address(nullptr), &a_0, sizeof(a_0)) == 0) return true;
  {'\t'}return false;
  ", 0)
-@@ -988,101 +1034,38 @@
+@@ -988,101 +1039,38 @@
  ", 0)
          );
 -        // TODO
@@ -708,7 +760,7 @@ diff --git a/IL2CXX/DefaultBuiltin.System.cs b/IL2CXX/DefaultBuiltin.System.cs
 +            generateTryFormat(tr, $"&t__type_of<{tr.Escape(type)}>::v__instance", "&a_0");
          code.ForGeneric(
              type.GetMethod(nameof(Enum.TryFormat)),
-@@ -1094,13 +1077,40 @@
+@@ -1094,13 +1082,40 @@
              (transpiler, types) => types[0].IsEnum ? (generateTryFormatOfT(transpiler, types[0]), 0) : ($"\t{transpiler.GenerateThrow("InvalidOperation")};\n", 1)
          );
 -        // TODO
@@ -754,7 +806,7 @@ diff --git a/IL2CXX/DefaultBuiltin.System.cs b/IL2CXX/DefaultBuiltin.System.cs
 +", 0) : ($"\t{tr.GenerateThrow("Argument")};\n", 1)
          );
      })
-@@ -1173,8 +1183,13 @@
+@@ -1173,8 +1188,13 @@
  ", 0)
          );
 -        // TODO
@@ -770,7 +822,7 @@ diff --git a/IL2CXX/DefaultBuiltin.System.cs b/IL2CXX/DefaultBuiltin.System.cs
 +", 0)
          );
      })
-@@ -1484,5 +1499,5 @@
+@@ -1484,5 +1504,5 @@
          code.For(
              type.GetProperty("Invariant", BindingFlags.Static | BindingFlags.NonPublic)!.GetMethod,
 -            transpiler => ("\treturn true;\n", 1)
@@ -809,13 +861,47 @@ diff --git a/IL2CXX/Runtime.cs b/IL2CXX/Runtime.cs
 +    public override Module Module => DeclaringType.Module;
      public override MethodAttributes Attributes => throw new NotImplementedException();
      public override Type DeclaringType => throw new NotImplementedException();
-@@ -51,4 +62,5 @@
+@@ -39,9 +50,14 @@
+     public override IList<CustomAttributeData> GetCustomAttributesData() => throw new NotImplementedException();
+     public override ParameterInfo[] GetParameters() => throw new NotImplementedException();
+-    public new object Invoke(object?[]? parameters) => throw new NotImplementedException();
++    public object InvokeCore(object?[]? parameters, ref int entered) => throw new NotImplementedException();
+     public override object Invoke(BindingFlags invokeAttr, Binder? binder, object?[]? parameters, CultureInfo? culture)
+     {
+         if (binder != null && parameters != null) RuntimeType.ChangeType(GetParameters(), binder, parameters, culture);
+-        return Invoke(parameters?.Length > 0 ? parameters : null);
++        int entered = 0;
++        try { return InvokeCore(parameters?.Length > 0 ? parameters : null, ref entered); }
++        catch (Exception error) when (entered != 0 && (invokeAttr & BindingFlags.DoNotWrapExceptions) == 0)
++        {
++            throw new TargetInvocationException(error);
++        }
+     }
+     public override bool IsDefined(Type attributeType, bool inherit) => throw new NotImplementedException();
+@@ -51,4 +67,5 @@
  abstract class RuntimeMethodInfo : MethodInfo
  {
 +    public override Module Module => DeclaringType.Module;
      public override MethodAttributes Attributes => throw new NotImplementedException();
      public override Delegate CreateDelegate(Type type) => throw new NotImplementedException();
-@@ -79,8 +91,21 @@
+@@ -69,9 +86,14 @@
+     public override ParameterInfo[] GetParameters() => throw new NotImplementedException();
+     public RuntimeMethodInfo GetParentDefinition() => throw new NotImplementedException();
+-    public new object Invoke(object? @this, object?[]? parameters) => throw new NotImplementedException();
++    public object InvokeCore(object? @this, object?[]? parameters, ref int entered) => throw new NotImplementedException();
+     public override object Invoke(object? @this, BindingFlags invokeAttr, Binder? binder, object?[]? parameters, CultureInfo? culture)
+     {
+         if (binder != null && parameters != null) RuntimeType.ChangeType(GetParameters(), binder, parameters, culture);
+-        return Invoke(@this, parameters);
++        int entered = 0;
++        try { return InvokeCore(@this, parameters, ref entered); }
++        catch (Exception error) when (entered != 0 && (invokeAttr & BindingFlags.DoNotWrapExceptions) == 0)
++        {
++            throw new TargetInvocationException(error);
++        }
+     }
+     public override bool IsDefined(Type attributeType, bool inherit) => throw new NotImplementedException();
+@@ -79,8 +101,21 @@
      public override string Name => throw new NotImplementedException();
      public override Type ReflectedType => throw new NotImplementedException();
 +    public override ParameterInfo ReturnParameter => throw new NotImplementedException();
@@ -837,9 +923,35 @@ diff --git a/IL2CXX/Runtime.cs b/IL2CXX/Runtime.cs
 +    }
      public override PropertyAttributes Attributes => throw new NotImplementedException();
      public override Type DeclaringType => throw new NotImplementedException();
-@@ -113,6 +138,21 @@
-     }
- }
+@@ -91,10 +126,6 @@
+     public override MethodInfo GetMethod => throw new NotImplementedException();
+     public PropertyInfo? GetParentDefinition(Type[] parameters) => ((RuntimeMethodInfo)(GetMethod ?? SetMethod)).GetParentDefinition()?.DeclaringType.GetProperty(Name, BindingFlags.DeclaredOnly | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, PropertyType, parameters, null);
+-    public new object GetValue(object? @this, object?[]? index) => throw new NotImplementedException();
+-    public override object GetValue(object? @this, BindingFlags invokeAttr, Binder? binder, object?[]? index, CultureInfo? culture)
+-    {
+-        if (binder != null && index != null) RuntimeType.ChangeType(GetIndexParameters(), binder, index, culture);
+-        return GetValue(@this, index);
+-    }
++    public override object? GetValue(object? @this, BindingFlags invokeAttr, Binder? binder, object?[]? index, CultureInfo? culture) =>
++        (GetMethod ?? throw new ArgumentException()).Invoke(@this, invokeAttr, binder, index, culture);
+     public override bool IsDefined(Type attributeType, bool inherit) => throw new NotImplementedException();
+     public override string Name => throw new NotImplementedException();
+@@ -102,17 +133,24 @@
+     public override Type ReflectedType => throw new NotImplementedException();
+     public override MethodInfo SetMethod => throw new NotImplementedException();
+-    public new void SetValue(object? @this, object? value, object?[]? index) => throw new NotImplementedException();
+-    public override void SetValue(object? @this, object? value, BindingFlags invokeAttr, Binder? binder, object?[]? index, CultureInfo? culture)
+-    {
+-        if (binder != null)
+-        {
+-            value = RuntimeType.ChangeType(binder, value, PropertyType, culture);
+-            if (index != null) RuntimeType.ChangeType(GetIndexParameters(), binder, index, culture);
+-        }
+-        SetValue(@this, value, index);
+-    }
++    public override void SetValue(object? @this, object? value, BindingFlags invokeAttr, Binder? binder, object?[]? index, CultureInfo? culture) =>
++        (SetMethod ?? throw new ArgumentException()).Invoke(@this, invokeAttr, binder, index == null ? [value] : [..index, value], culture);
++}
 +sealed class RuntimeEventInfo(MethodInfo add, MethodInfo remove, Type owner) : EventInfo
 +{
 +    public override string Name => add.Name.Substring(4);
@@ -852,14 +964,14 @@ diff --git a/IL2CXX/Runtime.cs b/IL2CXX/Runtime.cs
 +    public override object[] GetCustomAttributes(bool inherit) => throw new NotSupportedException();
 +    public override object[] GetCustomAttributes(Type attributeType, bool inherit) => throw new NotSupportedException();
 +    public override bool IsDefined(Type attributeType, bool inherit) => throw new NotSupportedException();
-+}
+ }
  abstract class RuntimeType : Type
  {
 +    public override MemberTypes MemberType => IsNested ? MemberTypes.NestedType : MemberTypes.TypeInfo;
 +    public override Module Module => Assembly.ManifestModule;
      public override Assembly Assembly => throw new NotImplementedException();
      public override string AssemblyQualifiedName => $"{FullName}, {Assembly.FullName}";
-@@ -136,4 +176,78 @@
+@@ -136,4 +174,78 @@
      public override Type GetGenericTypeDefinition() => throw new NotImplementedException();
      public override Type[] GetInterfaces() => throw new NotImplementedException();
 +    // C# event accessors are already in the method table. Include inherited channels.
@@ -938,13 +1050,13 @@ diff --git a/IL2CXX/Runtime.cs b/IL2CXX/Runtime.cs
 +    }
      protected override MethodInfo GetMethodImpl(string name, BindingFlags bindingFlags, Binder? binder, CallingConventions callingConventions, Type[]? types, ParameterModifier[]? modifiers) => throw new NotImplementedException();
      protected override MethodInfo GetMethodImpl(string name, int genericParameterCount, BindingFlags bindingFlags, Binder? binder, CallingConventions callingConventions, Type[]? types, ParameterModifier[]? modifiers) => throw new NotImplementedException();
-@@ -153,4 +267,5 @@
+@@ -153,4 +265,5 @@
      protected override bool IsPrimitiveImpl() => throw new NotImplementedException();
      protected override bool IsPointerImpl() => throw new NotImplementedException();
 +    public override Type MakeArrayType() => throw new NotImplementedException();
      public override Type MakeGenericType(params Type[] arguments) => throw new NotImplementedException();
      public override string Namespace => throw new NotImplementedException();
-@@ -340,10 +455,14 @@
+@@ -340,10 +453,14 @@
      public override string? Namespace => null;
      public override string Name => throw new NotImplementedException();
 -    public override string ToString() => Name;
@@ -961,7 +1073,7 @@ diff --git a/IL2CXX/Runtime.cs b/IL2CXX/Runtime.cs
 +    public static IList<CustomAttributeData> Get(object member) => throw new NotImplementedException();
      public static object[] GetAttributes(MemberInfo member, Type attributeType, bool inherit)
      {
-@@ -402,4 +521,7 @@
+@@ -402,4 +519,7 @@
      public static bool IsDefined(MemberInfo member, Type attributeType, bool inherit)
      {
 +        // NonSerialized is encoded in the field flags, not the custom attribute table.
@@ -1618,22 +1730,47 @@ diff --git a/IL2CXX/Transpiler.cs b/IL2CXX/Transpiler.cs
 +            return $@"{'\t'}{{static thread_local auto site = &{GetInterfaceFunction(method,
                  x => $"f__invoke<{x}, {types}>",
                  x => $"f__generic_invoke<{x}, {types}>"
+@@ -1075,5 +1113,5 @@
+     {
+         using var writer = new StringWriter();
+-        writer.WriteLine("[](t__object* RECYCLONE__SPILL a_this, t__object* RECYCLONE__SPILL a_parameters) -> t__object*\n{");
++        writer.WriteLine("[](t__object* RECYCLONE__SPILL a_this, t__object* RECYCLONE__SPILL a_parameters, int32_t* a_entered) -> t__object*\n{");
+         var @return = GetReturnType(method);
+         var parameters = method.GetParameters();
 @@ -1091,4 +1129,9 @@
          }
          writer.Write(GenerateCheckParameterCount(method));
 +        if (method is ConstructorInfo && method.IsStatic)
 +        {
-+            writer.Write($"    if (auto f = t__type_of<{Escape(method.DeclaringType!)}>::v__instance.v__run_initializer) f();\n    return nullptr;\n}}");
++            writer.Write($"    *a_entered = 1;\n    if (auto f = t__type_of<{Escape(method.DeclaringType!)}>::v__instance.v__run_initializer) f();\n    return nullptr;\n}}");
 +            return writer.ToString();
 +        }
          var arguments = new List<string>();
          if (!method.IsStatic)
-@@ -1105,4 +1148,5 @@
+@@ -1099,4 +1142,6 @@
+         using var post = new StringWriter();
+         arguments.AddRange(parameters.Select((x, i) => GenerateParameter(method, x.ParameterType, i, writer, post)));
++        // Only exceptions from the target are wrapped. Binding and argument errors stay unwrapped.
++        writer.WriteLine("    *a_entered = 1;");
+         GenerateInvokeFunction(method, arguments, post.ToString(), writer);
+         writer.Write('}');
+@@ -1105,8 +1150,9 @@
      private string GenerateCreateFunction(ConstructorInfo method)
      {
-+        if (method.IsStatic) return $"[](t__runtime_constructor_info*, t__object*) -> t__object* {{ {GenerateThrow("MemberAccess")}; return nullptr; }}";
++        if (method.IsStatic) return $"[](t__runtime_constructor_info*, t__object*, int32_t*) -> t__object* {{ {GenerateThrow("MemberAccess")}; return nullptr; }}";
          var type = method.DeclaringType ?? throw new Exception();
          if (type.IsValueType || builtin.GetBody(this, ToKey(method)).body == null) return "t__runtime_constructor_info::f_create";
+         using var writer = new StringWriter();
+-        writer.WriteLine("[](t__runtime_constructor_info*, t__object* RECYCLONE__SPILL a_parameters) -> t__object*\n{");
++        writer.WriteLine("[](t__runtime_constructor_info*, t__object* RECYCLONE__SPILL a_parameters, int32_t* a_entered) -> t__object*\n{");
+         var parameters = method.GetParameters();
+         if (type.IsByRefLike || parameters.Select(x => x.ParameterType).Any(x => x.IsPointer || x.IsByRefLike))
+@@ -1122,4 +1168,5 @@
+ }{(parameters.Length > 0 ? "\n\t" : string.Empty)});
+ ";
++        writer.WriteLine("    *a_entered = 1;");
+         var p = post.ToString();
+         writer.Write(p.Length > 0 ? $"\tauto x = {call}{p}return x;\n}}" : $"\treturn {call}}}");
 diff --git a/IL2CXX/Utilities.cs b/IL2CXX/Utilities.cs
 --- a/IL2CXX/Utilities.cs
 +++ b/IL2CXX/Utilities.cs
@@ -1764,6 +1901,12 @@ diff --git a/IL2CXX/src/recyclone/include/recyclone/heap.h b/IL2CXX/src/recyclon
 diff --git a/IL2CXX/src/types.cc b/IL2CXX/src/types.cc
 --- a/IL2CXX/src/types.cc
 +++ b/IL2CXX/src/types.cc
+@@ -151 +151 @@
+-t__object* t__runtime_constructor_info::f_create(t__runtime_constructor_info* RECYCLONE__SPILL a_this, t__object* RECYCLONE__SPILL a_parameters)
++t__object* t__runtime_constructor_info::f_create(t__runtime_constructor_info* RECYCLONE__SPILL a_this, t__object* RECYCLONE__SPILL a_parameters, int32_t* a_entered)
+@@ -154 +154 @@
+-	a_this->v__invoke(p, a_parameters);
++	a_this->v__invoke(p, a_parameters, a_entered);
 @@ -304,3 +304,10 @@
 -	if (a_interface->v__generic_definition)
 -		for (auto p = v__interfaces; *p; ++p)
@@ -1793,10 +1936,30 @@ diff --git a/IL2CXX/src/types.h b/IL2CXX/src/types.h
 @@ -158,0 +160,2 @@
 +	std::u16string_view v__name;
 +	t__custom_attribute* const* v__custom_attributes;
+@@ -164,3 +167,3 @@
+-	t__object*(*v__invoke)(t__object*, t__object*);
+-
+-	t__method_base(t__type* a_type, t__type* a_declaring_type, std::u16string_view a_name, int32_t a_attributes, t__custom_attribute* const* a_custom_attributes, t__runtime_parameter_info* const* a_parameters, t__object*(*a_invoke)(t__object*, t__object*)) : t__member_info(a_type, a_declaring_type, a_name, a_attributes, a_custom_attributes), v__parameters(a_parameters), v__invoke(a_invoke)
++	t__object*(*v__invoke)(t__object*, t__object*, int32_t*);
++
++	t__method_base(t__type* a_type, t__type* a_declaring_type, std::u16string_view a_name, int32_t a_attributes, t__custom_attribute* const* a_custom_attributes, t__runtime_parameter_info* const* a_parameters, t__object*(*a_invoke)(t__object*, t__object*, int32_t*)) : t__member_info(a_type, a_declaring_type, a_name, a_attributes, a_custom_attributes), v__parameters(a_parameters), v__invoke(a_invoke)
+@@ -178,5 +181,5 @@
+-	static t__object* f_create(t__runtime_constructor_info* RECYCLONE__SPILL a_this, t__object* RECYCLONE__SPILL a_parameters);
+-
+-	t__object*(*v__create)(t__runtime_constructor_info*, t__object*);
+-
+-	t__runtime_constructor_info(t__type* a_type, t__type* a_declaring_type, std::u16string_view a_name, int32_t a_attributes, t__custom_attribute* const* a_custom_attributes, t__runtime_parameter_info* const* a_parameters, t__object*(*a_invoke)(t__object*, t__object*), t__object*(*a_create)(t__runtime_constructor_info*, t__object*)) : t__constructor_info(a_type, a_declaring_type, a_name, a_attributes, a_custom_attributes, a_parameters, a_invoke), v__create(a_create)
++	static t__object* f_create(t__runtime_constructor_info* RECYCLONE__SPILL a_this, t__object* RECYCLONE__SPILL a_parameters, int32_t* a_entered);
++
++	t__object*(*v__create)(t__runtime_constructor_info*, t__object*, int32_t*);
++
++	t__runtime_constructor_info(t__type* a_type, t__type* a_declaring_type, std::u16string_view a_name, int32_t a_attributes, t__custom_attribute* const* a_custom_attributes, t__runtime_parameter_info* const* a_parameters, t__object*(*a_invoke)(t__object*, t__object*, int32_t*), t__object*(*a_create)(t__runtime_constructor_info*, t__object*, int32_t*)) : t__constructor_info(a_type, a_declaring_type, a_name, a_attributes, a_custom_attributes, a_parameters, a_invoke), v__create(a_create)
 @@ -194,0 +198 @@
 +	t__custom_attribute* const* v__return_attributes;
-@@ -209,0 +214 @@
+@@ -210 +214,2 @@
+-		t__object*(*a_invoke)(t__object*, t__object*), void* a_function,
 +		t__custom_attribute* const* a_return_attributes,
++		t__object*(*a_invoke)(t__object*, t__object*, int32_t*), void* a_function,
 @@ -217 +222 @@
 -	) : t__method_info(a_type, a_declaring_type, a_name, a_attributes, a_custom_attributes, a_parameters, a_invoke), v__return_type(a_return_type), v__function(a_function),
 +	) : t__method_info(a_type, a_declaring_type, a_name, a_attributes, a_custom_attributes, a_parameters, a_invoke), v__return_type(a_return_type), v__return_attributes(a_return_attributes), v__function(a_function),
@@ -2043,12 +2206,13 @@ diff --git a/IL2CXX.Console/Program.cs b/IL2CXX.Console/Program.cs
 +
          if (options.Target == PlatformID.Other)
          {
-@@ -186,4 +237,16 @@
+@@ -186,4 +237,17 @@
          }
          var reflection = options.Reflection!.Select(load).ToHashSet();
 +        // Canonical history and snapshots read fields and properties through reflection.
 +        reflection.Add(get(typeof(object))); // HistoryDefinition.Freeze invokes MemberwiseClone.
 +        reflection.Add(get(typeof(KeyValuePair<,>)));
++        reflection.Add(get(typeof(System.Reflection.Emit.OpCodes)));
 +        var roots = assembly.GetReferencedAssemblies()
 +            .Where(n => n.Name is "SabberStoneCore" or "HsSim").Select(context.LoadFromAssemblyName).Append(assembly);
 +        foreach (var root in roots)
@@ -2060,14 +2224,14 @@ diff --git a/IL2CXX.Console/Program.cs b/IL2CXX.Console/Program.cs
 +        }
          if (options.Target == PlatformID.Other)
          {
-@@ -206,5 +269,5 @@
+@@ -206,5 +270,5 @@
              Bundle = bundleTypes,
              BundleMethods = bundleMethods,
 -            GenerateReflection = reflection.Contains
 +            GenerateReflection = t => reflection.Contains(t) || (t.IsConstructedGenericType && reflection.Contains(t.GetGenericTypeDefinition()))
          };
          var definition = TextWriter.Null;
-@@ -303,4 +366,8 @@
+@@ -303,4 +367,8 @@
  target_include_directories({name} PRIVATE src .)
  target_link_libraries({name} recyclone  $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:dl>)
 +if(UNIX)

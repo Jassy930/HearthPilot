@@ -20,8 +20,33 @@ cp "$package"/{LICENSE.TXT,THIRD-PARTY-NOTICES.TXT} "$out/pal/"
 cp "$package"/runtimes/linux-x64/native/{libSystem.Native,libSystem.Globalization.Native,libSystem.Security.Cryptography.Native.OpenSsl,libSystem.IO.Compression.Native,libaotminipal}.a "$out/pal/"
 cp native/il2cxx/{compile.sh,IL2CXX-LICENSE} "$out/"
 
-dotnet build exp/Experiment.csproj -c Release
-dotnet build fasterstone/tests/engine-proof/EngineProof.csproj -c Release
+mkdir "$out/sources"
+for project in exp/Experiment.csproj fasterstone/tests/engine-proof/EngineProof.csproj; do
+    dotnet build "$project" -c Release -p:HearthPilotSources="$out/sources" \
+        -p:CustomAfterMicrosoftCommonTargets="$PWD/native/il2cxx/SourceList.targets"
+done
+
+# 导出的源码树可以没有 .git。比对实际传入编译器的文件，防止整份源码未进入任何程序集。
+(
+    export LC_ALL=C
+    cd "$out/sources"
+    sort -u {SabberStoneCore,HsSim,Experiment,EngineProof}.txt > compiled
+    cd - >/dev/null
+    if [[ -e .git ]]; then
+        git -c core.quotepath=false ls-files '*.cs' | sed "s|^|$PWD/|" | sort -u > "$out/sources/expected"
+    else
+        find "$PWD" \( -name bin -o -name obj -o -name .worktrees -o -path "$PWD/native/build" \) -prune \
+            -o -type f -name '*.cs' -print | sort -u > "$out/sources/expected"
+    fi
+    cd "$out/sources"
+    comm -23 expected compiled > missing
+    if [[ -s missing ]]; then
+        echo "以下 C# 源码未进入转译程序集" >&2
+        cat missing >&2
+        exit 1
+    fi
+    echo "C# sources covered: $(wc -l < expected)"
+)
 ref=exp/bin/Release/net10.0
 proof=fasterstone/tests/engine-proof/bin/Release/net10.0
 cmp "$ref/SabberStoneCore.dll" "$proof/SabberStoneCore.dll"

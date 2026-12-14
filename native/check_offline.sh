@@ -14,6 +14,7 @@ dotnet "$ref/Experiment.dll" v7-export-cards out="$run/cards.ref.json"
 cmp "$run/cards.ref.json" "$run/卡牌 📋.json"
 
 "${worker[@]}" advisor-live-smoke
+"${worker[@]}" client-wire-verify
 "${worker[@]}" autostone-beam-ev-verify
 
 # 先用固定评估器生成候选，再核对实际写出的字段、空值和隐藏信息。
@@ -63,6 +64,8 @@ else
 fi
 echo f4b528f0ab868fd10125f925a1b29e96a9a53f5281f7b293ea4aedf3945ceebb > "$pool.sha256"
 echo "$(cat "$pool.sha256")  $pool" | sha256sum -c -
-for suite in runtime clone events hero-shield poisonous targeting achievement-history offline-pool-decisions snapshot-schema-ids snapshot standard-sets; do
+# 这里只解析对照程序集中的 IL 字节，不执行其中的代码。
+"${isolated[@]}" "$bin/EngineProof" --il-calls "$root/fasterstone/tests/engine-proof/bin/Release/net10.0/EngineProof.dll"
+for suite in runtime shared-fixtures clone events hero-shield poisonous targeting achievement-history offline-pool-decisions snapshot-schema-ids snapshot rewind standard-sets; do
     "${isolated[@]}" "$bin/EngineProof" "--$suite-only"
 done

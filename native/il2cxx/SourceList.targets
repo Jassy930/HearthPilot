@@ -1,0 +1,6 @@
+<Project>
+  <Target Name="WriteHearthPilotSources" BeforeTargets="CoreCompile">
+    <WriteLinesToFile File="$(HearthPilotSources)/$(MSBuildProjectName).txt"
+                      Lines="@(Compile->'%(FullPath)')" Overwrite="true" />
+  </Target>
+</Project>

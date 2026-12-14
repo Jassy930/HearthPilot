@@ -19,10 +19,30 @@ internal static class RuntimeProof
         internal static int Counter => Count;
     }
 
+    private sealed class Fault
+    {
+        public Fault() => throw new InvalidDataException();
+        public static int Value => throw new InvalidDataException();
+    }
+
+    private static void Expect<T>(Action call) where T : Exception
+    {
+        try { call(); }
+        catch (T error) when (error is not TargetInvocationException || error.InnerException is InvalidDataException) { return; }
+        throw new Exception("Expected " + typeof(T).Name);
+    }
+
     [GroupProof("runtime")]
     internal static void Run()
     {
         var args = Environment.GetCommandLineArgs();
+        var property = typeof(Fault).GetProperty(nameof(Fault.Value));
+        var getter = property.GetMethod;
+        Expect<TargetInvocationException>(() => getter.Invoke(null, null));
+        Expect<TargetInvocationException>(() => property.GetValue(null));
+        Expect<TargetInvocationException>(() => typeof(Fault).GetConstructor(Type.EmptyTypes).Invoke(null));
+        Expect<InvalidDataException>(() => getter.Invoke(null, BindingFlags.DoNotWrapExceptions, null, null, null));
+        Expect<TargetParameterCountException>(() => getter.Invoke(null, new object[] { 1 }));
         Core2026Proof.Check(args.Length > 0 && !string.IsNullOrEmpty(args[0]), "argument zero names the executable");
         args[0] = "";
         Core2026Proof.Check(!string.IsNullOrEmpty(Environment.GetCommandLineArgs()[0]), "command line array is a copy");

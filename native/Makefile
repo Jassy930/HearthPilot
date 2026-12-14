@@ -33,6 +33,7 @@ offline:
 
 check-offline: offline
 	cd .. && dotnet build exp/Experiment.csproj -c Release
+	cd .. && dotnet build fasterstone/tests/engine-proof/EngineProof.csproj -c Release
 	bash check_offline.sh
 
 .PHONY: cpp check-cpp
