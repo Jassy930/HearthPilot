@@ -19,6 +19,7 @@ cmp "$run/cards.ref.json" "$run/卡牌 📋.json"
 
 # 先用固定评估器生成候选，再核对实际写出的字段、空值和隐藏信息。
 srb=(decks=exp/standard-decks-v3722.json workers=1)
+echo '{"Turn0Samples":[{"State":{"Tokens":[{"CardId":"TAG_7","Zone":6}]}}],"EotSamples":[],"Steps":[],"EventsSeat1":[],"EventsSeat2":[]}' > "$run/audit.jsonl"
 for variant in ref native; do
     if [[ "$variant" == ref ]]; then
         app=(dotnet "$ref/Experiment.dll")
@@ -29,9 +30,24 @@ for variant in ref native; do
         search_mode=gumbel rollout_k=16 out="$run/$variant.roots"
     "${app[@]}" autostone-srb-render "${srb[@]}" in="$run/$variant.roots" out="$run/$variant.render"
     test "$(wc -l < "$run/$variant.render")" -eq 4
+    "${app[@]}" autostone-audit in="$run/audit.jsonl" > "$run/$variant.audit"
+    grep -q '"effect_tokens":1,' "$run/$variant.audit"
+    # 旧版分歧样本以默认 top50 牌表为基准，覆盖续打、评分和训练集转换。
+    prefix=$run/$variant
+    "${app[@]}" autostone-srb-disagree workers=1 fixture=1 seeds=5 target_roots=2 rollout_k=2 \
+        b_eot_eval=neural_h b_eot_h_lambda=1 score_s5=0 out="$prefix.disagree"
+    "${app[@]}" autostone-srb-rollout workers=1 fixture=1 n_rollouts=4 in="$prefix.disagree" out="$prefix.rollouts"
+    "${app[@]}" autostone-srb-score-delta workers=1 fixture=1 in="$prefix.disagree" out="$prefix.scores"
+    "${app[@]}" autostone-srb-to-delta workers=1 min_rollouts=4 score_v63=0 in="$prefix.disagree" \
+        rollouts="$prefix.rollouts" out="$prefix.delta"
 done
-cmp "$run/ref.roots" "$run/native.roots"
-cmp "$run/ref.render" "$run/native.render"
+for stage in disagree rollouts scores delta; do
+    test "$(wc -l < "$run/ref.$stage")" -eq 2
+    cmp "$run/ref.$stage" "$run/native.$stage"
+done
+for stage in roots render audit; do
+    cmp "$run/ref.$stage" "$run/native.$stage"
+done
 "${worker[@]}" autostone-srb-render-verify "${srb[@]}" in="$run/native.roots" cases=4
 
 # 两版各自创建随机池快照，不复用对方的文件，也不写仓库里的历史夹具。
@@ -50,6 +66,26 @@ for suite in classic modern death-knight-v1 offline-standard-pools-v1 standard-s
     printf '%s %s games OK\n' "$suite" "$n"
 done
 test "$games" -eq 2250
+
+# 临时用例包含子法术、元数据和完整实体，可以覆盖历史结构的全部破坏性自检。
+for variant in ref native; do
+    (
+        cd "$run/$variant"
+        if [[ "$variant" == ref ]]; then
+            sim=(dotnet "$ref/HsSim.dll")
+        else
+            sim=("${isolated[@]}" "$bin/HsSim")
+        fi
+        head -1 core-2026.jsonl > first.json
+        "${sim[@]}" replay first.json --dump
+        "${sim[@]}" goldens record sample.json --suite core-2026 --seeds 0..0 --policy random
+        "${sim[@]}" goldens check sample.json
+        "${sim[@]}" goldens rerecord sample.json --dry-run
+        "${sim[@]}" goldens history-selftest sample.json
+    )
+done
+cmp "$run/ref/sample.json" "$run/native/sample.json"
+diff -qr "$run/ref/sim/out" "$run/native/sim/out"
 diff -qr "$run/ref/tests/goldens/pools" "$run/native/tests/goldens/pools"
 
 # 固定种子的断言依赖旧版随机池。与本次模拟生成的池分开校验，避免重录历史基准。
