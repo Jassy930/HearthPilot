@@ -1,0 +1,16 @@
+<Directives>
+  <Application>
+    <Assembly Name="System.Text.Json">
+      <!-- 旧版 Meta 和 Rerank 样本数组的元素为值类型，NativeAOT 不能共享引用类型的序列化代码。 -->
+      <Type Name="System.Text.Json.Serialization.Converters.ArrayConverter`2[[TurnValueExperiment+CardAtom[], Experiment],[TurnValueExperiment+CardAtom, Experiment]]" Dynamic="Required All" />
+      <Type Name="System.Text.Json.Serialization.Converters.ArrayConverter`2[[TurnValueExperiment+BoardAtom[], Experiment],[TurnValueExperiment+BoardAtom, Experiment]]" Dynamic="Required All" />
+      <Type Name="System.Text.Json.Serialization.Converters.ArrayConverter`2[[TurnValueExperiment+CountAtom[], Experiment],[TurnValueExperiment+CountAtom, Experiment]]" Dynamic="Required All" />
+      <Type Name="System.Text.Json.Serialization.Converters.ObjectDefaultConverter`1[[TurnValueExperiment+CardAtom, Experiment]]" Dynamic="Required All" />
+      <Type Name="System.Text.Json.Serialization.Converters.ObjectDefaultConverter`1[[TurnValueExperiment+BoardAtom, Experiment]]" Dynamic="Required All" />
+      <Type Name="System.Text.Json.Serialization.Converters.ObjectDefaultConverter`1[[TurnValueExperiment+CountAtom, Experiment]]" Dynamic="Required All" />
+      <Type Name="System.Text.Json.Serialization.Converters.SmallObjectWithParameterizedConstructorConverter`5[[TurnValueExperiment+EffectAtom, Experiment],[System.String, System.Private.CoreLib],[System.Int32, System.Private.CoreLib],[System.Double, System.Private.CoreLib],[System.Double, System.Private.CoreLib]]" Dynamic="Required All" />
+      <!-- 计时摘要的匿名类型与 object 共享引用类型的泛型实现。 -->
+      <Type Name="System.Text.Json.Serialization.Converters.SmallObjectWithParameterizedConstructorConverter`5[[System.Object, System.Private.CoreLib],[System.Int32, System.Private.CoreLib],[System.Double, System.Private.CoreLib],[System.Object, System.Private.CoreLib],[System.Object, System.Private.CoreLib]]" Dynamic="Required All" />
+    </Assembly>
+  </Application>
+</Directives>

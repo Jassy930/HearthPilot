@@ -11,6 +11,7 @@
     <!-- 包括按特性注册的全部卡牌和离线随机池。 -->
     <TrimmerRootAssembly Include="SabberStoneCore" />
     <TrimmerRootAssembly Include="HsSim" Condition="'$(MSBuildProjectName)' == 'Experiment'" />
+    <RdXmlFile Include="$(MSBuildThisFileDirectory)Experiment.rd.xml" Condition="'$(MSBuildProjectName)' == 'Experiment'" />
     <TrimmerRootAssembly Include="$(MSBuildProjectName)" />
   </ItemGroup>
 </Project>
