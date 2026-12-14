@@ -236,7 +236,9 @@ internal static partial class TurnValueExperiment
 
         int? ProbeLethal(Game live)
         {
-            var result = LethalSolver.Find(FairBotState.FromSampledWorld(live, active, DeckStyle.Control), lethalCap);
+            // 搜索分支可以借用父局的实体，时钟模拟还需要在原局继续执行动作。
+            var probe = FairBotState.FromSampledWorld(live.CloneExact(history: true), active, DeckStyle.Control);
+            var result = LethalSolver.Find(probe, lethalCap);
             if (result.Outcome != LethalOutcome.Found) return null;
             if (result.Line.LastOrDefault()?.Type != PlayerTaskType.END_TURN) return activeTurns;
 
