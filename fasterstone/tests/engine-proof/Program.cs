@@ -138,7 +138,7 @@ if (args.Contains("--weapon-damage-only")) { DamageWeaponTaskProof.Run(); return
 if (args.Contains("--outcast-only")) { OutcastProof.Run(); return; }
 if (args.Contains("--outcast-cards-only")) { StandardSetsProof.Run(outcastOnly: true); return; }
 if (args.Length == 2 && args[0] == "--spell-decision-child") { DecisionSpellProof.Child(args[1]); return; }
-if (args.Contains("--decisions-only")) { DecisionProof.Run(false); return; }
+if (args.Contains("--decisions-only")) { DecisionProof.Run(args.Contains("--full")); return; }
 if (args.Contains("--spell-decisions-only")) { IndirectSpellProof.Run(); DecisionSpellProof.Run(); return; }
 if (args.Contains("--terminal-spell-only")) { DecisionSpellProof.TerminalBetweenChoices(); return; }
 if (args.Contains("--lethal-spell-only")) { DecisionSpellProof.LethalDeathCleanup(args.Contains("--discover"), args.Contains("--pending")); return; }

@@ -66,6 +66,8 @@ echo f4b528f0ab868fd10125f925a1b29e96a9a53f5281f7b293ea4aedf3945ceebb > "$pool.s
 echo "$(cat "$pool.sha256")  $pool" | sha256sum -c -
 # 这里只解析对照程序集中的 IL 字节，不执行其中的代码。
 "${isolated[@]}" "$bin/EngineProof" --il-calls "$root/fasterstone/tests/engine-proof/bin/Release/net10.0/EngineProof.dll"
-for suite in runtime shared-fixtures clone events hero-shield poisonous targeting achievement-history offline-pool-decisions snapshot-schema-ids snapshot rewind standard-sets; do
+for suite in runtime shared-fixtures clone events hero-shield poisonous targeting achievement-history offline-pool-decisions snapshot-schema-ids rewind cross-class standard-sets; do
     "${isolated[@]}" "$bin/EngineProof" "--$suite-only"
 done
+"${isolated[@]}" "$bin/EngineProof" --decisions-only --full
+"${isolated[@]}" "$bin/EngineProof" --snapshot-only --full

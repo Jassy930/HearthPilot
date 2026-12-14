@@ -37,6 +37,8 @@ make -C native check-offline
 
 `check-offline` 构建普通版作对照。先验证离线顾问快照、搜索和隐藏信息隔离，再逐字节比较卡牌表、候选动作和渲染结果、离线随机池、八组对战的动作记录、每步随机数状态及终局与历史摘要。导出路径含中文、空格和一个补充平面字符。最后跑命令行参数、多播委托、枚举、克隆、事件、圣盾、剧毒、目标选择、成就历史、随机池决策、快照类型编号、跨进程还原和全标准卡回归。候选动作使用固定评估器，无需 GPU。这项检查不计入神经搜索吞吐。
 
+两套对照入口都运行跨职业检查、回溯测试、`--decisions-only --full` 和 `--snapshot-only --full`。单独执行后两项时可以去掉 `--full` 做短测。
+
 `Experiment client-wire-verify` 在回环地址运行推理协议和缓存测试。原来的 `dotnet run --file tests/r11-speed-client/ClientWireTest.cs -- exp/bin/Release/net10.0/Experiment.dll` 命令仍可检查外部程序集。`EngineProof --shared-fixtures-only` 从 `fasterstone/` 运行，验证共享测试辅助代码。`EngineProof --il-calls <EngineProof.dll>` 把对照程序集当作二进制数据，读取其中的方法调用目标。采样无需携带该文件。
 
 模拟使用独立临时目录，失败时打印路径并保留对照文件。固定种子测试需要旧版随机池。仓库本地缺少该文件时，脚本通过 curl 从 [SoloStone 固定版本](https://github.com/KeyStarr/SoloStone/tree/8f586547d7b5050a39c3f19c9685c47c98913b07/tests/goldens/pools) 读取并校验 SHA-256。离线时可提前将脚本中指定的 XML 放在 `fasterstone/tests/goldens/pools/`。训练和采样都不需要下载这份历史文件。
