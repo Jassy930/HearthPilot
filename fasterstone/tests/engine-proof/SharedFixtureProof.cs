@@ -30,8 +30,11 @@ internal static class SharedFixtureProof
                 catch (InvalidOperationException) { continue; }
                 throw new Exception("Invalid batch accepted: " + bad);
             }
-            using var profile = new LocalProfile(Path.Combine(root, "profile.xml"));
-            profile.PersistNewProfile(new ProfileOptions { AllCards = true });
+            string path = Path.Combine(root, "profile.xml");
+            var options = new ProfileOptions { AllCards = true };
+            using (var created = new LocalProfile(path, options))
+                created.PersistNewProfile(options);
+            using var profile = new LocalProfile(path, options);
             var deck = StandardDeckFixture.Deck(profile, "HERO_08");
             Core2026Proof.Check(deck.Count == 30 && deck.GroupBy(id => id).All(g => g.Count() <= profile.Collection[g.Key]),
                 "standard deck uses owned cards");

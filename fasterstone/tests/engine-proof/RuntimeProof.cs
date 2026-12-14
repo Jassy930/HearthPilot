@@ -37,6 +37,10 @@ internal static class RuntimeProof
     {
         var args = Environment.GetCommandLineArgs();
         CheckArithmetic(args.Length);
+        Core2026Proof.Check(!typeof(Order).IsPrimitive && typeof(int).IsPrimitive &&
+            !typeof(List<Order[]>).IsVisible && typeof(List<string>).IsVisible &&
+            typeof(List<string>).GetDefaultMembers().Single() is PropertyInfo { Name: "Item" },
+            "enum, type visibility and collection indexer metadata");
         var property = typeof(Fault).GetProperty(nameof(Fault.Value));
         var getter = property.GetMethod;
         Expect<TargetInvocationException>(() => getter.Invoke(null, null));
