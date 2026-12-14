@@ -51,11 +51,6 @@ template<class T>
 class t_object {
     friend T;
     T* v_type;
-    bool v_finalizee;
-    static void f_fire(void* data, void*) {
-        auto p = static_cast<t_object*>(data);
-        if (std::atomic_ref(p->v_finalizee).exchange(false)) t_engine<T>::v_do_finalize(p);
-    }
 protected:
     t_object(size_t) {}
 public:
@@ -63,21 +58,18 @@ public:
     t_object() = default;
     void f_be(T* type) { v_type = type; }
     T* f_type() const { return v_type; }
-    void f_finalizee__(bool active) {
-        std::atomic_ref(v_finalizee).store(active);
-        GC_register_finalizer_no_order(this, active ? f_fire : nullptr, nullptr, nullptr, nullptr);
-    }
 };
 
 template<class T>
 inline t_object<T>* f_allocate(size_t size) {
     // GC_malloc_many 的链表头存在线程根里，取出对象时清掉它占用的首字。
-    if (size <= 512 && t_thread<T>::v_current) {
-        auto rank = (size + 15) / 16;
+    if (size < 1024 && t_thread<T>::v_current) {
+        auto rank = size / 16;
         auto& next = t_thread<T>::v_current->v_free[rank];
         auto p = next;
         if (!p) {
-            p = GC_malloc_many(rank * 16);
+            // 开启内部指针后 BDWGC 预留结尾一字节。按每组最大请求分配，避免重复向上取整。
+            p = GC_malloc_many(rank * 16 + 15);
             if (!p) throw std::bad_alloc();
         }
         next = GC_NEXT(p);
@@ -91,7 +83,7 @@ inline t_object<T>* f_allocate(size_t size) {
 template<class T>
 struct t_thread : t_gc_root {
     static inline thread_local t_thread* v_current = nullptr;
-    void* v_free[33]{};
+    void* v_free[64]{};
     t_object<T>* v_owner = nullptr;
     pthread_t v_handle;
     bool v_background = false;

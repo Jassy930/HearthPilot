@@ -2231,7 +2231,7 @@ diff --git a/IL2CXX/src/recyclone/include/recyclone/slot.h b/IL2CXX/src/recyclon
 diff --git a/IL2CXX/src/types.cc b/IL2CXX/src/types.cc
 --- a/IL2CXX/src/types.cc
 +++ b/IL2CXX/src/types.cc
-@@ -6,122 +6,98 @@
+@@ -6,122 +6,108 @@
 -void t__weak_pointer::f_attach(t_root<t_slot_of<t__object>>& a_target)
 -{
 -	v_target = a_target;
@@ -2436,6 +2436,16 @@ diff --git a/IL2CXX/src/types.cc b/IL2CXX/src/types.cc
 +    return slot.compare_exchange_strong(other, ext) ? ext : other;
 +}
 +
++void t__object::f_finalizee__(bool active) {
++    // 只有需要终结器的对象才在扩展区保存抑制标记。
++    std::atomic_ref(f_extra()->v_finalizee).store(active);
++    auto fire = +[](void* data, void*) {
++        auto p = static_cast<t__object*>(data);
++        if (std::atomic_ref(p->v_extension->v_finalizee).exchange(false)) t_engine::v_do_finalize(p);
++    };
++    GC_register_finalizer_no_order(this, active ? fire : nullptr, nullptr, nullptr, nullptr);
++}
++
 +t__monitor* t__object::f_extension() {
 +    std::atomic_ref slot(f_extra()->v_monitor);
 +    auto other = slot.load(std::memory_order_acquire);
@@ -2452,12 +2462,23 @@ diff --git a/IL2CXX/src/types.cc b/IL2CXX/src/types.cc
 +        static_cast<t__monitor*>(p)->~t__monitor();
 +    }, nullptr, nullptr, nullptr);
 +    return ext;
-@@ -151 +127 @@
+@@ -151 +137 @@
 -t__object* t__runtime_constructor_info::f_create(t__runtime_constructor_info* RECYCLONE__SPILL a_this, t__object* RECYCLONE__SPILL a_parameters)
 +t__object* t__runtime_constructor_info::f_create(t__runtime_constructor_info* RECYCLONE__SPILL a_this, t__object* RECYCLONE__SPILL a_parameters, int32_t* a_entered)
-@@ -154 +130 @@
+@@ -154 +140 @@
 -	a_this->v__invoke(p, a_parameters);
 +	a_this->v__invoke(p, a_parameters, a_entered);
+@@ -237,10 +222,0 @@
+-}
+-
+-bool t__type::f_is(t__abstract_type* a_type) const
+-{
+-	auto p = this;
+-	do {
+-		if (p == a_type) return true;
+-		p = p->v__base;
+-	} while (p);
+-	return false;
 @@ -304,3 +280,10 @@
 -	if (a_interface->v__generic_definition)
 -		for (auto p = v__interfaces; *p; ++p)
@@ -2483,11 +2504,12 @@ diff --git a/IL2CXX/src/types.h b/IL2CXX/src/types.h
 +#include "gc_engine.h"
 @@ -13,0 +14 @@
 +struct t__monitor;
-@@ -24 +25,2 @@
+@@ -24 +25,3 @@
 -	t__extension* f_extension();
 +	t__extension* f_extra();
++	void f_finalizee__(bool active);
 +    t__monitor* f_extension();
-@@ -33,41 +35,33 @@
+@@ -33,41 +36,34 @@
 -struct t__weak_pointers
 -{
 -	t__weak_pointer* v_previous;
@@ -2556,31 +2578,32 @@ diff --git a/IL2CXX/src/types.h b/IL2CXX/src/types.h
 +struct t__extension {
 +    t__dependency* v_dependents;
 +    t__monitor* v_monitor;
++    bool v_finalizee;
 +};
 +
 +struct t__monitor {
 +    std::recursive_timed_mutex v_mutex;
 +    std::thread::id v_owner;
 +    std::condition_variable_any v_condition;
-@@ -133,0 +128 @@
+@@ -133,0 +130 @@
 +    bool v__visible = true; // Generic parameters are visible.
-@@ -145,2 +140,3 @@
+@@ -145,2 +142,3 @@
 -
 -	t__runtime_field_info(t__type* a_type, t__type* a_declaring_type, std::u16string_view a_name, int32_t a_attributes, t__custom_attribute* const* a_custom_attributes, t__type* a_field_type, void*(*a_address)(void*)) : t__field_info(a_type, a_declaring_type, a_name, a_attributes, a_custom_attributes), v__field_type(a_field_type), f_address(a_address)
 +	t__abstract_type* v__open_type;
 +
 +	t__runtime_field_info(t__type* a_type, t__type* a_declaring_type, std::u16string_view a_name, int32_t a_attributes, t__custom_attribute* const* a_custom_attributes, t__type* a_field_type, void*(*a_address)(void*), t__abstract_type* a_open_type = nullptr) : t__field_info(a_type, a_declaring_type, a_name, a_attributes, a_custom_attributes), v__field_type(a_field_type), v__open_type(a_open_type), f_address(a_address)
-@@ -158,0 +155,2 @@
+@@ -158,0 +157,2 @@
 +	std::u16string_view v__name;
 +	t__custom_attribute* const* v__custom_attributes;
-@@ -164,3 +162,3 @@
+@@ -164,3 +164,3 @@
 -	t__object*(*v__invoke)(t__object*, t__object*);
 -
 -	t__method_base(t__type* a_type, t__type* a_declaring_type, std::u16string_view a_name, int32_t a_attributes, t__custom_attribute* const* a_custom_attributes, t__runtime_parameter_info* const* a_parameters, t__object*(*a_invoke)(t__object*, t__object*)) : t__member_info(a_type, a_declaring_type, a_name, a_attributes, a_custom_attributes), v__parameters(a_parameters), v__invoke(a_invoke)
 +	t__object*(*v__invoke)(t__object*, t__object*, int32_t*);
 +
 +	t__method_base(t__type* a_type, t__type* a_declaring_type, std::u16string_view a_name, int32_t a_attributes, t__custom_attribute* const* a_custom_attributes, t__runtime_parameter_info* const* a_parameters, t__object*(*a_invoke)(t__object*, t__object*, int32_t*)) : t__member_info(a_type, a_declaring_type, a_name, a_attributes, a_custom_attributes), v__parameters(a_parameters), v__invoke(a_invoke)
-@@ -178,5 +176,5 @@
+@@ -178,5 +178,5 @@
 -	static t__object* f_create(t__runtime_constructor_info* RECYCLONE__SPILL a_this, t__object* RECYCLONE__SPILL a_parameters);
 -
 -	t__object*(*v__create)(t__runtime_constructor_info*, t__object*);
@@ -2591,28 +2614,28 @@ diff --git a/IL2CXX/src/types.h b/IL2CXX/src/types.h
 +	t__object*(*v__create)(t__runtime_constructor_info*, t__object*, int32_t*);
 +
 +	t__runtime_constructor_info(t__type* a_type, t__type* a_declaring_type, std::u16string_view a_name, int32_t a_attributes, t__custom_attribute* const* a_custom_attributes, t__runtime_parameter_info* const* a_parameters, t__object*(*a_invoke)(t__object*, t__object*, int32_t*), t__object*(*a_create)(t__runtime_constructor_info*, t__object*, int32_t*)) : t__constructor_info(a_type, a_declaring_type, a_name, a_attributes, a_custom_attributes, a_parameters, a_invoke), v__create(a_create)
-@@ -194,0 +193 @@
+@@ -194,0 +195 @@
 +	t__custom_attribute* const* v__return_attributes;
-@@ -210 +209,2 @@
+@@ -210 +211,2 @@
 -		t__object*(*a_invoke)(t__object*, t__object*), void* a_function,
 +		t__custom_attribute* const* a_return_attributes,
 +		t__object*(*a_invoke)(t__object*, t__object*, int32_t*), void* a_function,
-@@ -217 +217 @@
+@@ -217 +219 @@
 -	) : t__method_info(a_type, a_declaring_type, a_name, a_attributes, a_custom_attributes, a_parameters, a_invoke), v__return_type(a_return_type), v__function(a_function),
 +	) : t__method_info(a_type, a_declaring_type, a_name, a_attributes, a_custom_attributes, a_parameters, a_invoke), v__return_type(a_return_type), v__return_attributes(a_return_attributes), v__function(a_function),
-@@ -252,0 +253 @@
+@@ -252,0 +255 @@
 +	std::u16string_view v__mvid;
-@@ -254,0 +256 @@
+@@ -254,0 +258 @@
 +	t__type* const* v__all_types;
-@@ -257 +259 @@
+@@ -257 +261 @@
 -	t__runtime_assembly(t__type* a_type, std::u16string_view a_full_name, t__runtime_method_info* a_entry_point, t__type* const* a_exported_types, std::map<std::u16string_view, std::pair<uint8_t*, size_t>>&& a_resources);
 +	t__runtime_assembly(t__type* a_type, std::u16string_view a_full_name, std::u16string_view a_mvid, t__runtime_method_info* a_entry_point, t__type* const* a_exported_types, t__type* const* a_all_types, std::map<std::u16string_view, std::pair<uint8_t*, size_t>>&& a_resources);
-@@ -276,0 +279 @@
+@@ -276,0 +281 @@
 +    void (*v__run_initializer)() = nullptr;
-@@ -313,0 +317,2 @@
+@@ -313,0 +319,2 @@
 +	t__runtime_field_info* const* v__enum_literals = nullptr;
 +    bool v__enum_flags = false;
-@@ -358,16 +363 @@
+@@ -358,16 +365 @@
 -	void f_scan(t_object<t__type>* a_this, t_scan<t__type> a_scan)
 -	{
 -		if (auto p = std::atomic_ref(static_cast<t__object*>(a_this)->v_extension).load(std::memory_order_consume)) p->f_scan(a_scan);
@@ -2630,7 +2653,7 @@ diff --git a/IL2CXX/src/types.h b/IL2CXX/src/types.h
 -		if (auto p = static_cast<t__object*>(a_this)->v_extension) p->f_detach();
 -	}
 +	void f_scan(t_object<t__type>* obj, t_scan<t__type> scan) { f_scan_(obj, scan); }
-@@ -390,0 +381,7 @@
+@@ -390,0 +383,7 @@
 +	void (*f_store_nullable)(t__object*, void*) = nullptr;
 +	void f_store_boxed(t__object* value, void* destination) const
 +	{
@@ -2638,10 +2661,21 @@ diff --git a/IL2CXX/src/types.h b/IL2CXX/src/types.h
 +		else if (f_store_nullable) f_store_nullable(value, destination);
 +		else f_copy(f_unbox(value), 1, destination);
 +	}
-@@ -583 +580 @@
+@@ -400 +399,6 @@
+-	bool f_is(t__abstract_type* a_type) const;
++	bool f_is(t__abstract_type* a_type) const
++	{
++		for (auto p = this; p; p = p->v__base)
++			if (p == a_type) return true;
++		return false;
++	}
+@@ -583 +587 @@
 -inline t__runtime_assembly::t__runtime_assembly(t__type* a_type, std::u16string_view a_full_name, t__runtime_method_info* a_entry_point, t__type* const* a_exported_types, std::map<std::u16string_view, std::pair<uint8_t*, size_t>>&& a_resources) : t__assembly(-1), v__full_name(a_full_name), v__entry_point(a_entry_point), v__exported_types(a_exported_types), v__resources(std::move(a_resources))
 +inline t__runtime_assembly::t__runtime_assembly(t__type* a_type, std::u16string_view a_full_name, std::u16string_view a_mvid, t__runtime_method_info* a_entry_point, t__type* const* a_exported_types, t__type* const* a_all_types, std::map<std::u16string_view, std::pair<uint8_t*, size_t>>&& a_resources) : t__assembly(-1), v__full_name(a_full_name), v__mvid(a_mvid), v__entry_point(a_entry_point), v__exported_types(a_exported_types), v__all_types(a_all_types), v__resources(std::move(a_resources))
-@@ -606,0 +604,10 @@
+@@ -597 +601 @@
+-		a_p->f_finalizee__(true);
++		static_cast<t__object*>(a_p)->f_finalizee__(true);
+@@ -606,0 +611,10 @@
 +template<typename T_interface>
 +inline const std::pair<void**, void**>* f__implementation(t__object* object)
 +{
@@ -2652,19 +2686,19 @@ diff --git a/IL2CXX/src/types.h b/IL2CXX/src/types.h
 +    return impl;
 +}
 +
-@@ -610 +617 @@
+@@ -610 +624 @@
 -	return a_this->f_type()->f_implementation(&t__type_of<T_interface>::v__instance)->second[A_i];
 +	return f__implementation<T_interface>(a_this)->second[A_i];
-@@ -616,2 +623,3 @@
+@@ -616,2 +630,3 @@
 -	auto p = a_this->f_type()->f_implementation(&t__type_of<T_interface>::v__instance)->first[A_i];
 -	*a_site = p;
 +	auto p = f__implementation<T_interface>(a_this)->first[A_i];
 +    // A variant thunk would re-dispatch using the previous receiver's type arguments.
 +    if (a_this->f_type()->v__interface_to_methods.contains(&t__type_of<T_interface>::v__instance)) *a_site = p;
-@@ -630 +638 @@
+@@ -630 +645 @@
 -	return reinterpret_cast<void**>(a_this->f_type()->f_implementation(&t__type_of<T_interface>::v__instance)->second[A_i])[A_j];
 +	return reinterpret_cast<void**>(f__implementation<T_interface>(a_this)->second[A_i])[A_j];
-@@ -636,2 +644,3 @@
+@@ -636,2 +651,3 @@
 -	auto p = reinterpret_cast<void**>(a_this->f_type()->f_implementation(&t__type_of<T_interface>::v__instance)->first[A_i])[A_j];
 -	*a_site = p;
 +	auto p = reinterpret_cast<void**>(f__implementation<T_interface>(a_this)->first[A_i])[A_j];
