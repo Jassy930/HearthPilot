@@ -15,8 +15,10 @@ namespace SabberStoneCore.CardSets.Client.Core2026
         {
             var enchantment = ClientOverlay.Snapshot("CS2_009e");
             enchantment.Power = new Power { Enchant = new Enchant(Effects.Attack_N(2), Effects.Health_N(3), new Effect(GameTag.TAUNT, EffectOperator.SET, 1)) };
-            card.Power = new Power { PowerTask = new CustomTask((g, c, s, t, stack) =>
-                Generic.AddEnchantmentBlock(g, enchantment, (IPlayable)s, t, 0, 0, 0)) };
+            card.Power = new Power { PowerTask = new CustomTask((g, c, s, t, stack) => {
+                // A taught spell can be cast without a legal target on an empty board.
+                if (t != null) Generic.AddEnchantmentBlock(g, enchantment, (IPlayable)s, t, 0, 0, 0);
+            }) };
         }
     }
 }

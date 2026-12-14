@@ -67,6 +67,13 @@ internal static class TaughtSpellTargetProof
                 id + " targetless Power Word: Shield draws without retargeting newly played body");
 
             g = ImbueProof.Make(CardClass.DRUID); if (second) End(g); p = g.CurrentPlayer;
+            token = Add(p, id); Teach(token, "CORE_CS2_009");
+            Check(token.IsValidPlayTarget(null) && !token.ValidPlayTargets.Any(), "no Mark target on an empty board");
+            PlayEntity(g, p, token);
+            Check(p.GraveyardZone.Any(c => c.Card.Id == "CORE_CS2_009") && ((Minion)token).Health == 2 &&
+                !((Minion)token).HasTaunt, id + " targetless Mark retires without buffing its caster");
+
+            g = ImbueProof.Make(CardClass.DRUID); if (second) End(g); p = g.CurrentPlayer;
             friendly = Summon(p, "CS2_182"); friendly.Damage = 1;
             enemy = Summon(p.Opponent, "CS2_182");
             token = Add(p, id); Teach(token, "CS2_108");
