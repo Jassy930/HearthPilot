@@ -1,0 +1,16 @@
+<Project>
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'Experiment' or '$(MSBuildProjectName)' == 'EngineProof' or '$(MSBuildProjectName)' == 'HsSim'">
+    <PublishAot>true</PublishAot>
+    <OptimizationPreference>Speed</OptimizationPreference>
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
+    <!-- 快照还原通过反射访问闭合泛型字段，单独保留类型名并不足够。 -->
+    <IlcGenerateCompleteTypeMetadata>true</IlcGenerateCompleteTypeMetadata>
+    <IlcTrimMetadata>false</IlcTrimMetadata>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(PublishAot)' == 'true'">
+    <!-- 包括按特性注册的全部卡牌和离线随机池。 -->
+    <TrimmerRootAssembly Include="SabberStoneCore" />
+    <TrimmerRootAssembly Include="HsSim" Condition="'$(MSBuildProjectName)' == 'Experiment'" />
+    <TrimmerRootAssembly Include="$(MSBuildProjectName)" />
+  </ItemGroup>
+</Project>

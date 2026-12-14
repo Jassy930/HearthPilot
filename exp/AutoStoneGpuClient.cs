@@ -133,7 +133,7 @@ internal static partial class TurnValueExperiment
             var payload = Request(w =>
             {
                 w.Write((byte)0);
-                w.Write(JsonSerializer.SerializeToUtf8Bytes(new { op = "vocab", slot }));
+                w.Write(JsonSerializer.SerializeToUtf8Bytes(new VocabRequest("vocab", slot), WorkerJson.Default.VocabRequest));
             });
             if (payload[0] != 0) throw new InvalidDataException("Invalid AutoStone GPU control response.");
             using var json = JsonDocument.Parse(payload.AsMemory(1));
@@ -146,7 +146,7 @@ internal static partial class TurnValueExperiment
                     $"V8.2 requires dense_dim={AutoDenseDim}, tok_attr_dim={AutoTokAttrDim}, max_comp={AutoMaxComp}.");
             hasDeltaHead = json.RootElement.TryGetProperty("has_delta_head", out var delta) && delta.ValueKind == JsonValueKind.True;
             hasClockHead = json.RootElement.TryGetProperty("has_clock_head", out var clock) && clock.ValueKind == JsonValueKind.True;
-            var ids = json.RootElement.GetProperty("vocab").Deserialize<Dictionary<string, int>>()
+            var ids = json.RootElement.GetProperty("vocab").Deserialize(WorkerJson.Default.DictionaryStringInt32)
                 ?? throw new InvalidDataException("Missing AutoStone GPU vocabulary.");
             if (Environment.GetEnvironmentVariable("AUTOSTONE_BENCH_CLIENT_CACHE") == "1"
                 && json.RootElement.TryGetProperty("static_weights", out var fixedWeights) && fixedWeights.ValueKind == JsonValueKind.True

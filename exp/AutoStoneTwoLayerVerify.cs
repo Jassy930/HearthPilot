@@ -720,7 +720,7 @@ internal static partial class TurnValueExperiment
             foreach (string file in Directory.EnumerateFiles(temporary)) File.Delete(file);
             Directory.Delete(temporary);
         }
-        Console.WriteLine(JsonSerializer.Serialize(new { passed = errors.Count == 0, checks, errors }, AutoJson));
+        Console.WriteLine(JsonSerializer.Serialize(new VerifyReport(errors.Count == 0, checks, errors), WorkerJson.Default.VerifyReport));
         return errors.Count == 0 ? 0 : 1;
 
         void Verify(string name, Action check)

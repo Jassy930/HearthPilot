@@ -252,7 +252,8 @@ internal static partial class TurnValueExperiment
 
                 foreach (var target in group)
                 {
-                    var lines = tracker.Records(target).Select(record => JsonSerializer.Serialize(record)).ToArray();
+                    var lines = tracker.Records(target).Select(record =>
+                        JsonSerializer.Serialize(record, WorkerJson.Default.CandidateDumpRecord)).ToArray();
                     if (lines.Length == 0)
                     {
                         Console.Error.WriteLine($"seed {seed} seat {seat} turn {target.Turn}: no Gumbel search recorded for {target.CaseId}.");

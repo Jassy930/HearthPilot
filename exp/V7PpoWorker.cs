@@ -480,7 +480,7 @@ internal static partial class TurnValueExperiment
 
     private static ImportedDeck[] V7ReadDecks(string path, ExperimentMeta meta)
     {
-        var list = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(path))
+        var list = JsonSerializer.Deserialize(File.ReadAllText(path), WorkerJson.Default.DictionaryStringString)
             ?? throw new InvalidDataException($"{path}: expected a deck-name to deck-code dictionary.");
         var decks = new List<ImportedDeck>();
         const string primary = "\u9632\u6218";
@@ -507,6 +507,9 @@ internal static partial class TurnValueExperiment
         return File.CreateText(path);
     }
 
+    private sealed record V7CardRow(string Id, string Name, string Text, string Type, string Class, int Cost,
+        int Atk, int Health, int Durability, string Race, string Rarity, string[] Keywords);
+
     public static int V7ExportCards(string[] args)
     {
         var options = V7Options(args);
@@ -519,15 +522,12 @@ internal static partial class TurnValueExperiment
             .Where(card => !string.IsNullOrEmpty(card?.Id))
             .DistinctBy(card => card.Id, StringComparer.Ordinal)
             .OrderBy(card => card.Id, StringComparer.Ordinal)
-            .Select(card => new
-            {
-                card.Id, card.Name, Text = card.Text ?? "", Type = card.Type.ToString(), Class = card.Class.ToString(),
-                card.Cost, Atk = card.ATK, card.Health, Durability = card[GameTag.DURABILITY],
-                Race = card.GetRawRace().ToString(), Rarity = card.Rarity.ToString(), Keywords = V7Keywords(card)
-            }).ToArray();
+            .Select(card => new V7CardRow(card.Id, card.Name, card.Text ?? "", card.Type.ToString(),
+                card.Class.ToString(), card.Cost, card.ATK, card.Health, card[GameTag.DURABILITY],
+                card.GetRawRace().ToString(), card.Rarity.ToString(), V7Keywords(card))).ToArray();
         using var writer = V7Output(path);
-        writer.WriteLine(JsonSerializer.Serialize(rows));
-        Console.WriteLine(JsonSerializer.Serialize(new { cards = rows.Length, output = path }));
+        writer.WriteLine(JsonSerializer.Serialize(rows, WorkerJson.Default.V7CardRowArray));
+        Console.WriteLine(new System.Text.Json.Nodes.JsonObject { ["cards"] = rows.Length, ["output"] = path }.ToJsonString());
         return 0;
     }
 

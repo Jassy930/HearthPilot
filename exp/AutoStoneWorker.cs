@@ -2178,10 +2178,32 @@ internal static partial class TurnValueExperiment
         return (logits[chosen] - max) / temperature - Math.Log(logits.Sum(logit => Math.Exp((logit - max) / temperature)));
     }
 
+    [JsonSerializable(typeof(MatchPlan))]
+    [JsonSerializable(typeof(V7CardRow[]))]
+    [JsonSerializable(typeof(AutoGame))]
+    [JsonSerializable(typeof(AutoRolloutGame))]
+    [JsonSerializable(typeof(AutoDuelGame))]
+    [JsonSerializable(typeof(AutoAutopsyTurn))]
+    [JsonSerializable(typeof(AutoHpProbe))]
+    [JsonSerializable(typeof(AoePosition))]
+    [JsonSerializable(typeof(ComboCase))]
+    [JsonSerializable(typeof(CandidateDumpTarget))]
+    [JsonSerializable(typeof(CandidateDumpRecord))]
+    [JsonSerializable(typeof(SrbRootRecord))]
+    [JsonSerializable(typeof(SrbRolloutRecord))]
+    [JsonSerializable(typeof(VerifyReport))]
+    [JsonSerializable(typeof(Dictionary<string, int>))]
+    [JsonSerializable(typeof(VocabRequest))]
+    private sealed partial class WorkerJson : JsonSerializerContext { }
+    private sealed record VocabRequest(string op, byte slot);
+    private sealed record VerifyReport(bool passed, Dictionary<string, bool> checks, Dictionary<string, string> errors);
+
     private static readonly JsonSerializerOptions AutoJson = new()
     {
         PropertyNameCaseInsensitive = true,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        TypeInfoResolver = System.Text.Json.Serialization.Metadata.JsonTypeInfoResolver.Combine(
+            WorkerJson.Default, new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver())
     };
 
     private sealed record PlanDeck(string Label, string Code);
@@ -2192,7 +2214,7 @@ internal static partial class TurnValueExperiment
             if (!options.TryGetValue("matchups", out var path)) return null;
             if (options.ContainsKey("decks") || options.ContainsKey("primary_deck") || options.ContainsKey("primary_decks"))
                 throw new ArgumentException("matchups supplies both decks and seat assignments. Remove decks and primary_deck(s).");
-            var plan = JsonSerializer.Deserialize<MatchPlan>(File.ReadAllText(V7Path(path)));
+            var plan = JsonSerializer.Deserialize(File.ReadAllText(V7Path(path)), WorkerJson.Default.MatchPlan);
             if (plan?.Decks is not { Length: >= 2 } || plan.First < 0 || plan.Pairs is not { Length: > 0 } ||
                 plan.Decks.Any(d => d == null || string.IsNullOrWhiteSpace(d.Label) ||
                     string.IsNullOrWhiteSpace(d.Code) || d.Code.StartsWith('@')) ||
@@ -2266,7 +2288,7 @@ internal static partial class TurnValueExperiment
         {
             if (string.IsNullOrWhiteSpace(selection)) return null;
             string content = selection.StartsWith('@') ? File.ReadAllText(V7Path(selection[1..])) : selection;
-            string[] names = content.TrimStart().StartsWith('[') ? JsonSerializer.Deserialize<string[]>(content)
+            string[] names = content.TrimStart().StartsWith('[') ? JsonSerializer.Deserialize(content, WorkerJson.Default.StringArray)
                 : content.Split([',', '\r', '\n'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
             if (names is not { Length: > 0 }) throw new ArgumentException("primary_decks contains no deck names.");
             var subset = names.Select(name => Array.Find(decks, d => d.Label == name)
@@ -2551,7 +2573,7 @@ internal static partial class TurnValueExperiment
         var run = new AutoRun(options, seeds: 1);
         using var output = V7Output(V7Required(options, "out"));
         int games = AutoCollectExpert(options, run, game => AutoWrite(output, game));
-        Console.WriteLine(JsonSerializer.Serialize(new { games, errors = run.Games - games }));
+        Console.WriteLine(new System.Text.Json.Nodes.JsonObject { ["games"] = games, ["errors"] = run.Games - games }.ToJsonString());
         return games > 0 ? 0 : 1;
     }
 
@@ -2817,10 +2839,11 @@ internal static partial class TurnValueExperiment
             return (games.Length, wins, games.Count(g => g.Winner == 0), AutoRate(wins, games.Length));
         }
 
-        object SeatStats(int seat)
+        System.Text.Json.Nodes.JsonObject SeatStats(int seat)
         {
             var counts = Count(valid.Where(g => g.Seat == seat).ToArray());
-            return new { counts.games, counts.wins, counts.draws, counts.winrate };
+            return new() { ["games"] = counts.games, ["wins"] = counts.wins,
+                ["draws"] = counts.draws, ["winrate"] = counts.winrate };
         }
     }
 
