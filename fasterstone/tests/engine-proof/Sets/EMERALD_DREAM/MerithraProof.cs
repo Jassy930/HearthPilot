@@ -14,8 +14,10 @@ internal static class MerithraProof
         var deadShudderwock = Summon(replayPlayer, "GIL_820"); Kill(replay, deadShudderwock);
         var deadGiant = Summon(replayPlayer, "NEW1_038"); Kill(replay, deadGiant);
         var shudderwock = Summon(replayPlayer, "GIL_820");
+        var rng = replay.Random.CaptureState();
         Cards.FromId(id).Power.PowerTask.Process(replay, replayPlayer, shudderwock, null, new TaskStack());
         replay.ProcessTasks(); replay.DeathProcessingAndAuraUpdate();
+        Core2026Proof.Check(replay.Random.CaptureState().Equals(rng), "a single resurrection candidate consumes no randomness");
         Core2026Proof.Check(replayPlayer.BoardZone.Count == 2
             && replayPlayer.BoardZone.Count(m => m.Card.Id == "GIL_820") == 1
             && replayPlayer.BoardZone.Any(m => m.Card.Id == "NEW1_038" && m.Id != deadGiant.Id),

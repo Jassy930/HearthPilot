@@ -21,11 +21,15 @@ namespace SabberStoneCore.CardSets.Client.Sets
                 var pool = c.GraveyardZone.OfType<Minion>().Where(m => m.ToBeDestroyed && m.Card.Cost >= 8 && !m.Card.IsSameCardAs(s.Card))
                     .Select(m => m.Card).Distinct(CardIdentity.Comparer).Select(c => c.Id).ToArray();
                 if (pool.Length == 0) return;
-                var order = pool.OrderBy(id => g.Random.Next()).ToArray();
-                if (pool.Length > 1) g.OnRandomHappened(true);
+                // A singleton has no order to choose. LINQ may still evaluate its key under NativeAOT.
+                if (pool.Length > 1)
+                {
+                    pool = pool.OrderBy(id => g.Random.Next()).ToArray();
+                    g.OnRandomHappened(true);
+                }
                 var ctx = new EffectContext(g, c.Id, s.Id, stack: stack);
                 int position = s is Minion source && source.Zone == c.BoardZone ? source.ZonePosition + 1 : c.BoardZone.SlotCount;
-                for (int i = 0; i < order.Length && !c.BoardZone.IsFull; i++) ctx.Summon(order[i], position + i);
+                for (int i = 0; i < pool.Length && !c.BoardZone.IsFull; i++) ctx.Summon(pool[i], position + i);
             }) };
         }
     }
