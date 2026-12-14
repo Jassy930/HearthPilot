@@ -60,6 +60,8 @@ python client/overlay.py
 
 ## 模型与自博弈
 
+要用 HSGuru 热门牌组随机配对，或在 Linux 上用 C++20 和 CUDA 运行 R12a 推理服务，见[原生采样说明](native/README.md)。下面保留 Python 推理服务的参考流程。
+
 从 GitHub Releases 下载三个检查点及 `SHA256SUMS.txt`，将检查点放在 `checkpoints/`，并在加载前核对 SHA-256。
 
 | 资源 | 用途 |
@@ -84,8 +86,8 @@ CUDA BF16 和 CUDA Graph 快速路径需要与驱动匹配的 CUDA 版 PyTorch�
 ~~~sh
 mkdir data
 mkdir data/rollouts
-dotnet exp/bin/Release/net10.0/Experiment.dll autostone-rollout model=gpu:127.0.0.1:8765/0 opp_model=self decks=exp/standard-decks-v3722.json first=6900000 seeds=8 workers=2 group_k=4 rollout_k=16 search_mode=gumbel out=data/rollouts/selfplay.jsonl
-python exp/train_autostone.py exit --init checkpoints/hearthpilot-r12a-eotv3-mild-18k.pt --offline-dirs data/rollouts --out data/exit-v3 --device cuda --bf16 --iterations 1 --mask-eot-dead-features --eot-mask-version 3
+dotnet exp/bin/Release/net10.0/Experiment.dll autostone-rollout model=gpu:127.0.0.1:8765/0 opp_model=self decks=exp/standard-decks-v3722.json first=6900000 seeds=8 workers=2 group_k=4 rollout_k=16 search_mode=gumbel out=data/rollouts/rollout-0.jsonl
+python exp/train_autostone.py exit --init checkpoints/hearthpilot-r12a-eotv3-mild-18k.pt --offline-dirs data/rollouts --out data/exit-v3 --device cuda --bf16 --update-epochs 1 --mask-eot-dead-features --eot-mask-version 3
 ~~~
 
 ## 配对评测

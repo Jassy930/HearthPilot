@@ -60,6 +60,8 @@ The overlay reads `client/config.example.json` by default. To customize the sett
 
 ## Models and rollout data
 
+The [native sampling guide (Chinese)](native/README.md) covers reproducible HSGuru deck pairings and the C++20 CUDA inference server for R12a on Linux.
+
 Download the three checkpoints and `SHA256SUMS.txt` from GitHub Releases. Place the checkpoints under `checkpoints/` and verify the SHA-256 digests before loading them.
 
 | Asset | Purpose |
@@ -79,13 +81,13 @@ python exp/autostone_gpu_server.py --port 8765 --device cuda --bf16 --fast-sampl
 
 Use a CUDA-enabled PyTorch build compatible with your driver for the CUDA BF16 and CUDA Graph fast path. For eager inference, use `--device cpu` or try `--device mps` on an Apple Silicon Mac with an MPS-enabled PyTorch build. Omit `--bf16` and `--fast-sampling` on those backends. The server listens on loopback.
 
-In a second terminal, generate a small pair-seeded self-play shard and train one ExIt iteration. Increase the seed count and shard count for a research run.
+In a second terminal, generate a small pair-seeded self-play shard and train for one offline ExIt epoch. Increase the seed count and shard count for a research run.
 
 ~~~sh
 mkdir data
 mkdir data/rollouts
-dotnet exp/bin/Release/net10.0/Experiment.dll autostone-rollout model=gpu:127.0.0.1:8765/0 opp_model=self decks=exp/standard-decks-v3722.json first=6900000 seeds=8 workers=2 group_k=4 rollout_k=16 search_mode=gumbel out=data/rollouts/selfplay.jsonl
-python exp/train_autostone.py exit --init checkpoints/hearthpilot-r12a-eotv3-mild-18k.pt --offline-dirs data/rollouts --out data/exit-v3 --device cuda --bf16 --iterations 1 --mask-eot-dead-features --eot-mask-version 3
+dotnet exp/bin/Release/net10.0/Experiment.dll autostone-rollout model=gpu:127.0.0.1:8765/0 opp_model=self decks=exp/standard-decks-v3722.json first=6900000 seeds=8 workers=2 group_k=4 rollout_k=16 search_mode=gumbel out=data/rollouts/rollout-0.jsonl
+python exp/train_autostone.py exit --init checkpoints/hearthpilot-r12a-eotv3-mild-18k.pt --offline-dirs data/rollouts --out data/exit-v3 --device cuda --bf16 --update-epochs 1 --mask-eot-dead-features --eot-mask-version 3
 ~~~
 
 ## Paired evaluation
