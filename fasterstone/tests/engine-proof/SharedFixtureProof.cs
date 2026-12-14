@@ -8,6 +8,9 @@ internal static class SharedFixtureProof
     {
         var game = QuestNativeProof.Fixture();
         var card = QuestNativeProof.Add(game.Player2, "CS2_182");
+        int matches = 0;
+        game.Player2.HandZone.ForEach((item, id) => { if (item.Id == id) ++matches; }, card.Id);
+        Core2026Proof.Check(matches == 1, "zone visitor receives the extra argument exactly once per card");
         var state = FairBotState.Create(game, 1, 17, DeckStyle.Control, new FairOptions { MaskOpponentHand = true });
         FairViewHiddenOfferProof.AssertHiddenActors(game, state.FingerprintGame, 2, card.Id);
         var fault = new NativeAdmission.Fault("private", 1, 2, card.Id, "hidden");

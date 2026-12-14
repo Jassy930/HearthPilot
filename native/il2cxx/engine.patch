@@ -1204,14 +1204,15 @@ diff --git a/IL2CXX/Transpiler.Do.cs b/IL2CXX/Transpiler.Do.cs
 +t__runtime_method_info v__method_{identifier}{{&t__type_of<t__runtime_method_info>::v__instance, &t__type_of<{Escape(method.DeclaringType)}>::v__instance, u""{method.Name}""sv, {(int)method.Attributes}, {WriteAttributes(method, identifier, definition.Definitions)}, {WriteParameters(method.GetParameters(), identifier, definition.Definitions)}, &t__type_of<{Escape(((MethodInfo)method).ReturnType)}>::v__instance, {WriteAttributes(((MethodInfo)method).ReturnParameter.GetCustomAttributesData(), identifier + "_ret", definition.Definitions)}, {GenerateInvokeFunction(method)}, {(
  method.IsAbstract ? "nullptr" : $"reinterpret_cast<void*>({identifier})"
  )},
-@@ -45,4 +48,6 @@
+@@ -45,4 +48,7 @@
          if (method.IsAbstract) return;
          var builtin = this.builtin.GetBody(this, key);
-+        if (builtin.body?.Contains("NotImplementedException ") == true && Bundle.Contains(method.DeclaringType!))
++        if (builtin.body?.Contains("NotImplementedException ") == true && method.DeclaringType is Type owner &&
++            Bundle.Contains(owner.IsConstructedGenericType ? owner.GetGenericTypeDefinition() : owner))
 +            throw new InvalidOperationException($"Missing runtime implementation: {method.DeclaringType}::{method}");
          var description = new StringWriter();
          description.Write($@"
-@@ -135,7 +140,18 @@
+@@ -135,7 +141,18 @@
  //{'\t'}CharSet: {charSet}
  //{'\t'}SetLastError: {setLastError}");
 -            writer.WriteLine($@"{prototype}
@@ -1233,44 +1234,55 @@ diff --git a/IL2CXX/Transpiler.Do.cs b/IL2CXX/Transpiler.Do.cs
 +            }
              GenerateInvokeUnmanaged(GetReturnType(method), method.GetParameters().Select((x, i) => (x, i)), "symbol", writer, callingConvention, charSet, setLastError);
              writer.WriteLine('}');
-@@ -150,4 +166,6 @@
+@@ -150,4 +167,6 @@
          writer.WriteLine($@"{prototype}
  {{");
 +        if (method.IsStatic && method.GetCustomAttributesData().Any(a => a.AttributeType.FullName == "System.Runtime.InteropServices.UnmanagedCallersOnlyAttribute"))
 +            writer.WriteLine($"\tt_callback_scope<{Escape(TypeOf<Thread>())}, t_thread_static> callback;");
          definedIndices.Clear();
          indexToStack.Clear();
-@@ -296,4 +314,23 @@
+@@ -296,4 +315,34 @@
          while (queuedMethods.Count > 0);
          processed = true;
 +        foreach (var group in Bundle.Where(t => t.IsTypeDefinition && GenerateReflection(t)).GroupBy(t => t.Assembly))
 +        {
 +            const BindingFlags declared = BindingFlags.DeclaredOnly | BindingFlags.Static | BindingFlags.Instance |
 +                BindingFlags.Public | BindingFlags.NonPublic;
-+            int bodies = 0, open = 0, runtime = 0;
++            // A generic definition and all its constructed methods share the module and metadata token.
++            var specializations = visitedMethods.Select(k => k.Method)
++                .Where(m => !m.ContainsGenericParameters && m.DeclaringType?.Assembly == group.Key)
++                .ToLookup(m => (m.Module, m.MetadataToken));
++            int bodies = 0, open = 0, instances = 0, runtime = 0;
 +            foreach (var t in group)
 +            {
 +                if (!typeToRuntime.ContainsKey(t)) throw new InvalidOperationException($"Missing type: {t}");
 +                foreach (var m in t.GetMethods(declared).Cast<MethodBase>().Concat(t.GetConstructors(declared)))
 +                {
 +                    if (m.IsAbstract) continue;
-+                    if (m.ContainsGenericParameters) { ++open; continue; }
++                    if (m.ContainsGenericParameters)
++                    {
++                        int count = specializations[(m.Module, m.MetadataToken)].Count();
++                        if (count == 0) throw new InvalidOperationException($"No specialization: {t}::{m}");
++                        ++open;
++                        instances += count;
++                        continue;
++                    }
 +                    if (!visitedMethods.Contains(ToKey(m))) throw new InvalidOperationException($"Missing body: {t}::{m}");
 +                    if (m.GetMethodBody() == null) ++runtime;
 +                    else ++bodies;
 +                }
 +            }
-+            Console.Error.WriteLine($"translated {group.Key.GetName().Name}: {group.Count()} types, {bodies} closed IL bodies, {open} open generic bodies, {runtime} runtime methods");
++            Console.Error.WriteLine($"translated {group.Key.GetName().Name}: {group.Count()} types, {bodies} closed IL bodies, {open} generic bodies ({instances} specializations), {runtime} runtime methods");
 +        }
          writerForDeclarations.WriteLine("#include \"base.h\"");
          if (Target != PlatformID.Win32NT) writerForDeclarations.WriteLine("#include \"waitables.h\"");
-@@ -308,4 +345,5 @@
+@@ -308,4 +357,5 @@
  extern t__runtime_assembly* const v__entry_assembly;
  extern const std::map<std::string_view, t__type*> v__name_to_type;
 +t__runtime_method_info* f__find_method(void* fn);
  extern const std::map<void*, void*> v__managed_method_to_unmanaged;");
          writerForDeclarations.Write(functionDeclarations);
-@@ -325,4 +363,9 @@
+@@ -325,4 +375,9 @@
  static t__type* v__exported_{name}[] = {{
  {string.Join(string.Empty, exportedTypes.Select(x => $"\t&t__type_of<{Escape(x)}>::v__instance,\n"))}{'\t'}nullptr
 +}};");
@@ -1280,34 +1292,34 @@ diff --git a/IL2CXX/Transpiler.Do.cs b/IL2CXX/Transpiler.Do.cs
 +{string.Join(string.Empty, allTypes.Select(x => $"\t&t__type_of<{Escape(x)}>::v__instance,\n"))}{'\t'}nullptr
  }};");
                  var names = assembly.GetManifestResourceNames();
-@@ -350,5 +393,5 @@
+@@ -350,5 +405,5 @@
                      writer.Write("\";");
                  }
 -                writer.WriteLine($"\nt__runtime_assembly v__assembly_{name}{{&t__type_of<t__runtime_assembly>::v__instance, u\"{assembly.FullName}\"sv, {(method != assembly.EntryPoint ? "nullptr" : ShouldGenerateReflection(method.DeclaringType) ? $"&v__method_{Escape(method)}" : "reinterpret_cast<t__runtime_method_info*>(-1)")}, {(exportedTypes.Count > 0 ? $"v__exported_{name}" : "t__type::v__empty_types")}, {{{string.Join(",", names.Select(x => $"\n\t{{u\"{x}\"sv, {{v__resource_{name}__{Escape(x)}, sizeof(v__resource_{name}__{Escape(x)}) - 1}}}}"))}\n}}}};");
 +                writer.WriteLine($"\nt__runtime_assembly v__assembly_{name}{{&t__type_of<t__runtime_assembly>::v__instance, u\"{assembly.FullName}\"sv, u\"{assembly.ManifestModule.ModuleVersionId}\"sv, {(method != assembly.EntryPoint ? "nullptr" : ShouldGenerateReflection(method.DeclaringType) ? $"&v__method_{Escape(method)}" : "reinterpret_cast<t__runtime_method_info*>(-1)")}, {(exportedTypes.Count > 0 ? $"v__exported_{name}" : "t__type::v__empty_types")}, {(allTypes.Count > 0 ? $"v__all_{name}" : "t__type::v__empty_types")}, {{{string.Join(",", names.Select(x => $"\n\t{{u\"{x}\"sv, {{v__resource_{name}__{Escape(x)}, sizeof(v__resource_{name}__{Escape(x)}) - 1}}}}"))}\n}}}};");
              }
              WriteRuntimeDefinition(definition, $"v__assembly_{name}", genericTypeDefinitionToConstructeds, writerForDeclarations, writer);
-@@ -357,5 +400,5 @@
+@@ -357,5 +412,5 @@
          writerForDeclarations.Write(staticDefinitions);
          writerForDeclarations.WriteLine(@"
 -struct t_static
 +struct t_static : t_gc_root
  {");
          writerForDeclarations.Write(staticMembers);
-@@ -372,5 +415,5 @@
+@@ -372,5 +427,5 @@
  }};
 
 -struct t_thread_static
 +struct t_thread_static : t_gc_root
  {{");
          writerForDeclarations.Write(threadStaticMembers);
-@@ -392,4 +435,5 @@
+@@ -392,4 +447,5 @@
  {{
 
 +std::atomic<t_System_2eString*> v__literals[{literals.Count}]{{}};
  #include ""utilities.cc""
 
-@@ -406,4 +450,23 @@
+@@ -406,4 +462,23 @@
  }
  }};
 +
@@ -1331,20 +1343,20 @@ diff --git a/IL2CXX/Transpiler.Do.cs b/IL2CXX/Transpiler.Do.cs
 +}}
 
  const std::map<void*, void*> v__managed_method_to_unmanaged{{{
-@@ -444,4 +507,6 @@
+@@ -444,4 +519,6 @@
          }
          writerForDefinitions.WriteLine($@"
 +int v__argc = 0;
 +char** v__argv = nullptr;
  t_static* t_static::v_instance;
 
-@@ -460,4 +525,5 @@
+@@ -460,4 +537,5 @@
  {{
  {'\t'}std::setlocale(LC_ALL, """");
 +    if (!std::setlocale(LC_CTYPE, ""C.UTF-8"")) throw std::runtime_error(""C.UTF-8 unavailable"");
  {'\t'}auto options = new t_engine::t_options;
  {'\t'}options->v_verbose = std::getenv(""IL2CXX_VERBOSE"");
-@@ -475,8 +541,21 @@
+@@ -475,8 +553,21 @@
 
  #ifndef __EMSCRIPTEN__
 +extern ""C"" int CryptoNative_EnsureOpenSslInitialized();
@@ -1366,7 +1378,7 @@ diff --git a/IL2CXX/Transpiler.Do.cs b/IL2CXX/Transpiler.Do.cs
 +    if (!std::setlocale(LC_CTYPE, ""C.UTF-8"")) throw std::runtime_error(""C.UTF-8 unavailable"");
  {'\t'}il2cxx::t_engine::t_options options;
  {'\t'}options.v_verbose = std::getenv(""IL2CXX_VERBOSE"");
-@@ -504,5 +583,5 @@
+@@ -504,5 +595,5 @@
  {'\t'}{'\t'}{'\t'}std::cerr << ""caught unknown"" << std::endl;
  {'\t'}{'\t'}}}
 -{'\t'}{'\t'}std::terminate();
@@ -2979,7 +2991,7 @@ diff --git a/IL2CXX.Console/Program.cs b/IL2CXX.Console/Program.cs
 +
          if (options.Target == PlatformID.Other)
          {
-@@ -186,4 +237,17 @@
+@@ -186,4 +237,29 @@
          }
          var reflection = options.Reflection!.Select(load).ToHashSet();
 +        // Canonical history and snapshots read fields and properties through reflection.
@@ -2994,17 +3006,29 @@ diff --git a/IL2CXX.Console/Program.cs b/IL2CXX.Console/Program.cs
 +            Console.Error.WriteLine($"root {root.GetName().Name}: {types.Length}");
 +            bundleTypes.AddRange(types);
 +            reflection.UnionWith(types);
++            if (root.GetName().Name != "SabberStoneCore") continue;
++            // Anchor the utility overloads and zone visitors independently of which policies call them.
++            void CloseMethods(Type type)
++            {
++                foreach (var m in type.GetMethods(BindingFlags.DeclaredOnly | BindingFlags.Public |
++                    BindingFlags.Static | BindingFlags.Instance).Where(m => m.IsGenericMethodDefinition))
++                    bundleMethods.Add(m.MakeGenericMethod(Enumerable.Repeat(get(typeof(int)), m.GetGenericArguments().Length).ToArray()));
++            }
++            CloseMethods(root.GetType("SabberStoneCore.Model.Util", true)!);
++            var zone = root.GetType("SabberStoneCore.Model.Zones.Zone`1", true)!;
++            foreach (var element in new[] { "IPlayable", "Minion", "Spell" })
++                CloseMethods(zone.MakeGenericType(root.GetType("SabberStoneCore.Model.Entities." + element, true)!));
 +        }
          if (options.Target == PlatformID.Other)
          {
-@@ -206,5 +270,5 @@
+@@ -206,5 +282,5 @@
              Bundle = bundleTypes,
              BundleMethods = bundleMethods,
 -            GenerateReflection = reflection.Contains
 +            GenerateReflection = t => reflection.Contains(t) || (t.IsConstructedGenericType && reflection.Contains(t.GetGenericTypeDefinition()))
          };
          var definition = TextWriter.Null;
-@@ -303,4 +367,12 @@
+@@ -303,4 +379,12 @@
  target_include_directories({name} PRIVATE src .)
  target_link_libraries({name} recyclone  $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:dl>)
 +if(UNIX)

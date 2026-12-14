@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using Util = SabberStoneCore.Model.Util;
 
 internal static class RuntimeProof
 {
@@ -42,6 +43,7 @@ internal static class RuntimeProof
         var args = Environment.GetCommandLineArgs();
         CheckArithmetic(args.Length);
         CheckRoots();
+        CheckGenericUtilities();
         var literal = "开\0局🃏";
         var copy = new string(literal.ToCharArray());
         Core2026Proof.Check(ReferenceEquals("", string.Empty) && !ReferenceEquals(copy, literal) &&
@@ -100,6 +102,8 @@ internal static class RuntimeProof
             Enum.GetName(typeof(Order), (short)-1) == "Negative" && Enum.GetName(typeof(Order), uint.MaxValue) == null,
             "numeric enum lookup preserves the input width and signedness");
         var nested = typeof(Container<>.Code);
+        Core2026Proof.Check(new Container<int>().GetType().GetGenericTypeDefinition() == typeof(Container<>),
+            "constructed container retains its generic definition");
         Core2026Proof.Check(nested.GetEnumNames().SequenceEqual(new[] { "First", "Last", "Negative" }) &&
             nested.GetEnumName((short)-1) == "Negative", "constants in open generic types");
         var pair = MemberTypes.Constructor | MemberTypes.Method;
@@ -112,6 +116,25 @@ internal static class RuntimeProof
         CheckHash(Wide.Negative, ((long)Wide.Negative).GetHashCode());
         CheckHash(Flags64.High, ((ulong)Flags64.High).GetHashCode());
         Console.WriteLine("PASS arithmetic, GC roots, command line, multicast delegates and enums");
+    }
+
+    private static void CheckGenericUtilities()
+    {
+        var values = new List<int> { 3, 5, 7, 9 };
+        var expected = values[new Random(7).Next(values.Count)];
+        Core2026Proof.Check(Util.RandomElement(values, new Random(7)) == expected &&
+            Util.Choose(values, new Random(7)) == expected, "seeded selection");
+        var all = Util.ChooseNElements(values, 5, new Random(7));
+        Core2026Proof.Check(all.Order().SequenceEqual(values), "sampling without replacement");
+        var sets = Util.GetDiscoverSets(values).Select(set => string.Join(",", set));
+        Core2026Proof.Check(sets.SequenceEqual(new[] { "3,5,7", "3,5,9", "3,7,9", "5,7,9" }), "discover combinations");
+        int calls = 0;
+        var read = Util.Remember(() => ++calls);
+        Core2026Proof.Check(read() == 1 && read() == 1 && calls == 1, "memoized delegate");
+        var copy = values.ToArray();
+        Util.Shuffle(values, new Random(7));
+        Util.Shuffle(copy.AsSpan(), new Random(7));
+        Core2026Proof.Check(copy.SequenceEqual(values), "list and span shuffle order");
     }
 
     private static void CheckRoots()
