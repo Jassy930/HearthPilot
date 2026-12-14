@@ -2184,6 +2184,27 @@ internal static partial class TurnValueExperiment
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
 
+    private sealed record PlanDeck(string Label, string Code);
+    private sealed record MatchPlan([property: JsonRequired] int First, PlanDeck[] Decks, int[][] Pairs)
+    {
+        public static MatchPlan Read(Dictionary<string, string> options)
+        {
+            if (!options.TryGetValue("matchups", out var path)) return null;
+            if (options.ContainsKey("decks") || options.ContainsKey("primary_deck") || options.ContainsKey("primary_decks"))
+                throw new ArgumentException("matchups supplies both decks and seat assignments. Remove decks and primary_deck(s).");
+            var plan = JsonSerializer.Deserialize<MatchPlan>(File.ReadAllText(V7Path(path)));
+            if (plan?.Decks is not { Length: >= 2 } || plan.First < 0 || plan.Pairs is not { Length: > 0 } ||
+                plan.Decks.Any(d => d == null || string.IsNullOrWhiteSpace(d.Label) ||
+                    string.IsNullOrWhiteSpace(d.Code) || d.Code.StartsWith('@')) ||
+                plan.Decks.Select(d => d.Label).Distinct().Count() != plan.Decks.Length ||
+                plan.Decks.Select(d => d.Code).Distinct().Count() != plan.Decks.Length ||
+                plan.Pairs.Any(p => p is not { Length: 2 } || p.Any(i => (uint)i >= plan.Decks.Length)))
+                throw new InvalidDataException("Expected unique decks and two valid deck indices per seed.");
+            V7GameCount(plan.First, plan.Pairs.Length);
+            return plan;
+        }
+    }
+
     private sealed class AutoRun
     {
         public readonly int First, Games, Workers;
@@ -2191,15 +2212,21 @@ internal static partial class TurnValueExperiment
         public readonly ImportedDeck[] Decks;
         public readonly BrainOptions Brain;
         private readonly ImportedDeck[] primarySubset;
+        private readonly MatchPlan plan;
 
-        public AutoRun(Dictionary<string, string> options, int seeds)
+        public AutoRun(Dictionary<string, string> options, int seeds, MatchPlan plan = null)
         {
-            First = V7Int(options, "first", 6800000);
-            Games = V7GameCount(First, V7Int(options, "seeds", seeds));
+            this.plan = plan;
+            First = V7Int(options, "first", plan?.First ?? 6800000);
+            Games = V7GameCount(First, V7Int(options, "seeds", plan?.Pairs.Length ?? seeds));
+            if (plan != null && (First < plan.First || (long)First + Games / 2 > (long)plan.First + plan.Pairs.Length))
+                throw new ArgumentException("Requested seed range is outside matchups.");
             Workers = V7Int(options, "workers", Math.Min(4, Environment.ProcessorCount));
             if (Workers < 1) throw new ArgumentException("Expected workers >= 1.");
             Meta = ExperimentMeta.Load("black-empire");
-            Decks = V7ReadDecks(V7Path(options.GetValueOrDefault("decks", "standard-decks-top50.json")), Meta);
+            Decks = plan == null
+                ? V7ReadDecks(V7Path(options.GetValueOrDefault("decks", "standard-decks-top50.json")), Meta)
+                : plan.Decks.Select(d => ImportedDeck.Parse(d.Label, d.Code, Meta)).ToArray();
             if (Decks.Length < 2) throw new ArgumentException("AutoStone requires at least two decks.");
             bool hasAlias = options.TryGetValue("primary_deck", out string alias);
             bool hasPlural = options.TryGetValue("primary_decks", out string plural);
@@ -2221,6 +2248,11 @@ internal static partial class TurnValueExperiment
 
         public (ImportedDeck Primary, ImportedDeck Opponent) DeckPair(int seed)
         {
+            if (plan != null)
+            {
+                var pair = plan.Pairs[seed - plan.First];
+                return (Decks[pair[0]], Decks[pair[1]]);
+            }
             var (primary, opponent) = V7DeckPair(Decks, seed);
             if (primarySubset == null) return (primary, opponent);
             int pIdx = ((seed % primarySubset.Length) + primarySubset.Length) % primarySubset.Length;
@@ -2588,7 +2620,7 @@ internal static partial class TurnValueExperiment
         string spec = options.GetValueOrDefault("opp_model", "self");
         bool self = spec.Equals("self", StringComparison.OrdinalIgnoreCase);
         var otherSearch = self ? search : search with { EvPriorLambda = oppEvPriorLambda, EvDiagLog = "" };
-        var run = new AutoRun(options, seeds: 1);
+        var run = new AutoRun(options, seeds: 1, plan: MatchPlan.Read(options));
         var v63 = AutoV63Context.Create(search, run.Brain);
         var truncOpp = AutoTruncOppContext.Create(search, options, run);
         using var model = new AutoStoneGpuClient(V7Required(options, "model"));
@@ -2641,7 +2673,7 @@ internal static partial class TurnValueExperiment
             TurnsSeat1 = turnsSeat1, TurnsSeat2 = turnsSeat2,
             MissedFreeDamageSeat1 = missedFreeDamageSeat1, MissedFreeDamageSeat2 = missedFreeDamageSeat2,
             max_distinct_search_roots = rootCoverage.DefaultIfEmpty().Max() }));
-        return games > 0 ? 0 : 1;
+        return options.ContainsKey("matchups") ? (errors == 0 ? 0 : 1) : (games > 0 ? 0 : 1);
     }
 
     private sealed record AutoDuelGame(int Seed, int Seat, string Primary, string Opponent, int Winner, int Turns,
@@ -2679,7 +2711,7 @@ internal static partial class TurnValueExperiment
             if (logTurns) AutopsyCheckOutputPaths(turnLogPath, search.EvDiagLog);
             if (search.ExplainLog.Length > 0) AutopsyCheckOutputPaths(search.ExplainLog, search.EvDiagLog);
         }
-        var run = new AutoRun(options, seeds: 50);
+        var run = new AutoRun(options, seeds: 50, plan: MatchPlan.Read(options));
         var v63 = AutoV63Context.Create(search, run.Brain);
         var truncOpp = AutoTruncOppContext.Create(search, options, run);
         int lethalMs = V7Int(options, "lethal_ms", 15);
