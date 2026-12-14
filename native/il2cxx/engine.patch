@@ -1243,7 +1243,59 @@ diff --git a/IL2CXX/Transpiler.Do.cs b/IL2CXX/Transpiler.Do.cs
 diff --git a/IL2CXX/Transpiler.Transpiler.cs b/IL2CXX/Transpiler.Transpiler.cs
 --- a/IL2CXX/Transpiler.Transpiler.cs
 +++ b/IL2CXX/Transpiler.Transpiler.cs
-@@ -934,5 +934,9 @@
+@@ -134,4 +134,7 @@
+             [("void*", "int32_t")] = typeofVoidPointer,
+             [("void*", "void*")] = typeofVoidPointer,
++            [("float", "float")] = typeofSingle,
++            [("double", "float")] = typeofDouble,
++            [("float", "double")] = typeofDouble,
+             [("double", "double")] = typeofDouble
+         };
+@@ -364,5 +367,5 @@
+                 var r = ParseR4(ref index);
+                 var i = new SingleUnion { Single = r }.Int32;
+-                var literal = (i < 0 ? "-" : string.Empty) + ((i & 0x7fffffff) == 0 ? "0.0f" : $"0x1.{(i & 0x7fffff) << 1:x6}p{(i >> 23 & 0xff) - 127}f");
++                var literal = (i < 0 ? "-" : string.Empty) + ((i & 0x7f800000) == 0 ? $"0x0.{(i & 0x7fffff) << 1:x6}p-126f" : $"0x1.{(i & 0x7fffff) << 1:x6}p{(i >> 23 & 0xff) - 127}f");
+                 writer.Write($" {literal}\n\t{indexToStack[index].Variable} = ");
+                 if (float.IsPositiveInfinity(r))
+@@ -384,5 +387,5 @@
+                 var r = ParseR8(ref index);
+                 var i = new DoubleUnion { Double = r }.Int64;
+-                var literal = (i < 0 ? "-" : string.Empty) + ((i & 0x7fffffffffffffff) == 0 ? "0.0" : $"0x1.{i & 0xfffffffffffff:x13}p{(i >> 52 & 0x7ff) - 1023}");
++                var literal = (i < 0 ? "-" : string.Empty) + ((i & 0x7ff0000000000000) == 0 ? $"0x0.{i & 0xfffffffffffff:x13}p-1022" : $"0x1.{i & 0xfffffffffffff:x13}p{(i >> 52 & 0x7ff) - 1023}");
+                 writer.Write($" {literal}\n\t{indexToStack[index].Variable} = ");
+                 if (double.IsPositiveInfinity(r))
+@@ -548,5 +551,5 @@
+             };
+         });
+-        string condition_Un(Stack stack, string @operator) => stack.VariableType == "double"
++        string condition_Un(Stack stack, string @operator) => stack.IsFloating
+             ? string.Format("{0} {1} {2} || std::isunordered({0}, {2})", stack.Pop.Variable, @operator, stack.Variable)
+             : $"{stack.Pop.AsUnsigned} {@operator} {stack.AsUnsigned}";
+@@ -791,6 +794,6 @@
+             {
+                 var after = indexToStack[index];
+-                if (after.VariableType != "double") writer.Write($"\n\tif ({stack.AsSigned} == 0) [[unlikely]] {GenerateThrow("DivideByZero")};");
+-                var result = set.OpCode == OpCodes.Rem && after.VariableType == "double"
++                if (!after.IsFloating) writer.Write($"\n\tif ({stack.AsSigned} == 0) [[unlikely]] {GenerateThrow("DivideByZero")};");
++                var result = set.OpCode == OpCodes.Rem && after.IsFloating
+                     ? $"std::fmod({stack.Pop.Variable}, {stack.Variable})"
+                     : $"{stack.Pop.AsSigned} {set.Operator} {stack.AsSigned}";
+@@ -852,5 +855,5 @@
+             x.Generate = (index, stack) =>
+             {
+-                writer.WriteLine($"\n\t{indexToStack[index].Variable} = {(stack.VariableType == "double" ? "il2cxx::f_saturate" : "static_cast")}<{primitives[set.Type]}>({stack.AsSigned});");
++                writer.WriteLine($"\n\t{indexToStack[index].Variable} = {(stack.IsFloating ? "il2cxx::f_saturate" : "static_cast")}<{primitives[set.Type]}>({stack.AsSigned});");
+                 return index;
+             };
+@@ -878,5 +881,5 @@
+             x.Generate = (index, stack) =>
+             {
+-                writer.WriteLine($"\n\t{indexToStack[index].Variable} = {(stack.VariableType == "double" ? "il2cxx::f_saturate" : "static_cast")}<{primitives[set.Type]}>({stack.AsUnsigned});");
++                writer.WriteLine($"\n\t{indexToStack[index].Variable} = {(stack.IsFloating ? "il2cxx::f_saturate" : "static_cast")}<{primitives[set.Type]}>({stack.AsUnsigned});");
+                 return index;
+             };
+@@ -934,5 +937,9 @@
                      {
                          var cm = isConcrete ? m : GetConcrete(GetBaseDefinition(m), constrained);
 -                        if (cm.DeclaringType == constrained)
@@ -1254,7 +1306,7 @@ diff --git a/IL2CXX/Transpiler.Transpiler.cs b/IL2CXX/Transpiler.Transpiler.cs
 +                        else if (cm.DeclaringType == constrained)
                          {
                              generateConcrete(cm);
-@@ -1325,10 +1329,10 @@
+@@ -1325,10 +1332,10 @@
                                      var after1 = indexToStack[index1];
                                      if (t != typeofObject)
 -                                        writer.WriteLine(GetNullableUnderlyingType(t0) == t ? $"\t{after1.Variable} = {{true, {stack.Variable}}};" : $"\t[[unlikely]] {GenerateThrow("NullReference")};");
@@ -1268,14 +1320,14 @@ diff --git a/IL2CXX/Transpiler.Transpiler.cs b/IL2CXX/Transpiler.Transpiler.cs
 +{'\t'}{'\t'}{after1.Variable} = {Escape(t0)}::t_value{{}};");
                                      else
                                          writer.WriteLine($@"{'\t'}if ({stack.Variable} && {stack.Variable}->f_type() == &t__type_of<{Escape(t0)}>::v__instance)
-@@ -1349,5 +1353,5 @@
+@@ -1349,5 +1356,5 @@
                      {
                          label0();
 -                        writer.WriteLine($"\t{after0.Variable} = {{true, {stack.Variable}}};");
 +                        writer.WriteLine($"\t{after0.Variable} = {Escape(t0)}::t_value{{true, {stack.Variable}}};");
                          return index0;
                      }
-@@ -1539,7 +1543,7 @@
+@@ -1539,7 +1546,7 @@
                      {
                          writer.WriteLine($@"{'\t'}if (!{stack.Variable})
 -{'\t'}{'\t'}{after.Variable} = {{false}};
@@ -1628,7 +1680,23 @@ diff --git a/IL2CXX/Transpiler.Type.cs b/IL2CXX/Transpiler.Type.cs
 diff --git a/IL2CXX/Transpiler.cs b/IL2CXX/Transpiler.cs
 --- a/IL2CXX/Transpiler.cs
 +++ b/IL2CXX/Transpiler.cs
-@@ -152,5 +152,31 @@
+@@ -61,6 +61,7 @@
+                 else if (Type == transpiler.typeofSingle || Type == transpiler.typeofDouble)
+                 {
+-                    VariableType = "double";
+-                    prefix = "f";
++                    // Round at each IL operation, including expressions consumed directly by a branch.
++                    VariableType = transpiler.primitives[Type];
++                    prefix = Type == transpiler.typeofSingle ? "s" : "f";
+                 }
+                 else
+@@ -112,4 +113,5 @@
+         }
+         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
++        public bool IsFloating => VariableType is "float" or "double";
+         public string AsSigned => IsPointer ? $"reinterpret_cast<intptr_t>({Variable})" : Variable;
+         public string AsUnsigned => VariableType switch
+@@ -152,5 +154,31 @@
      public IEnumerable<MethodInfo> BundleMethods = Enumerable.Empty<MethodInfo>();
      public Func<Type, bool> GenerateReflection = _ => false;
 -    private bool ShouldGenerateReflection(Type type) => type.IsSubclassOf(typeofAttribute) || GenerateReflection(type);
@@ -1661,7 +1729,7 @@ diff --git a/IL2CXX/Transpiler.cs b/IL2CXX/Transpiler.cs
 +    private bool ShouldGenerateReflection(Type type) => type.IsEnum || type.IsSubclassOf(typeofAttribute) || GenerateReflection(type) || FrameworkReflection(type);
      private readonly Func<Type, Type> getType;
      public Type TypeOf<T>() => getType(typeof(T));
-@@ -593,8 +619,12 @@
+@@ -593,8 +621,12 @@
      }
      private static bool IsComposite(Type x) => !(x.IsByRef || x.IsPointer || x.IsPrimitive || x.IsEnum || x.IsFunctionPointer);
 +    private readonly Dictionary<string, int> nextIdentifier = new();
@@ -1676,7 +1744,7 @@ diff --git a/IL2CXX/Transpiler.cs b/IL2CXX/Transpiler.cs
 +        nextIdentifier[name]=i;
          return x;
      }
-@@ -602,5 +632,6 @@
+@@ -602,5 +634,6 @@
      {
          if (typeToIdentifier.TryGetValue(type, out var name)) return name;
 -        name = Identifier($"t_{Escape(type.ToString())}");
@@ -1684,7 +1752,7 @@ diff --git a/IL2CXX/Transpiler.cs b/IL2CXX/Transpiler.cs
 +        name = Identifier(raw.Length > 75 ? $"t_{Escape(type.Name.Split('\u0060')[0])}__{typeToIdentifier.Count}" : $"t_{Escape(raw)}");
          typeToIdentifier.Add(type, name);
          return name;
-@@ -708,9 +739,11 @@
+@@ -708,9 +741,11 @@
          writer.WriteLine($"\t{(GetReturnType(method) == typeofVoid ? string.Empty : $"{after.Variable} = ")}{call};");
      }
 +    // Define attaches future implementations. Only the first call needs to walk existing types.
@@ -1697,7 +1765,7 @@ diff --git a/IL2CXX/Transpiler.cs b/IL2CXX/Transpiler.cs
 +        if (dispatched.Add(ToKey(method))) foreach (var ms in concretes) Enqueue(ms[i]);
          return i;
      }
-@@ -725,6 +758,6 @@
+@@ -725,6 +760,6 @@
              j = t2i.Count;
              t2i.Add(ga, j);
 -        }
@@ -1706,7 +1774,7 @@ diff --git a/IL2CXX/Transpiler.cs b/IL2CXX/Transpiler.cs
 +        }
          return (i, j);
      }
-@@ -749,4 +782,9 @@
+@@ -749,4 +784,9 @@
          }
      }
 +    // SZ arrays permit reference covariance even for invariant collection interfaces.
@@ -1716,28 +1784,28 @@ diff --git a/IL2CXX/Transpiler.cs b/IL2CXX/Transpiler.cs
 +        requested.GetGenericArguments()[0].IsAssignableFrom(element);
      private string GetInterfaceFunction(MethodBase method, Func<string, string> normal, Func<string, string> generic)
      {
-@@ -756,5 +794,5 @@
+@@ -756,5 +796,5 @@
          {
              var gtd = type.GetGenericTypeDefinition();
 -            concretes = runtimeDefinitions.OfType<TypeDefinition>().SelectMany(x => x.InterfaceToMethods.Where(y => y.Key.IsGenericType && y.Key.GetGenericTypeDefinition() == gtd && type.IsAssignableFrom(y.Key)).Select(y => y.Value));
 +            concretes = runtimeDefinitions.OfType<TypeDefinition>().SelectMany(x => x.InterfaceToMethods.Where(y => y.Key.IsGenericType && y.Key.GetGenericTypeDefinition() == gtd && ImplementsInterface(x.Type, y.Key, type)).Select(y => y.Value));
          }
          else
-@@ -778,5 +816,5 @@
+@@ -778,5 +818,5 @@
              Enqueue(method);
              var types = string.Join(", ", method.GetParameters().Select(x => x.ParameterType).Prepend(GetReturnType(method)).Select(EscapeForStacked));
 -            return $@"{'\t'}{{static auto site = &{GetInterfaceFunction(method,
 +            return $@"{'\t'}{{static thread_local auto site = &{GetInterfaceFunction(method,
                  x => $"f__invoke<{x}, {types}>",
                  x => $"f__generic_invoke<{x}, {types}>"
-@@ -1075,5 +1113,5 @@
+@@ -1075,5 +1115,5 @@
      {
          using var writer = new StringWriter();
 -        writer.WriteLine("[](t__object* RECYCLONE__SPILL a_this, t__object* RECYCLONE__SPILL a_parameters) -> t__object*\n{");
 +        writer.WriteLine("[](t__object* RECYCLONE__SPILL a_this, t__object* RECYCLONE__SPILL a_parameters, int32_t* a_entered) -> t__object*\n{");
          var @return = GetReturnType(method);
          var parameters = method.GetParameters();
-@@ -1091,4 +1129,9 @@
+@@ -1091,4 +1131,9 @@
          }
          writer.Write(GenerateCheckParameterCount(method));
 +        if (method is ConstructorInfo && method.IsStatic)
@@ -1747,14 +1815,14 @@ diff --git a/IL2CXX/Transpiler.cs b/IL2CXX/Transpiler.cs
 +        }
          var arguments = new List<string>();
          if (!method.IsStatic)
-@@ -1099,4 +1142,6 @@
+@@ -1099,4 +1144,6 @@
          using var post = new StringWriter();
          arguments.AddRange(parameters.Select((x, i) => GenerateParameter(method, x.ParameterType, i, writer, post)));
 +        // Only exceptions from the target are wrapped. Binding and argument errors stay unwrapped.
 +        writer.WriteLine("    *a_entered = 1;");
          GenerateInvokeFunction(method, arguments, post.ToString(), writer);
          writer.Write('}');
-@@ -1105,8 +1150,9 @@
+@@ -1105,8 +1152,9 @@
      private string GenerateCreateFunction(ConstructorInfo method)
      {
 +        if (method.IsStatic) return $"[](t__runtime_constructor_info*, t__object*, int32_t*) -> t__object* {{ {GenerateThrow("MemberAccess")}; return nullptr; }}";
@@ -1765,7 +1833,7 @@ diff --git a/IL2CXX/Transpiler.cs b/IL2CXX/Transpiler.cs
 +        writer.WriteLine("[](t__runtime_constructor_info*, t__object* RECYCLONE__SPILL a_parameters, int32_t* a_entered) -> t__object*\n{");
          var parameters = method.GetParameters();
          if (type.IsByRefLike || parameters.Select(x => x.ParameterType).Any(x => x.IsPointer || x.IsByRefLike))
-@@ -1122,4 +1168,5 @@
+@@ -1122,4 +1170,5 @@
  }{(parameters.Length > 0 ? "\n\t" : string.Empty)});
  ";
 +        writer.WriteLine("    *a_entered = 1;");

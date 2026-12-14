@@ -36,6 +36,7 @@ internal static class RuntimeProof
     internal static void Run()
     {
         var args = Environment.GetCommandLineArgs();
+        CheckArithmetic(args.Length);
         var property = typeof(Fault).GetProperty(nameof(Fault.Value));
         var getter = property.GetMethod;
         Expect<TargetInvocationException>(() => getter.Invoke(null, null));
@@ -82,7 +83,17 @@ internal static class RuntimeProof
         CheckHash(Unsigned.High, 65432);
         CheckHash(Wide.Negative, ((long)Wide.Negative).GetHashCode());
         CheckHash(Flags64.High, ((ulong)Flags64.High).GetHashCode());
-        Console.WriteLine("PASS command line, multicast delegates and enums");
+        Console.WriteLine("PASS arithmetic, command line, multicast delegates and enums");
+    }
+
+    private static void CheckArithmetic(int n)
+    {
+        float one = n > 0 ? 1 : 0, zero = one - 1;
+        Core2026Proof.Check(one + float.Epsilon == one && 16777216f + one - 16777216f == 0 &&
+            16777216d + one - 16777216d == one && one / zero == float.PositiveInfinity &&
+            float.IsNaN(one % zero) && (int)(one / zero) == int.MaxValue &&
+            BitConverter.SingleToInt32Bits(float.Epsilon) == 1 && BitConverter.DoubleToInt64Bits(double.Epsilon) == 1,
+            "floating-point operations round at their declared precision");
     }
 
     private static int Answer() => 42;
