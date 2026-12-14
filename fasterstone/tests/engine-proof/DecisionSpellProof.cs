@@ -191,6 +191,8 @@ internal static class DecisionSpellProof
 
     internal static void LethalDeathCleanup(bool discover, bool pendingChoice = false, string loser = "opponent")
     {
+        // 第二个待选项只存在于先发现、再结算伤害的测试效果里。
+        discover |= pendingChoice;
         var card = Cards.FromId("CS2_062"); var original = card.Power;
         try
         {

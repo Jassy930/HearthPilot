@@ -43,6 +43,8 @@ make -C native check-offline
 
 模拟使用独立临时目录，失败时打印路径并保留对照文件。固定种子测试需要旧版随机池。仓库本地缺少该文件时，脚本通过 curl 从 [SoloStone 固定版本](https://github.com/KeyStarr/SoloStone/tree/8f586547d7b5050a39c3f19c9685c47c98913b07/tests/goldens/pools) 读取并校验 SHA-256。离线时可提前将脚本中指定的 XML 放在 `fasterstone/tests/goldens/pools/`。训练和采样都不需要下载这份历史文件。
 
+需要逐组排查时，在完成构建后运行 `bash native/check_proofs.sh /path/to/SoloStone native/build/cpp`。第一个参数是上述固定版本的根目录，需包含 `tests/goldens`、`tests/fixtures` 和 `tests/transport-invariants/replays`。脚本自动收集 `--*-only` 和 `GroupProof` 入口，另测回放工具、待选项、跨职业和四组 `--full`。两版各自在临时副本中运行，保存标准输出、错误和退出码。除三种耗时字段外逐字节比较标准输出。任一版失败或输出不同，脚本汇总后返回非零，包括旧回放与本分支不兼容和缺少私有客户端文件的情况。
+
 ## 生成配对
 
 在仓库根目录执行。配对器本身只依赖 C++20。
