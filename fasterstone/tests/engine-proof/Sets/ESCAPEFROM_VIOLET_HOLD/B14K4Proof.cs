@@ -24,15 +24,15 @@ internal static class B14K4VioletHoldProof
     {
         var pristine=g.CloneExact(history:true); var location=LocationProofs.Location(p); var a=Summon(p,"CS2_182"); var b=Summon(p,"EX1_556"); var enemy=Summon(p.Opponent,"CS2_182");
         int deck=p.DeckZone.Count; var source=(Minion)PlaySawbones(g,p,id);
-        Core2026Proof.Check(source.AttackDamage==5 && source.Health==3 && source[GameTag.PREPARE]==1,"printed Sawbones stats/Prepare");
+        Core2026Proof.Check(source.Card.Cost==6 && source.AttackDamage==6 && source.Health==3 && source[GameTag.PREPARE]==1,"printed Sawbones stats/Prepare");
         Core2026Proof.Check(a.Zone==p.GraveyardZone && b.Zone==p.GraveyardZone && enemy.Zone==p.Opponent.BoardZone && location.Zone==p.BoardZone,"destroys only other friendly minions");
         Core2026Proof.Check(p.BoardZone.Count==2 && p.BoardZone.Any(m=>m.Card.Id=="skele21") && source.Zone==p.BoardZone,"Deathrattle replacement survives original destruction batch");
-        Core2026Proof.Check(p.DeckZone.Count==deck-2 && p.HandZone.Count==2 && p.UsedMana==3,"draws/refreshes once per destroyed minion");
+        Core2026Proof.Check(p.DeckZone.Count==deck-2 && p.HandZone.Count==2 && p.UsedMana==4,"draws/refreshes once per destroyed minion");
         var empty=pristine.CloneExact(); var owner=empty.Player1; deck=owner.DeckZone.Count; PlaySawbones(empty,owner,id);
-        Core2026Proof.Check(owner.DeckZone.Count==deck && owner.UsedMana==5,"no other minions no draw or refresh");
+        Core2026Proof.Check(owner.DeckZone.Count==deck && owner.UsedMana==6,"no other minions no draw or refresh");
         var full=pristine.CloneExact(); owner=full.Player1; while(owner.HandZone.Count<9) Add(owner,"CS2_182");
         Summon(owner,"CS2_182"); Summon(owner,"CS2_182"); deck=owner.DeckZone.Count; PlaySawbones(full,owner,id);
-        Core2026Proof.Check(owner.HandZone.Count==10 && owner.DeckZone.Count==deck-2 && owner.UsedMana==3,"full-hand burns still refresh Mana");
+        Core2026Proof.Check(owner.HandZone.Count==10 && owner.DeckZone.Count==deck-2 && owner.UsedMana==4,"full-hand burns still refresh Mana");
         var prepared=pristine.CloneExact(history:true); owner=prepared.Player1; var held=Add(owner,id);
         var option=owner.Options().Single(t=>t.PlayerTaskType==PlayerTaskType.PREPARE_CARD && t.Source?.Id==held.Id);
         Core2026Proof.Check(prepared.Process(option),"native Prepare action accepted"); End(prepared); End(prepared);

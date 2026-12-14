@@ -60,7 +60,7 @@ internal static class CthunRulesProof
         var decision = game.GetPendingDecisions().Single(); var before = game.SaveSnapshot();
         Core2026Proof.Check(!game.TryAnswer(new DecisionAnswer(decision.Id,p.Id,new[] { -1 }),out _) && before.SequenceEqual(game.SaveSnapshot()),"invalid choice leaves snapshot/RNG untouched");
         Pick(game,"BE_013t1");
-        Core2026Proof.Check(p.Opponent.Hero.Damage == 7 && CthunRules.Progress(p) == 1,"Wrath is seven base hits despite Spell Damage, ledger records Wrath");
+        Core2026Proof.Check(p.Opponent.Hero.Damage == 6 && CthunRules.Progress(p) == 1,"Wrath is six base hits despite Spell Damage, ledger records Wrath");
         Open(game,source); Pick(game,"BE_013t2");
         var enemy = Summon(p.Opponent,"CS2_200"); enemy[GameTag.HEALTH] = 20;
         p.Hero.Damage = 10;
@@ -70,7 +70,7 @@ internal static class CthunRulesProof
         Core2026Proof.Check(CthunRules.Progress(p) == 15 && CthunRules.Progress(p.Opponent) == 0,"all four distinct abilities tracked per player");
         StandardSetsProof.ParkBoard(p.Opponent);
         Open(game,source); Pick(game,"BE_013t1");
-        Core2026Proof.Check(p.Opponent.Hero.Damage == 14 && CthunRules.Progress(p) == 15,"completed ledger does not triple external abilities or count duplicates twice");
+        Core2026Proof.Check(p.Opponent.Hero.Damage == 12 && CthunRules.Progress(p) == 15,"completed ledger does not amplify external abilities or count duplicates twice");
         End(game); End(game);
         Core2026Proof.Check(CthunRules.Progress(p) == 15,"ledger has no turn expiry");
     }
@@ -99,17 +99,17 @@ internal static class CthunRulesProof
         var game = Fixture(); var p = game.Player1; var source = Summon(p,"CS2_182");
         var a = Summon(p,"CS2_182"); var b = Summon(p,"CS2_182");
         Open(game,source); Pick(game,"BE_013t2");
-        Core2026Proof.Check(source.AttackDamage == 4 && a.AttackDamage == 6 && a.Health == 8 && b.AttackDamage == 6 && b.Health == 8,"Domain buffs two distinct OTHER minions +2/+3");
+        Core2026Proof.Check(source.AttackDamage == 4 && a.AttackDamage == 6 && a.Health == 7 && b.AttackDamage == 6 && b.Health == 7,"Domain buffs two distinct OTHER minions +2/+2");
         a.Silence();
         Core2026Proof.Check(a.AttackDamage == 4 && a.Health == 5,"Silence removes named Domain buff");
         End(game); End(game);
-        Core2026Proof.Check(b.AttackDamage == 6 && b.Health == 8,"Domain does not expire at turn end");
+        Core2026Proof.Check(b.AttackDamage == 6 && b.Health == 7,"Domain does not expire at turn end");
         new ReturnHandTask(EntityType.TARGET).Process(game,p,b,b);
         Core2026Proof.Check(b.AttackDamage == 4 && b.Health == 5,"leave-play removes Domain enchantment");
         while(p.BoardZone.Count < 6) Summon(p,"CS2_182");
         Open(game,source); Pick(game,"BE_013t4");
         var fanatic = p.BoardZone.Single(m => m.Card.Id == "BE_013t5");
-        Core2026Proof.Check(p.BoardZone.Count == 7 && fanatic.AttackDamage == 2 && fanatic.Health == 3 && fanatic.HasTaunt,"one free slot admits exactly one printed Fanatic");
+        Core2026Proof.Check(p.BoardZone.Count == 7 && fanatic.AttackDamage == 2 && fanatic.Health == 2 && fanatic.HasTaunt,"one free slot admits exactly one printed Fanatic");
         Open(game,source); Pick(game,"BE_013t4");
         Core2026Proof.Check(p.BoardZone.Count == 7,"full board loses both excess Fanatics");
     }

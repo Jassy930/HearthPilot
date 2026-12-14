@@ -49,7 +49,7 @@ internal static class B16OldGodCardsProof
     private static void Unpinned_Cthun(Game g, Controller p, string id) {
         var god = Summon(p,id);
         B16OldGodProof.Use(g,god,"BE_013t1");
-        Core2026Proof.Check(p.Opponent.Hero.Damage == 7,"C'Thun on-board Wrath deals seven base damage");
+        Core2026Proof.Check(p.Opponent.Hero.Damage == 6,"C'Thun on-board Wrath deals six base damage");
         while (p.BoardZone.Count < 7) Summon(p,"CS2_182");
         B16OldGodProof.Use(g,god,"BE_013t4");
         Core2026Proof.Check(p.BoardZone.Count == 7 && CthunRules.Progress(p) == 9,"full board still spends ability and records bit");

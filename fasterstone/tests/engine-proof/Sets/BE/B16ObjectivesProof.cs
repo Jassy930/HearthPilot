@@ -49,7 +49,7 @@ internal static class B16ObjectivesProof
     {
         var first=Play(g,p,id);Cycle(g);var second=Play(g,p,id);
         Cycle(g);Core2026Proof.Check(p.BoardZone.Count==2 && ObjectiveRules.Remaining(second)==1,"staggered objectives retain separate clocks");
-        Cycle(g);Core2026Proof.Check(p.BoardZone.Count==4 && p.BoardZone.All(m=>m.AttackDamage==3 && m.Health==5 && m.HasTaunt),"exported C'thraxxi");
+        Cycle(g);Core2026Proof.Check(p.BoardZone.Count==4 && p.BoardZone.All(m=>m.AttackDamage==2 && m.Health==4 && m.HasTaunt),"exported C'thraxxi");
         Play(g,p,id);while(!p.BoardZone.IsFull)Summon(p,"CS2_231");Cycle(g);Cycle(g);
         Core2026Proof.Check(!p.SecretZone.Any(ObjectiveRules.IsActive) && ObjectiveRules.CompletedRituals(p)==3,"full board consumes objective");
     }
@@ -128,7 +128,7 @@ internal static class B16ObjectivesProof
         foreach(var branch in new[] {g.CloneExact(true),Game.LoadSnapshot(g.SaveSnapshot()),g}) {
             var owner=branch.Player1;Summon(owner,"EX1_012");
             CthunRulesProof.Pick(branch,"BE_013t1");
-            Core2026Proof.Check(owner.Opponent.Hero.Damage==8 && owner.HandZone.Count==before+1 && branch.Step==Step.MAIN_ACTION,"current Spell Damage scales missile count once; continuation resumes draw");
+            Core2026Proof.Check(owner.Opponent.Hero.Damage==7 && owner.HandZone.Count==before+1 && branch.Step==Step.MAIN_ACTION,"current Spell Damage scales missile count once; continuation resumes draw");
         }
         var glare=HeroDivineShieldProof.NewGame(true);var q=glare.Player1;
         ObjectivesProof.Install(q,id);var victim=Summon(q.Opponent,"CS2_200");victim[GameTag.HEALTH]=20;

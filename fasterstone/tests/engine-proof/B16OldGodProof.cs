@@ -25,7 +25,7 @@ internal static class B16OldGodProof
         Unpinned_MinionsOwnTheirAbilities();
         Pinned_SummonTurnBudget();
         Unpinned_CloneSnapshotLifecycle();
-        Unpinned_CthunLiveTripling();
+        Unpinned_CthunLiveQuadrupling();
         Unpinned_SeededMissiles();
         Unpinned_SeededPoolsAndResurrection();
         Unpinned_CopyTransformRewind();
@@ -33,7 +33,7 @@ internal static class B16OldGodProof
         Unpinned_PoolsAndCapacity();
         Unpinned_ExplicitOldGodPoolOnly();
         Unpinned_TargetAvailabilityAndSilence();
-        Console.WriteLine("PASS Old God: summon turn, per-instance budget, targets, clone/load, lifecycle, tripling, seeded damage");
+        Console.WriteLine("PASS Old God: summon turn, per-instance budget, targets, clone/load, lifecycle, quadrupling, seeded damage");
     }
     private static void Unpinned_CopiedAttachedImmunity()
     {
@@ -42,7 +42,7 @@ internal static class B16OldGodProof
             // Enemy Immune minions cannot be targeted by Faceless or Molten Reflection.
             if (opponent && (path == "Faceless" || path == "Molten Reflection")) continue;
             var g = CthunRulesProof.Fixture(); var p = g.Player1;
-            foreach (string prior in new[] { "CS2_222", "CS2_222", "CS2_200" }) {
+            foreach (string prior in new[] { "CS2_222", "CS2_222", "CS2_200", "CS2_168" }) {
                 Play(g,p,prior); StandardSetsProof.ParkBoard(p);
             }
             var god = (Minion)Play(g,p,"BE_784");
@@ -135,7 +135,7 @@ internal static class B16OldGodProof
         Core2026Proof.Check(OldGodRules.CanActivate(p,god),"fresh residence has all abilities and summon-turn access");
     }
     private static readonly SuspendableTask External = CthunRules.ExternalAbility("proof/b16/external/v1");
-    private static void Unpinned_CthunLiveTripling()
+    private static void Unpinned_CthunLiveQuadrupling()
     {
         var g = CthunRulesProof.Fixture(); var p = g.Player1; var god = Summon(p,"BE_013");
         foreach (string id in new[] {"BE_013t1","BE_013t2","BE_013t3"}) {
@@ -143,25 +143,25 @@ internal static class B16OldGodProof
         }
         Core2026Proof.Check(CthunRules.Progress(p) == 7,"three external abilities prepare live boundary");
         Use(g,god,"BE_013t4");
-        Core2026Proof.Check(p.BoardZone.Where(m => m.Card.Id == "BE_013t5").All(m => m.AttackDamage == 2 && m.Health == 3),"fourth ability snapshots base before recording own bit");
+        Core2026Proof.Check(p.BoardZone.Where(m => m.Card.Id == "BE_013t5").All(m => m.AttackDamage == 2 && m.Health == 2),"fourth ability snapshots base before recording own bit");
         Core2026Proof.Check(CthunRules.Progress(p) == 15,"fourth on-board ability records ledger");
         var a = p.BoardZone.First(m => m.Card.Id == "BE_013t5");
-        Use(g,god,"BE_013t2"); Core2026Proof.Check(a.AttackDamage == 8 && a.Health == 12,"next activation reads live tripled Domain");
-        a.Silence(); Core2026Proof.Check(a.AttackDamage == 2 && a.Health == 3,"tripled buff removable through normal layer");
+        Use(g,god,"BE_013t2"); Core2026Proof.Check(a.AttackDamage == 10 && a.Health == 10,"next activation reads live quadrupled Domain");
+        a.Silence(); Core2026Proof.Check(a.AttackDamage == 2 && a.Health == 2,"quadrupled buff removable through normal layer");
         End(g); End(g);
         External.Process(g,p,god,null,new TaskStack()); Pick(g,"BE_013t1");
-        Core2026Proof.Check(p.Opponent.Hero.Damage == 14,"external effects remain base after tripling");
+        Core2026Proof.Check(p.Opponent.Hero.Damage == 12,"external effects remain base after quadrupling");
         StandardSetsProof.ParkBoard(p);
         var fresh = Summon(p,"BE_013"); Use(g,fresh,"BE_013t4");
-        Core2026Proof.Check(p.BoardZone.Where(m => m.Card.Id == "BE_013t5").All(m => m.AttackDamage == 6 && m.Health == 9),"new body reads controller history, summons tripled Fanatics");
+        Core2026Proof.Check(p.BoardZone.Where(m => m.Card.Id == "BE_013t5").All(m => m.AttackDamage == 8 && m.Health == 8),"new body reads controller history, summons quadrupled Fanatics");
         while(p.BoardZone.Count < 7) Summon(p,"CS2_182");
         Core2026Proof.Check(OldGodRules.UsedAbilities(fresh) == 8 && CthunRules.Progress(p.Opponent) == 0,"mask and ledger isolated");
         var target = Summon(p.Opponent,"CS2_200"); target[GameTag.HEALTH] = 50; p.Hero.Damage = 20;
         Activate(g,fresh); Pick(g,"BE_013t6");
         PoolPilotProof.Resume(g,copy => CoreCostProof.Answer(copy,target.Id));
-        Core2026Proof.Check(target.Damage == 15 && p.Hero.Damage == 5,"tripled on-board Glare deals fifteen with Lifesteal");
+        Core2026Proof.Check(target.Damage == 20 && p.Hero.Damage == 0,"quadrupled on-board Glare deals twenty with Lifesteal");
         End(g); End(g); StandardSetsProof.ParkBoard(p.Opponent); p.Opponent.Hero.Armor = 100;
-        Use(g,fresh,"BE_013t1"); Core2026Proof.Check(p.Opponent.Hero.Armor == 79,"tripled Wrath spends twenty-one one-damage missiles");
+        Use(g,fresh,"BE_013t1"); Core2026Proof.Check(p.Opponent.Hero.Armor == 76,"quadrupled Wrath spends twenty-four one-damage missiles");
     }
     private static void Unpinned_SeededMissiles()
     {
@@ -172,7 +172,7 @@ internal static class B16OldGodProof
         Activate(g,god);
         PoolPilotProof.Resume(g,copy => Pick(copy,"BE_013t1"));
         Console.WriteLine($"B16 seeded missile vector {a.Damage},{b.Damage},{p.Opponent.Hero.Damage}; draws={g.Random.DrawCount}");
-        Core2026Proof.Check(a.Damage == 2 && b.Damage == 1 && p.Opponent.Hero.Damage == 4 && g.Random.DrawCount == 7,
+        Core2026Proof.Check(a.Damage == 2 && b.Damage == 1 && p.Opponent.Hero.Damage == 3 && g.Random.DrawCount == 6,
             "seeded missiles choose from ordered current enemies rather than always first");
     }
     private static void Unpinned_CopyTransformRewind()
@@ -364,7 +364,7 @@ internal static class B16OldGodProof
         god.Poisonous = true; god.HasLifeSteal = true; god.HasStealth = true; p.Hero.Damage = 10;
         g.SetRandomSeed(19); Activate(g,god);
         PoolPilotProof.Resume(g,copy => Pick(copy,"BE_013t1"));
-        Core2026Proof.Check(enemy.Zone == p.Opponent.GraveyardZone && p.Hero.Damage == 3 && !god.HasStealth,
+        Core2026Proof.Check(enemy.Zone == p.Opponent.GraveyardZone && p.Hero.Damage == 4 && !god.HasStealth,
             "on-board damage inherits minion Poisonous/Lifesteal and breaks Stealth");
         Core2026Proof.Check(raincaller.AttackDamage == 1 && g.HistoryFacts.Query.Damage().All(f => f.SourceKind != CardType.SPELL),
             "on-board ability damage is minion damage, never a spell-damage trigger");

@@ -18,13 +18,13 @@ internal static class B15QuestClosureProof
         var copy = Game.LoadSnapshot(g.SaveSnapshot());
         Core2026Proof.Check(copy.Player1.SecretZone.ModernQuests.Count == 2, "split quest snapshot membership");
         var holy = p.SecretZone.ModernQuests.Single(q => q.Card.Id == "TLC_817t");
-        QuestRules.Advance(holy, 4);
+        QuestRules.Advance(holy, 6);
         Core2026Proof.Check(p.SecretZone.ModernQuests.Single().Card.Id == "TLC_817t2", "one completion leaves sibling active");
         Core2026Proof.Check(!QuestRules.CanInstall(p, Cards.FromId("TLC_426")), "unrelated quest blocked by sibling");
         foreach (var branch in new[] { g.CloneExact(), Game.LoadSnapshot(g.SaveSnapshot()) })
         {
             var sibling = branch.Player1.SecretZone.ModernQuests.Single();
-            QuestRules.Advance(sibling, 4);
+            QuestRules.Advance(sibling, 6);
             Core2026Proof.Check(branch.Player1.SecretZone.ModernQuests.Count == 0
                 && branch.Player1.HandZone.Single().Card.Id == "TLC_817t5", "resumed sibling completes and combines once");
         }
