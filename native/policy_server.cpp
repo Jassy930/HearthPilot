@@ -1,0 +1,143 @@
+#include "inference.h"
+#include <arpa/inet.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include <iostream>
+#include <system_error>
+
+using namespace std;
+using inference::Engine;
+
+static int checked(int rc) {
+    if (rc < 0) throw system_error(errno, generic_category());
+    return rc;
+}
+
+struct Client {
+    uint32_t header = 0;
+    size_t received = 0;
+    string frame;
+    wire::Request request;
+
+    bool receive(int fd) {
+        while (true) {
+            bool prefix = received < 4;
+            char* dst = prefix ? reinterpret_cast<char*>(&header) + received : frame.data() + (received - 4);
+            size_t left = prefix ? 4 - received : frame.size() - (received - 4);
+            auto n = recv(fd, dst, left, MSG_DONTWAIT);
+            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return false;
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) throw runtime_error("Disconnected");
+            received += n;
+            if (received == 4) {
+                auto size = ntohl(header);
+                if (!size || size > wire::max_frame) throw runtime_error("Invalid frame length");
+                frame.resize(size);
+            } else if (received == frame.size() + 4) {
+                received = 0;
+                return true;
+            }
+        }
+    }
+};
+
+static void send_frame(int fd, string payload) {
+    uint32_t header = htonl(payload.size());
+    payload.insert(0, reinterpret_cast<const char*>(&header), 4);
+    size_t pos = 0;
+    while (pos < payload.size()) {
+        auto n = send(fd, payload.data() + pos, payload.size() - pos, MSG_NOSIGNAL);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) {
+            shutdown(fd, SHUT_RDWR);
+            return;
+        }
+        pos += n;
+    }
+}
+
+static string control(string command, const string& vocab, const Engine& engine) {
+    erase_if(command, [](unsigned char c) { return isspace(c); });
+    if (command == R"({"op":"vocab","slot":0})" || command == R"({"op":"vocab"})")
+        return vocab;
+    if (command == R"({"op":"stats"})") {
+        ostringstream out;
+        out << R"({"rows":)" << engine.rows << R"(,"batches":)" << engine.batches
+            << R"(,"graphs":)" << engine.cache.size() << R"(,"ties":)" << engine.ties
+            << R"(,"fallback":)" << engine.fallback << '}';
+        return out.str();
+    }
+    return R"({"error":"Expected vocab slot 0 or stats"})";
+}
+
+int main(int argc, char** argv) try {
+    if (argc != 2) throw invalid_argument("Usage: policy_server policy.pt");
+    c10::InferenceMode inference_mode;
+    torch::jit::setGraphExecutorOptimize(false);
+    c10::cuda::CUDAStreamGuard guard(c10::cuda::getStreamFromPool());
+    torch::jit::ExtraFilesMap meta{{"vocab.json", ""}, {"eot_v3", ""}};
+    Engine engine;
+    engine.model = torch::jit::load(argv[1], at::kCUDA, meta);
+    engine.model.eval();
+    wire::Masks masks(meta.at("eot_v3"));
+    if (meta.at("vocab.json").empty() || !engine.model.find_method("values"))
+        throw runtime_error("Missing model metadata or values method, re-export policy.pt");
+
+    int listener = checked(socket(AF_INET, SOCK_STREAM, 0));
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    checked(bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof addr));
+    socklen_t len = sizeof addr;
+    checked(getsockname(listener, reinterpret_cast<sockaddr*>(&addr), &len));
+    checked(listen(listener, 128));
+    cout << "READY " << ntohs(addr.sin_port) << endl;
+
+    // 每条连接同一时刻只有一个请求。一次 poll 收齐的跨局输入共同前向，按原顺序回包。
+    map<int, Client> clients;
+    while (true) {
+        vector<pollfd> fds{{listener, POLLIN, 0}};
+        for (auto& [fd, client] : clients) fds.push_back({fd, POLLIN, 0});
+        int ready = poll(fds.data(), fds.size(), -1);
+        if (ready < 0 && errno == EINTR) continue;
+        checked(ready);
+        if (fds[0].revents & POLLIN) {
+            int fd = checked(accept(listener, nullptr, nullptr));
+            int on = 1;
+            timeval timeout{5, 0};
+            checked(setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on));
+            checked(setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout));
+            clients.try_emplace(fd);
+        }
+
+        vector<int> pending;
+        vector<wire::Row*> batch;
+        for (auto [fd, events, revents] : fds) {
+            if (fd == listener || !revents) continue;
+            auto& c = clients.at(fd);
+            try {
+                if (!c.receive(fd)) continue;
+                if (c.frame[0] == 0) {
+                    send_frame(fd, char(0) + control(c.frame.substr(1), meta.at("vocab.json"), engine));
+                    continue;
+                }
+                c.request.decode(c.frame, masks);
+                pending.push_back(fd);
+                for (auto& row : c.request.rows) batch.push_back(&row);
+            } catch (const invalid_argument& e) {
+                send_frame(fd, char(1) + string(e.what()));
+            } catch (const runtime_error&) {
+                close(fd);
+                clients.erase(fd);
+            }
+        }
+        // 估值头与动作无关。混合批次中估值行的动作全被屏蔽，只回传第一列。
+        engine.predict(batch);
+        for (int fd : pending) send_frame(fd, clients.at(fd).request.response());
+    }
+} catch (const exception& e) {
+    cerr << e.what() << endl;
+    return 1;
+}

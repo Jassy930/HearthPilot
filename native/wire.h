@@ -1,0 +1,185 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <span>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+namespace wire {
+static_assert(std::endian::native == std::endian::little);
+constexpr int max_frame = 64 << 20;
+
+struct Masks {
+    int vocab = 0, events = 0;
+    std::vector<bool> global, eot;
+    explicit Masks(const std::string& metadata) {
+        std::istringstream in(metadata);
+        if (!(in >> vocab >> events) || vocab <= 0 || events <= 0)
+            throw std::runtime_error("Export the V3 model with exp/export_native_policy.py");
+        for (auto* mask : {&global, &eot}) {
+            mask->resize(vocab + 1);
+            int count, id;
+            if (!(in >> count) || count < 0) throw std::runtime_error("Invalid mask size");
+            while (count--) {
+                if (!(in >> id) || id <= 0 || id > vocab) throw std::runtime_error("Invalid mask ID");
+                (*mask)[id] = true;
+            }
+        }
+    }
+};
+
+struct Row {
+    std::array<float, 128> dense;
+    std::vector<int32_t> deck, played, ids, components, cards;
+    std::vector<float> deck_counts, played_counts, attrs, flags;
+    std::vector<uint8_t> zones, slots, roles;
+    std::vector<int16_t> info;
+    std::vector<float> output;
+    int actions() const { return info.size() / 5; }
+};
+
+struct Reader {
+    std::span<const char> bytes;
+    const Masks& masks;
+
+    template<class T> void take(T* dst, size_t n) {
+        if (n > bytes.size() / sizeof(T)) throw std::invalid_argument("Truncated frame");
+        if (n) std::memcpy(dst, bytes.data(), n * sizeof(T));
+        bytes = bytes.subspan(n * sizeof(T));
+    }
+    template<class T> T get() { T x; take(&x, 1); return x; }
+    int count(int limit) {
+        int n = get<int32_t>();
+        if (n < 0 || n > limit) throw std::invalid_argument("Invalid array length");
+        return n;
+    }
+    template<class T> void read(std::vector<T>& out, size_t n) {
+        if (n > bytes.size() / sizeof(T)) throw std::invalid_argument("Truncated array");
+        out.resize(n);
+        take(out.data(), n);
+        if constexpr (std::is_same_v<T, int32_t>) {
+            for (int id : out)
+                if (id < 0 || id > masks.vocab) throw std::invalid_argument("Invalid card index");
+        } else if constexpr (std::is_same_v<T, float>) {
+            for (float value : out)
+                if (!std::isfinite(value)) throw std::invalid_argument("Non-finite feature");
+        }
+    }
+
+    void state(Row& r, bool policy) {
+        take(r.dense.data(), r.dense.size());
+        for (float value : r.dense)
+            if (!std::isfinite(value)) throw std::invalid_argument("Non-finite dense feature");
+        read(r.deck, count(max_frame / 8));
+        read(r.deck_counts, r.deck.size());
+        read(r.played, count(max_frame / 8));
+        read(r.played_counts, r.played.size());
+        const int n = count(32767);
+        read(r.ids, n);
+        read(r.zones, n);
+        read(r.slots, n);
+        read(r.attrs, 44 * n);
+        read(r.components, 6 * n);
+        read(r.roles, 6 * n);
+        if (std::any_of(r.roles.begin(), r.roles.end(), [](int role) { return role >= 8; }))
+            throw std::invalid_argument("Invalid component role");
+
+        // R12a 不编码历史，但最后一条事件决定是否应用回合结束掩码。
+        int events = count(256);
+        for (int i = 0; i < events * 2; ++i) count(masks.vocab);
+        bool eot = false;
+        for (int i = 0; i < events; ++i) {
+            auto kind = get<uint8_t>(), own = get<uint8_t>();
+            if (kind >= masks.events || own > 1 || get<uint8_t>() >= 7 || get<uint8_t>() >= 16 || get<uint8_t>() >= 64)
+                throw std::invalid_argument("Invalid event metadata");
+            eot = !policy && kind == 6 && own == 1;
+        }
+        for (int i = 0; i < events * 6; ++i)
+            if (!std::isfinite(get<float>())) throw std::invalid_argument("Non-finite event delta");
+        if (eot) r.dense[76] = r.dense[107] = 0;
+        const auto& strip = eot ? masks.eot : masks.global;
+        std::vector<int16_t> remap(n + 1, -1);
+        int kept = 0;
+        for (int i = 0; i < n; ++i) {
+            int zone = r.zones[i];
+            if (zone >= 9) throw std::invalid_argument("Invalid zone");
+            if ((zone == 6 || zone == 7) && strip[r.ids[i]]) continue;
+            int j = kept++;
+            remap[i + 1] = kept;
+            r.ids[j] = r.ids[i];
+            r.zones[j] = zone;
+            r.slots[j] = zone == 3 || zone == 6 || zone == 7 ? 0 : r.slots[i];
+            if (i != j) {
+                std::copy_n(&r.attrs[i * 44], 44, &r.attrs[j * 44]);
+                std::copy_n(&r.components[i * 6], 6, &r.components[j * 6]);
+                std::copy_n(&r.roles[i * 6], 6, &r.roles[j * 6]);
+            }
+            auto a = &r.attrs[j * 44];
+            if (zone == 3) a[9] = 0;
+            if (eot && zone == 1) a[11] = 0;
+            if (eot && zone == 3) a[2] = 0;
+            if (eot && zone == 6 && a[0] > .5f && a[3] != 1) a[9] = 0;
+        }
+        r.ids.resize(kept);
+        r.zones.resize(kept);
+        r.slots.resize(kept);
+        r.attrs.resize(kept * 44);
+        r.components.resize(kept * 6);
+        r.roles.resize(kept * 6);
+        if (!policy) return;
+        int actions = count(max_frame / 34);
+        read(r.info, actions * 5);
+        read(r.cards, actions * 2);
+        read(r.flags, actions * 4);
+        for (int i = 0; i < actions; ++i) {
+            auto action = &r.info[i * 5];
+            if (action[0] < 0 || action[0] >= 12) throw std::invalid_argument("Invalid action type");
+            for (int k : {1, 2}) {
+                if (action[k] > n) throw std::invalid_argument("Invalid action pointer");
+                if (action[k] > 0) action[k] = remap[action[k]];
+            }
+        }
+    }
+};
+
+struct Request {
+    int op = 0;
+    std::vector<Row> rows;
+
+    void decode(std::span<const char> bytes, const Masks& masks) {
+        Reader reader{bytes, masks};
+        op = reader.get<uint8_t>();
+        if (reader.get<uint8_t>() != 0) throw std::invalid_argument("Only slot 0 is available");
+        int n = reader.get<uint16_t>();
+        if (op < 1 || op > 3 || (op == 1) != (n == 0))
+            throw std::invalid_argument("Expected a step, values or a step batch");
+        if (reader.bytes.size() < 528u * std::max(1, n)) throw std::invalid_argument("Missing state data");
+        rows.clear();
+        rows.resize(op == 1 ? 1 : n);
+        for (auto& row : rows) reader.state(row, op != 2);
+        if (!reader.bytes.empty()) throw std::invalid_argument("Trailing bytes");
+    }
+
+    std::string response() const {
+        std::string result(1, 0);
+        auto put = [&](auto x) { result.append(reinterpret_cast<const char*>(&x), sizeof x); };
+        if (op != 1) put(int32_t(rows.size()));
+        for (const auto& row : rows) {
+            put(row.output.at(0));
+            if (op != 2) {
+                put(int32_t(row.actions()));
+                result.append(reinterpret_cast<const char*>(row.output.data() + 1), row.actions() * sizeof(float));
+            }
+        }
+        return result;
+    }
+};
+}

@@ -1,0 +1,201 @@
+#pragma once
+
+#include "wire.h"
+#include <ATen/cuda/CUDAGraph.h>
+#include <c10/cuda/CUDAGuard.h>
+#include <torch/script.h>
+#include <map>
+
+namespace inference {
+using wire::Row;
+using Rows = std::span<Row*>;
+
+struct Shape {
+    int rows, deck = 0, played = 0, tokens = 0, actions = 0;
+    auto operator<=>(const Shape&) const = default;
+
+    explicit Shape(Rows batch) : rows(batch.size()) {
+        for (const Row* r : batch) {
+            deck = std::max(deck, int(r->deck.size()));
+            played = std::max(played, int(r->played.size()));
+            tokens = std::max(tokens, int(r->ids.size()));
+            actions = std::max(actions, r->actions());
+        }
+    }
+
+    bool bucket() {
+        if (rows > 128 || deck > 32 || played > 32 || tokens > 64 || actions > 64) return false;
+        rows = rows <= 4 ? 4 : rows <= 16 ? 16 : rows <= 32 ? 32 : rows <= 64 ? 64 : 128;
+        deck = played = 32;
+        tokens = tokens <= 32 ? 32 : 64;
+        if (actions) actions = actions <= 32 ? 32 : 64;
+        if (rows * std::max(tokens, actions) > 4096) return false;
+        return actions || (rows != 128 && (rows != 4 || tokens != 64));
+    }
+};
+
+struct Batch {
+    Shape shape;
+    torch::jit::Method forward;
+    c10::Dict<std::string, at::Tensor> cpu, gpu;
+    at::Tensor host, device, result;
+    at::cuda::CUDAGraph graph;
+
+    Batch(torch::jit::Module& model, Shape s, bool capture)
+        : shape(s), forward(model.get_method(s.actions ? "forward" : "values")) {
+        auto fields = [&](auto add) {
+            add("dense", at::kFloat, {128});
+            add("deck", at::kLong, {s.deck});
+            add("deck_counts", at::kFloat, {s.deck});
+            add("played", at::kLong, {s.played});
+            add("played_counts", at::kFloat, {s.played});
+            add("tok_ids", at::kLong, {s.tokens});
+            add("tok_zone", at::kLong, {s.tokens});
+            add("tok_slot", at::kLong, {s.tokens});
+            add("tok_attrs", at::kFloat, {s.tokens, 44});
+            add("tok_comp_ids", at::kLong, {s.tokens, 6});
+            add("tok_comp_roles", at::kLong, {s.tokens, 6});
+            add("tok_mask", at::kBool, {s.tokens});
+            if (s.actions) {
+                add("act_info", at::kLong, {s.actions, 5});
+                add("act_ids", at::kLong, {s.actions, 2});
+                add("act_flags", at::kFloat, {s.actions, 4});
+                add("act_mask", at::kBool, {s.actions});
+            }
+        };
+        int64_t offset = 0;
+        auto field = [&](const char* key, at::ScalarType type, std::vector<int64_t> dims) {
+            dims.insert(dims.begin(), s.rows);
+            int64_t bytes = c10::elementSize(type) * c10::multiply_integers(dims);
+            if (host.defined()) {
+                cpu.insert(key, host.narrow(0, offset, bytes).view(type).view(dims));
+                gpu.insert(key, device.narrow(0, offset, bytes).view(type).view(dims));
+            }
+            offset += (bytes + 7) & ~int64_t(7);
+        };
+        fields(field);
+        auto pinned = at::TensorOptions().pinned_memory(true);
+        host = at::zeros({offset}, pinned.dtype(at::kByte));
+        device = at::empty({offset}, at::TensorOptions().device(at::kCUDA).dtype(at::kByte));
+        offset = 0;
+        fields(field);
+        result = at::empty({s.rows, s.actions + 1}, pinned.dtype(at::kFloat));
+        if (!capture) return;
+        run();
+        run();
+        c10::cuda::getCurrentCUDAStream().synchronize();
+        graph.capture_begin();
+        run();
+        graph.capture_end();
+    }
+
+    void run() {
+        device.copy_(host, true);
+        result.copy_(forward({gpu}).toTensor(), true);
+    }
+
+    void predict(Rows rows, bool replay) {
+        // 每个字段按整批连续排列，一次复制到 GPU。复用时清掉上一批的填充区域。
+        std::memset(host.data_ptr(), 0, host.numel());
+        auto copy = [&]<class T>(const char* name, T Row::*field) {
+            using Value = typename T::value_type;
+            using Dest = std::conditional_t<std::is_same_v<Value, float>, float, int64_t>;
+            auto view = cpu.at(name);
+            if (!view.numel()) return;
+            auto dst = view.data_ptr<Dest>();
+            for (Row* row : rows) {
+                const auto& src = row->*field;
+                std::copy(src.begin(), src.end(), dst);
+                dst += view.stride(0);
+            }
+        };
+        copy("dense", &Row::dense);
+        copy("deck", &Row::deck);
+        copy("deck_counts", &Row::deck_counts);
+        copy("played", &Row::played);
+        copy("played_counts", &Row::played_counts);
+        copy("tok_ids", &Row::ids);
+        copy("tok_zone", &Row::zones);
+        copy("tok_slot", &Row::slots);
+        copy("tok_attrs", &Row::attrs);
+        copy("tok_comp_ids", &Row::components);
+        copy("tok_comp_roles", &Row::roles);
+        if (shape.tokens) {
+            auto tok = cpu.at("tok_mask").data_ptr<bool>();
+            for (Row* row : rows) {
+                std::fill_n(tok, row->ids.size(), true);
+                tok += shape.tokens;
+            }
+        }
+        if (shape.actions) {
+            copy("act_info", &Row::info);
+            copy("act_ids", &Row::cards);
+            copy("act_flags", &Row::flags);
+            auto act = cpu.at("act_mask").data_ptr<bool>();
+            for (Row* row : rows) {
+                std::fill_n(act, row->actions(), true);
+                act += shape.actions;
+            }
+        }
+        if (replay) graph.replay();
+        else run();
+        c10::cuda::getCurrentCUDAStream().synchronize();
+        auto out = result.data_ptr<float>();
+        for (Row* row : rows) {
+            row->output.assign(out, out + 1 + row->actions());
+            for (float x : row->output)
+                if (!std::isfinite(x)) throw std::runtime_error("Non-finite network output");
+            out += shape.actions + 1;
+        }
+    }
+};
+
+// 与原服务 _needs_eager_policy 一致。补齐长度对 BF16 舍入的影响可能改变首选动作。
+inline bool retry(const Row& row) {
+    if (row.actions() < 2) return false;
+    const auto* logits = row.output.data() + 1;
+    int best = std::max_element(logits, logits + row.actions()) - logits;
+    int exp;
+    std::frexp(logits[best], &exp);
+    double margin = std::max(.01, std::ldexp(1., exp - 7));
+    for (int i = 0; i < row.actions(); ++i) {
+        if (i == best || double(logits[best]) - logits[i] > margin) continue;
+        auto same = [&](const auto& data, int width) {
+            return std::equal(&data[i * width], &data[i * width] + width, &data[best * width]);
+        };
+        if (logits[i] != logits[best] || !same(row.info, 5) || !same(row.cards, 2) || !same(row.flags, 4))
+            return true;
+    }
+    return false;
+}
+
+struct Engine {
+    torch::jit::Module model;
+    std::map<Shape, Batch> cache;
+    int64_t batches = 0, rows = 0, ties = 0, fallback = 0;
+
+    void predict(Rows pending) {
+        while (!pending.empty()) {
+            Rows batch = pending.first(std::min<size_t>(pending.size(), 256));
+            pending = pending.subspan(batch.size());
+            ++batches;
+            rows += batch.size();
+            const Shape exact(batch);
+            Shape s = exact;
+            if (!s.bucket()) {
+                fallback += batch.size();
+                Batch(model, exact, false).predict(batch, false);
+                continue;
+            }
+            cache.try_emplace(s, model, s, true).first->second.predict(batch, true);
+            std::vector<Row*> near;
+            for (Row* row : batch)
+                if (retry(*row)) near.push_back(row);
+            if (!near.empty()) {
+                ties += near.size();
+                Batch(model, Shape(near), false).predict(near, false);
+            }
+        }
+    }
+};
+}

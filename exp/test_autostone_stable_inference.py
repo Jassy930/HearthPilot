@@ -104,7 +104,8 @@ def wire_row(row, *, omit_history=False):
              + group("tok_ids", ("tok_ids", "<i4"), ("tok_zone", "u1"), ("tok_slot", "u1"),
                      ("tok_attrs", "<f4"), ("tok_comp_ids", "<i4"), ("tok_comp_roles", "u1"))
              + history
-             + group("act_info", ("act_info", "<i2"), ("act_ids", "<i4"), ("act_flags", "<f4")))
+             + (group("act_info", ("act_info", "<i2"), ("act_ids", "<i4"), ("act_flags", "<f4"))
+                if "act_info" in row else b""))
 
 
 def policy_wire_results(payload):

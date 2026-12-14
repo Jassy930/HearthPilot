@@ -5,7 +5,9 @@ build/matchups: matchups.cpp
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) $< -o $@
 
+build/policy_server: policy_server.cpp inference.h wire.h
 build/policy_bench: policy_bench.cpp
+build/policy_server build/policy_bench:
 	test -d "$(LIBTORCH)/include/torch"
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -isystem $(LIBTORCH)/include -isystem $(LIBTORCH)/include/torch/csrc/api/include \

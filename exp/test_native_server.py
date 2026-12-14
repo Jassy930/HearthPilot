@@ -1,0 +1,118 @@
+"""固定输入，与原版 CUDA 快速推理协议逐字节对照。"""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
+import signal
+import socket
+import struct
+import subprocess
+from types import SimpleNamespace
+
+from autostone_gpu_server import Handler, InferenceWorker, REQUEST_HEADER, control_rpc, frame, read_frame
+from test_autostone_fast_inference import make_row
+from test_autostone_stable_inference import real_rows, wire_row
+
+
+def check(binary, policy, checkpoint, rollout):
+    server = subprocess.Popen([binary, policy], stdout=subprocess.PIPE, text=True)
+    worker = InferenceWorker("cuda", True, False, fast_sampling=True)
+    try:
+        ready = server.stdout.readline().split()
+        if len(ready) != 2 or ready[0] != "READY":
+            raise RuntimeError(f"Native server did not start: {ready}")
+        port = int(ready[1])
+        vocab = worker.reload(0, checkpoint)
+        assert control_rpc(port, "vocab", slot=0)["vocab"] == vocab
+        rows = real_rows(rollout, vocab, worker.slots[0][2])
+        handler = SimpleNamespace(server=SimpleNamespace(worker=worker))
+
+        def request(op, values):
+            return REQUEST_HEADER.pack(op, 0, 0 if op == 1 else len(values)) + b"".join(map(wire_row, values))
+
+        def connect():
+            return socket.create_connection(("127.0.0.1", port), timeout=60)
+
+        def rpc(payload):
+            with connect() as sock, sock.makefile("rb") as stream:
+                sock.sendall(frame(payload))
+                return read_frame(stream)
+
+        checked = 0
+        for op in (1, 2, 3):
+            source = rows[3 if op == 1 else op]
+            assert source
+            for count in ((1,) if op == 1 else (1, 4, 8, 17, 32, 64, 128, 192)):
+                sub = source[:count]
+                data = request(op, sub)
+                expected = Handler.infer(handler, data)
+                actual = rpc(data)
+                if actual != expected:
+                    diff = next((i for i, (x, y) in enumerate(zip(actual, expected)) if x != y), None)
+                    raise AssertionError(f"op={op} rows={len(sub)} first different byte={diff} "
+                                         f"actual={actual[:24]!r}, expected={expected[:24]!r}")
+                checked += len(sub)
+
+        # 超过图宽度时回退到真实尺寸，整批可能既无已打出卡牌也无剩余牌库。
+        wide = make_row(65, 65)
+        for name in ("deck", "deck_counts", "played", "played_counts"):
+            wide[name] = wide[name][:0]
+        for op, row in ((1, wide), (2, make_row(4, eot=True)), (3, make_row(0, 0))):
+            data = request(op, [row])
+            assert rpc(data) == Handler.infer(handler, data), f"synthetic opcode {op}"
+
+        small = rows[3][0]
+        bad = make_row(3, 1)
+        bad["act_info"][0, 1] = 4
+        nan = make_row(3, 1)
+        nan["dense"][0] = float("nan")
+        delta = make_row(3)
+        delta["ev_delta"][0, 1] = float("inf")
+        valid = request(1, [small])
+        invalid = (valid[:-1], valid + b"x", request(3, [bad]), request(1, [nan]), request(2, [delta]),
+                   REQUEST_HEADER.pack(2, 0, 65535), valid[:1] + b"\x01" + valid[2:])
+        with connect() as sock, sock.makefile("rb") as stream:
+            for payload in invalid:
+                sock.sendall(frame(payload))
+                assert read_frame(stream)[:1] == b"\x01"
+            sock.sendall(frame(valid))
+            assert read_frame(stream) == Handler.infer(handler, valid)
+
+        # 只暂停本测试拉起的子进程，保证两个已连接的请求出现在同一轮 poll 中。
+        pair = (request(1, [make_row(5, 3)]), request(2, [make_row(4, eot=True)]))
+        with connect() as a, connect() as b, a.makefile("rb") as sa, b.makefile("rb") as sb:
+            for sock, stream in ((a, sa), (b, sb)):
+                sock.sendall(frame(b'\x00{"op":"stats"}'))
+                assert read_frame(stream)[0] == 0
+            before = control_rpc(port, "stats")["batches"]
+            try:
+                server.send_signal(signal.SIGSTOP)
+                assert os.WIFSTOPPED(os.waitpid(server.pid, os.WUNTRACED)[1])
+                a.sendall(frame(pair[0]))
+                b.sendall(frame(pair[1]))
+            finally:
+                server.send_signal(signal.SIGCONT)
+            assert read_frame(sa) == Handler.infer(handler, pair[0])
+            assert read_frame(sb) == Handler.infer(handler, pair[1])
+            assert control_rpc(port, "stats")["batches"] == before + 1
+
+        # 不同连接并发入队时形状可能变化，检查响应边界和动作个数。
+        def concurrent(row):
+            reply = rpc(request(1, [row]))
+            assert reply[0] == 0 and struct.unpack_from("<i", reply, 5)[0] == len(row["act_info"])
+            assert len(reply) == 9 + 4 * len(row["act_info"])
+        with ThreadPoolExecutor(8) as pool:
+            list(pool.map(concurrent, rows[3]))
+        print("identical_rows", checked, "synthetic_rows", 3, "mixed_rows", 2, "concurrent_rows", len(rows[3]),
+              "invalid_frames", len(invalid), "server", control_rpc(port, "stats"))
+    finally:
+        worker.close()
+        server.terminate()
+        server.wait(timeout=10)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("binary", "policy", "checkpoint", "rollout"):
+        parser.add_argument(name, type=Path)
+    check(**vars(parser.parse_args()))
