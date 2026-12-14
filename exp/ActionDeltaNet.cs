@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Numerics;
 using System.Text.Json;
 using SabberStoneCore.Enums;
 using SabberStoneCore.Model.Entities;
@@ -79,22 +78,6 @@ internal static partial class TurnValueExperiment
         {
             int id = !string.IsNullOrEmpty(cardId) && Vocab.TryGetValue(cardId, out int found) ? found : 0;
             return CardEmb.AsSpan(id * EmbDim, EmbDim);
-        }
-
-        private static float DotSimd(ReadOnlySpan<float> a, ReadOnlySpan<float> b)
-        {
-            int i = 0;
-            float sum = 0f;
-            int width = Vector<float>.Count;
-            if (Vector.IsHardwareAccelerated && a.Length >= width)
-            {
-                var acc = Vector<float>.Zero;
-                for (; i <= a.Length - width; i += width)
-                    acc += new Vector<float>(a.Slice(i, width)) * new Vector<float>(b.Slice(i, width));
-                sum = Vector.Sum(acc);
-            }
-            for (; i < a.Length; i++) sum += a[i] * b[i];
-            return sum;
         }
 
         private void LayerNorm(Span<float> input)

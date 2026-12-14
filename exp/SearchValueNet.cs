@@ -5,7 +5,6 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using SabberStoneCore.Enums;
@@ -50,25 +49,6 @@ internal static partial class TurnValueExperiment
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private int VocabId(string cardId) =>
             cardId != null && Vocab.TryGetValue(cardId, out int id) ? id : 0;
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static float DotSimd(ReadOnlySpan<float> a, ReadOnlySpan<float> b)
-        {
-            int len = a.Length;
-            int i = 0;
-            float sum = 0f;
-            int step = Vector<float>.Count;
-            if (Vector.IsHardwareAccelerated && len >= step)
-            {
-                var acc = Vector<float>.Zero;
-                int limit = len - step;
-                for (; i <= limit; i += step)
-                    acc += new Vector<float>(a.Slice(i, step)) * new Vector<float>(b.Slice(i, step));
-                sum = Vector.Dot(acc, Vector<float>.One);
-            }
-            for (; i < len; i++) sum += a[i] * b[i];
-            return sum;
-        }
 
         private float ForwardFromNormalizedInput(Span<float> inp)
         {

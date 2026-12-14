@@ -9,6 +9,34 @@ using System.Text.Json;
 
 internal static partial class TurnValueExperiment
 {
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static float DotSimd(ReadOnlySpan<float> a, ReadOnlySpan<float> b)
+    {
+        int i = 0;
+        float sum = 0f;
+        int width = Vector<float>.Count;
+        if (Vector.IsHardwareAccelerated && a.Length >= width)
+        {
+            var acc = Vector<float>.Zero;
+            for (; i <= a.Length - width; i += width)
+                acc += new Vector<float>(a.Slice(i, width)) * new Vector<float>(b.Slice(i, width));
+            sum = Vector.Sum(acc);
+        }
+        else if (!Vector.IsHardwareAccelerated && a.Length >= 8)
+        {
+            // C++ 没有 JIT 的 Vector 内建指令，按 dt 上 AVX2 的八路累加和归约顺序舍入。
+            Span<float> lanes = stackalloc float[8];
+            lanes.Clear();
+            for (; i <= a.Length - 8; i += 8)
+                for (int j = 0; j < 8; j++)
+                    lanes[j] += a[i + j] * b[i + j];
+            sum = ((lanes[0] + lanes[1]) + (lanes[2] + lanes[3])) +
+                  ((lanes[4] + lanes[5]) + (lanes[6] + lanes[7]));
+        }
+        for (; i < a.Length; i++) sum += a[i] * b[i];
+        return sum;
+    }
+
     internal sealed class TransformerBlockWeights
     {
         public float[] Ln1Gamma { get; set; }
@@ -71,25 +99,6 @@ internal static partial class TurnValueExperiment
                 for (int a = 0; a < attrs.Length; a++) val += weights[wOff + a] * attrs[a];
                 dst[i] = val;
             }
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static float DotSimd(ReadOnlySpan<float> a, ReadOnlySpan<float> b)
-        {
-            int len = a.Length;
-            int i = 0;
-            float sum = 0f;
-            int step = Vector<float>.Count;
-            if (Vector.IsHardwareAccelerated && len >= step)
-            {
-                var acc = Vector<float>.Zero;
-                int limit = len - step;
-                for (; i <= limit; i += step)
-                    acc += new Vector<float>(a.Slice(i, step)) * new Vector<float>(b.Slice(i, step));
-                sum = Vector.Dot(acc, Vector<float>.One);
-            }
-            for (; i < len; i++) sum += a[i] * b[i];
-            return sum;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -423,6 +432,12 @@ internal static partial class TurnValueExperiment
         {
             Console.Error.WriteLine("Usage: Experiment transformer-verify <modelSpec> <verify-samples.jsonl> <verify-refs.json>");
             return 2;
+        }
+        if (!Vector.IsHardwareAccelerated || Vector<float>.Count == 8)
+        {
+            float[] x = [1e20f, 1, -1e20f, 1, -1e20f, 1, 1e20f, 1, 3];
+            if (DotSimd(x, [1, 1, 1, 1, 1, 1, 1, 1, 2]) != 6)
+                throw new InvalidOperationException("CPU dot product reduction or scalar tail changed.");
         }
         var ens = MetaTransformerEnsemble.Load(args[0]);
         var refs = JsonSerializer.Deserialize<double[]>(File.ReadAllText(args[2]));
