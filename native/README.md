@@ -76,7 +76,15 @@ native/build/policy_bench native/build/policy/policy.pt native/build/policy/batc
 uv run --active python exp/test_native_server.py native/build/policy_server native/build/policy/policy.pt "$ckpt" "$sample"
 ```
 
-`policy_bench` 用轨迹前缀做固定输入回放，单位是模型输入行/秒。`test_native_server.py` 启动临时服务，用相同输入和批次与原版快速服务逐字节比对，再测并发请求与坏帧恢复。服务支持 V3 无历史模型、EOT mask v3 和 128/44/6 维协议。单独估值时用末事件判断回合结束，必须保留事件流。分组估值按位置区分起始局面和回合末候选，合批时保留它们的对应关系。
+`policy_bench` 用轨迹前缀做固定输入回放，单位是模型输入行/秒。`test_native_server.py` 启动临时服务，用相同输入和批次与原版快速服务逐字节比对，再测并发请求与坏帧恢复。
+
+服务支持 V3 架构、128/44/6 维协议、最多 256 条事件，以及关闭掩码或使用回合结束掩码 v1 至 v3。把 `ckpt` 换成 `checkpoints/hearthpilot-v6-3722-baseline.pt` 并使用独立输出目录，即可导出配套的 V6。服务按权重读取历史模式。
+
+- R12a 使用 `none`。静态权重允许客户端缓存策略，单独估值仍须保留末事件来判断回合结束。
+- V6 使用 `full`。导出和推理均按当前玩家的事件游标截取历史。策略和估值分开合批，若前两名分数接近，按原始批次尺寸重算整批，保留 BF16 舍入顺序。
+- `prev_turns` 模式截到上一个对手回合，按实际长度推理。
+
+分组估值按位置区分起始局面和回合末候选，合批时保留它们的对应关系。新版服务可以加载前一版导出的 R12a。请用新版服务运行新导出的文件。
 
 ## 完整采样和训练
 

@@ -77,11 +77,11 @@ int main(int argc, char** argv) try {
     c10::InferenceMode inference_mode;
     torch::jit::setGraphExecutorOptimize(false);
     c10::cuda::CUDAStreamGuard guard(c10::cuda::getStreamFromPool());
-    torch::jit::ExtraFilesMap meta{{"vocab.json", ""}, {"eot_v3", ""}};
-    Engine engine;
-    engine.model = torch::jit::load(argv[1], at::kCUDA, meta);
-    engine.model.eval();
-    wire::Masks masks(meta.at("eot_v3"));
+    torch::jit::ExtraFilesMap meta{{"vocab.json", ""}, {"preprocess", ""}, {"eot_v3", ""}};
+    auto model = torch::jit::load(argv[1], at::kCUDA, meta);
+    model.eval();
+    wire::Masks masks(meta.at("preprocess").empty() ? "3 none " + meta.at("eot_v3") : meta.at("preprocess"));
+    Engine engine{std::move(model), masks, {}};
     if (meta.at("vocab.json").empty() || !engine.model.find_method("values"))
         throw runtime_error("Missing model metadata or values method, re-export policy.pt");
 
@@ -113,7 +113,7 @@ int main(int argc, char** argv) try {
         }
 
         vector<int> pending;
-        vector<wire::Row*> batch;
+        vector<wire::Row*> batch, values;
         array<vector<wire::Request*>, 2> groups;
         for (auto [fd, events, revents] : fds) {
             if (fd == listener || !revents) continue;
@@ -132,7 +132,8 @@ int main(int argc, char** argv) try {
                         throw invalid_argument("Checkpoint has no clock head");
                     groups[c.request.op - 4].push_back(&c.request);
                 } else {
-                    for (auto& row : c.request.rows) batch.push_back(&row);
+                    auto& rows = masks.history && c.request.op == 2 ? values : batch;
+                    for (auto& row : c.request.rows) rows.push_back(&row);
                 }
                 pending.push_back(fd);
             } catch (const invalid_argument& e) {
@@ -142,8 +143,9 @@ int main(int argc, char** argv) try {
                 clients.erase(fd);
             }
         }
-        // 估值头与动作无关。混合批次中估值行的动作全被屏蔽，只回传第一列。
-        engine.predict(batch);
+        // 无历史模型复用混合批次。带历史时，策略和估值的补齐宽度与重算规则不同。
+        engine.predict(batch, true);
+        engine.predict(values, false);
         engine.predict_groups(groups[0], 4);
         engine.predict_groups(groups[1], 5);
         for (int fd : pending) send_frame(fd, clients.at(fd).request.response());

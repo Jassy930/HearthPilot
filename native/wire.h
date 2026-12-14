@@ -18,12 +18,17 @@ static_assert(std::endian::native == std::endian::little);
 constexpr int max_frame = 64 << 20;
 
 struct Masks {
-    int vocab = 0, events = 0;
+    int version, vocab, events;
+    bool history, previous;
     std::vector<bool> global, eot;
     explicit Masks(const std::string& metadata) {
         std::istringstream in(metadata);
-        if (!(in >> vocab >> events) || vocab <= 0 || events <= 0)
+        std::string mode;
+        if (!(in >> version >> mode >> vocab >> events) || version < 0 || version > 3 || vocab <= 0 || events <= 0 ||
+                (mode != "none" && mode != "full" && mode != "prev_turns"))
             throw std::runtime_error("Export the V3 model with exp/export_native_policy.py");
+        history = mode != "none";
+        previous = mode == "prev_turns";
         for (auto* mask : {&global, &eot}) {
             mask->resize(vocab + 1);
             int count, id;
@@ -41,6 +46,9 @@ struct Row {
     std::vector<int32_t> deck, played, ids, components, cards;
     std::vector<float> deck_counts, played_counts, attrs, flags;
     std::vector<uint8_t> zones, slots, roles;
+    std::vector<int32_t> ev_src, ev_tgt;
+    std::vector<uint8_t> ev_meta;
+    std::vector<float> ev_delta;
     std::vector<int16_t> info;
     std::vector<float> output;
     int actions() const { return info.size() / 5; }
@@ -76,6 +84,68 @@ struct Reader {
         }
     }
 
+    bool history(Row& r, Input input) {
+        int n = count(256);
+        if (masks.history) {
+            read(r.ev_src, n);
+            read(r.ev_tgt, n);
+            r.ev_meta.resize(n * 5);
+        } else {
+            for (int i = 0; i < n * 2; ++i) count(masks.vocab);
+        }
+        bool eot = input == Input::endpoint;
+        int last_opp = -1;
+        for (int i = 0; i < n; ++i) {
+            uint8_t event[5];
+            take(event, 5);
+            auto [kind, own, side, step, turn] = event;
+            if (kind >= masks.events || own > 1 || side >= 7 || step >= 16 || turn >= 64)
+                throw std::invalid_argument("Invalid event metadata");
+            // 单独估值看末条事件，分组估值由根和候选的位置决定掩码。
+            if (input == Input::value) eot = kind == 6 && own == 1;
+            if (masks.history) {
+                std::copy_n(event, 5, &r.ev_meta[5 * i]);
+                if (turn == 0 || (!own && kind != 13)) last_opp = std::max(last_opp, int(turn));
+            }
+        }
+        if (masks.history) {
+            read(r.ev_delta, n * 6);
+            if (masks.previous) {
+                while (n && r.ev_meta[n * 5 - 1] > last_opp) --n;
+                r.ev_src.resize(n);
+                r.ev_tgt.resize(n);
+                r.ev_meta.resize(n * 5);
+                r.ev_delta.resize(n * 6);
+            }
+        } else {
+            for (int i = 0; i < n * 6; ++i)
+                if (!std::isfinite(get<float>())) throw std::invalid_argument("Non-finite event delta");
+        }
+        return eot && masks.version;
+    }
+
+    // v1 和 v2 保留槽位次序，只扣掉同区里更靠前的被删标记。
+    void compact_slots(Row& r, const std::vector<bool>& strip) {
+        for (int zone = 6; zone <= (masks.version == 1 ? 6 : 7); ++zone) {
+            std::array<int, 256> removed{};
+            for (size_t i = 0; i < r.ids.size(); ++i)
+                if (r.zones[i] == zone && strip[r.ids[i]]) ++removed[r.slots[i]];
+            int total = 0;
+            for (int& x : removed) {
+                int here = x;
+                x = total;
+                total += here;
+            }
+            if (!total) continue;
+            for (size_t i = 0; i < r.ids.size(); ++i) {
+                if (r.zones[i] != zone || strip[r.ids[i]]) continue;
+                int slot = int(r.slots[i]) - removed[r.slots[i]];
+                if (slot < 0) throw std::invalid_argument("Invalid slot after tag stripping");
+                r.slots[i] = slot;
+            }
+        }
+    }
+
     void state(Row& r, Input input) {
         take(r.dense.data(), r.dense.size());
         for (float value : r.dense)
@@ -94,41 +164,32 @@ struct Reader {
         if (std::any_of(r.roles.begin(), r.roles.end(), [](int role) { return role >= 8; }))
             throw std::invalid_argument("Invalid component role");
 
-        // 单独估值看最后一条事件。分组估值由根和候选的位置决定掩码。
-        int events = count(256);
-        for (int i = 0; i < events * 2; ++i) count(masks.vocab);
-        bool eot = input == Input::endpoint;
-        for (int i = 0; i < events; ++i) {
-            auto kind = get<uint8_t>(), own = get<uint8_t>();
-            if (kind >= masks.events || own > 1 || get<uint8_t>() >= 7 || get<uint8_t>() >= 16 || get<uint8_t>() >= 64)
-                throw std::invalid_argument("Invalid event metadata");
-            if (input == Input::value) eot = kind == 6 && own == 1;
-        }
-        for (int i = 0; i < events * 6; ++i)
-            if (!std::isfinite(get<float>())) throw std::invalid_argument("Non-finite event delta");
-        if (eot) r.dense[76] = r.dense[107] = 0;
+        bool eot = history(r, input);
+        if (eot) r.dense[76] = 0;
+        if (eot && masks.version >= 2) r.dense[107] = 0;
         const auto& strip = eot ? masks.eot : masks.global;
+        if (masks.version == 2 || (eot && masks.version == 1)) compact_slots(r, strip);
         std::vector<int16_t> remap(n + 1, -1);
         int kept = 0;
         for (int i = 0; i < n; ++i) {
             int zone = r.zones[i];
             if (zone >= 9) throw std::invalid_argument("Invalid zone");
-            if ((zone == 6 || zone == 7) && strip[r.ids[i]]) continue;
+            if ((zone == 6 || (zone == 7 && masks.version >= 2)) && strip[r.ids[i]]) continue;
             int j = kept++;
             remap[i + 1] = kept;
             r.ids[j] = r.ids[i];
             r.zones[j] = zone;
-            r.slots[j] = zone == 3 || zone == 6 || zone == 7 ? 0 : r.slots[i];
+            r.slots[j] = masks.version == 3 && (zone == 3 || zone == 6 || zone == 7) ? 0 : r.slots[i];
             if (i != j) {
                 std::copy_n(&r.attrs[i * 44], 44, &r.attrs[j * 44]);
                 std::copy_n(&r.components[i * 6], 6, &r.components[j * 6]);
                 std::copy_n(&r.roles[i * 6], 6, &r.roles[j * 6]);
             }
             auto a = &r.attrs[j * 44];
-            if (zone == 3) a[9] = 0;
+            if (masks.version == 3 && zone == 3) a[9] = 0;
             if (eot && zone == 1) a[11] = 0;
-            if (eot && zone == 3) a[2] = 0;
-            if (eot && zone == 6 && a[0] > .5f && a[3] != 1) a[9] = 0;
+            if (eot && masks.version >= 2 && zone == 3) a[2] = 0;
+            if (eot && zone == 6 && a[0] > .5f && (masks.version == 1 || a[3] != 1)) a[9] = 0;
         }
         r.ids.resize(kept);
         r.zones.resize(kept);

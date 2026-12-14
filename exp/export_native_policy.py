@@ -1,12 +1,17 @@
-"""离线导出无历史策略网络及真实轨迹的对照数据，供 C++ 独立执行。"""
+"""离线导出策略网络及真实轨迹的对照数据，供 C++ 独立执行。"""
 import argparse
+from dataclasses import replace
 import json
 from pathlib import Path
 
+import numpy as np
 import torch
 
 from autostone_fast_inference import _serving_model, prepare_policy_rows
-from train_autostone import clock_metrics_from_logits, encode_state, eot_mask_tag_ids, load_checkpoint, pack_states
+from autostone_gpu_server import prev_turns_prefix_length
+from train_autostone import (
+    clock_metrics_from_logits, encode_events, encode_state, eot_mask_tag_ids, load_checkpoint, pack_history, pack_states,
+)
 
 
 class Policy(torch.nn.Module):
@@ -57,17 +62,30 @@ def export(checkpoint, rollout, out):
     model, vocab = load_checkpoint(checkpoint, "cuda")
     model.eval().requires_grad_(False)
     cfg = model.config
-    if (cfg.history_mode != "none" or cfg.arch_version != 3 or not cfg.mask_eot_dead_features
-            or cfg.eot_mask_version != 3 or (cfg.dense_dim, cfg.tok_attr_dim, cfg.max_comp) != (128, 44, 6)):
-        raise ValueError("Expected no-history V3 with EOT mask v3 and V8.2 wire dimensions")
+    if (cfg.arch_version != 3 or cfg.max_events != 256
+            or (cfg.dense_dim, cfg.tok_attr_dim, cfg.max_comp, cfg.event_delta_dim) != (128, 44, 6, 6)):
+        raise ValueError("Expected V3 with V8.2 wire dimensions and a 256-event window")
     # 只取当前视角公开的模型输入，不导出训练用的全知特征。
     sizes = (1, 8, 32, 128, 256, 512)
     rows = []
     with rollout.open(encoding="utf-8-sig") as f:
         for line in f:
-            for step in json.loads(line)["Steps"]:
+            game = json.loads(line)
+            if cfg.history_mode != "none":
+                events = {seat: encode_events(game[f"EventsSeat{seat}"], vocab) for seat in (1, 2)}
+            for step in game["Steps"]:
                 if len(step["Actions"]) > 1:
-                    rows.append(encode_state(step, vocab, config=cfg))
+                    row = encode_state(step, vocab, config=cfg)
+                    if cfg.history_mode != "none":
+                        cursor = step["EventCursor"]
+                        history = events[step["Seat"]]
+                        if not 0 <= cursor <= len(history["ev_src"]):
+                            raise ValueError("Invalid event cursor in rollout")
+                        start = max(0, cursor - cfg.max_events)
+                        if cfg.history_mode == "prev_turns":
+                            cursor = start + prev_turns_prefix_length(np.asarray(history["ev_meta"][start:cursor]))
+                        row.update({k: v[start:cursor] for k, v in history.items()})
+                    rows.append(row)
                 if len(rows) == sizes[-1]:
                     break
             if len(rows) == sizes[-1]:
@@ -79,6 +97,16 @@ def export(checkpoint, rollout, out):
     serving, _ = _serving_model(model, "cuda")
     if serving is None:
         raise ValueError("Embedding table exceeds the fast serving limit")
+    if cfg.history_mode == "prev_turns":
+        # 客户端最多发 256 条事件，服务已截到上一回合，图中无需再截一次。
+        serving.config = replace(cfg, history_mode="full")
+
+    def pack(size):
+        batch = pack_states(rows[:size], "cuda", config=cfg)
+        if cfg.history_mode != "none":
+            batch.update(pack_history(rows[:size], "cuda"))
+        return batch
+
     # 固定权重下，组件只依赖卡号和角色，动作未指向实体时的向量只依赖卡号。
     with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
         ids = torch.arange(model.card_delta.num_embeddings, device="cuda")
@@ -89,7 +117,7 @@ def export(checkpoint, rollout, out):
     serving.embed_pointer = lambda ids: torch.nn.functional.embedding(ids, pointers)
     torch._C._jit_set_autocast_mode(False)
     with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
-        example = (pack_states(rows[:8], "cuda", config=cfg),)
+        example = (pack(8),)
         methods = {"forward": example, "values": example}
         if cfg.use_delta_head:
             group = dict(example[0], root_indices=torch.arange(6, device="cuda") % 2)
@@ -108,7 +136,7 @@ def export(checkpoint, rollout, out):
     for size in sizes:
         if size > len(rows):
             break
-        batch = pack_states(rows[:size], "cuda", config=cfg)
+        batch = pack(size)
         with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
             expected = Policy(model)(batch)
         # JIT 的二次优化会改变多组件卡牌的 BF16 结果。C++ 回放也必须关闭。
@@ -119,10 +147,12 @@ def export(checkpoint, rollout, out):
         print(f"batch={size} tokens={batch['tok_ids'].size(1)} actions={batch['act_info'].size(1)}")
     # 将协议和掩码与权重放在同一个文件，服务只声明已实现的推理接口。
     info = dict(vocab=vocab, arch_version=3, dense_dim=128, tok_attr_dim=44, max_comp=6,
-                history_mode="none", static_weights=True, has_delta_head="delta" in methods, has_clock_head="clock" in methods)
-    tags = [len(vocab), cfg.ev_type_vocab, len(global_ids), *sorted(global_ids), len(eot_ids), *sorted(eot_ids)]
+                history_mode=cfg.history_mode, static_weights=True, has_delta_head="delta" in methods, has_clock_head="clock" in methods)
+    version = cfg.eot_mask_version if cfg.mask_eot_dead_features else 0
+    tags = [version, cfg.history_mode, len(vocab), cfg.ev_type_vocab,
+            len(global_ids), *sorted(global_ids), len(eot_ids), *sorted(eot_ids)]
     torch.jit.save(trace, str(out / "policy.pt"), _extra_files={
-        "vocab.json": json.dumps(info), "eot_v3": " ".join(map(str, tags))})
+        "vocab.json": json.dumps(info), "preprocess": " ".join(map(str, tags))})
 
 
 if __name__ == "__main__":

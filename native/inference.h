@@ -11,20 +11,30 @@ using wire::Row;
 using Rows = std::span<Row*>;
 
 struct Shape {
-    int rows, deck = 0, played = 0, tokens = 0, actions = 0;
+    int rows, deck = 0, played = 0, tokens = 0, actions = 0, history;
     auto operator<=>(const Shape&) const = default;
 
-    explicit Shape(Rows batch) : rows(batch.size()) {
+    Shape(Rows batch, bool events) : rows(batch.size()), history(events ? 0 : -1) {
         for (const Row* r : batch) {
             deck = std::max(deck, int(r->deck.size()));
             played = std::max(played, int(r->played.size()));
             tokens = std::max(tokens, int(r->ids.size()));
             actions = std::max(actions, r->actions());
+            if (events) history = std::max(history, int(r->ev_src.size()));
         }
     }
 
-    bool bucket() {
+    bool bucket(bool policy) {
         if (rows > 128 || deck > 32 || played > 32 || tokens > 64 || actions > 64) return false;
+        if (history >= 0) {
+            if (rows > (policy ? 16 : 64)) return false;
+            rows = policy && rows == 1 ? 1 : rows <= 4 ? 4 : rows <= 16 ? 16 : rows <= 32 ? 32 : 64;
+            deck = played = 32;
+            tokens = 64;
+            actions = policy ? 64 : 0;
+            history = history <= 32 ? 32 : history <= 96 ? 96 : 256;
+            return rows * history <= 8192 && !(policy && rows > 4 && history > 96);
+        }
         rows = rows <= 4 ? 4 : rows <= 16 ? 16 : rows <= 32 ? 32 : rows <= 64 ? 64 : 128;
         deck = played = 32;
         tokens = tokens <= 32 ? 32 : 64;
@@ -56,6 +66,13 @@ struct Batch {
             add("tok_comp_ids", at::kLong, {s.tokens, 6});
             add("tok_comp_roles", at::kLong, {s.tokens, 6});
             add("tok_mask", at::kBool, {s.tokens});
+            if (s.history >= 0) {
+                add("ev_src", at::kLong, {s.history});
+                add("ev_tgt", at::kLong, {s.history});
+                add("ev_meta", at::kLong, {s.history, 5});
+                add("ev_delta", at::kFloat, {s.history, 6});
+                add("ev_lengths", at::kLong, {});
+            }
             if (s.actions) {
                 add("act_info", at::kLong, {s.actions, 5});
                 add("act_ids", at::kLong, {s.actions, 2});
@@ -120,6 +137,14 @@ struct Batch {
         copy("tok_attrs", &Row::attrs);
         copy("tok_comp_ids", &Row::components);
         copy("tok_comp_roles", &Row::roles);
+        if (shape.history >= 0) {
+            copy("ev_src", &Row::ev_src);
+            copy("ev_tgt", &Row::ev_tgt);
+            copy("ev_meta", &Row::ev_meta);
+            copy("ev_delta", &Row::ev_delta);
+            auto lengths = cpu.at("ev_lengths").data_ptr<int64_t>();
+            for (Row* row : rows) *lengths++ = row->ev_src.size();
+        }
         if (shape.tokens) {
             auto tok = cpu.at("tok_mask").data_ptr<bool>();
             for (Row* row : rows) {
@@ -155,13 +180,14 @@ struct Batch {
 };
 
 // 与原服务 _needs_eager_policy 一致。补齐长度对 BF16 舍入的影响可能改变首选动作。
-inline bool retry(const Row& row) {
+inline bool retry(const Row& row, bool history) {
     if (row.actions() < 2) return false;
     const auto* logits = row.output.data() + 1;
     int best = std::max_element(logits, logits + row.actions()) - logits;
     int exp;
     std::frexp(logits[best], &exp);
-    double margin = std::max(.01, std::ldexp(1., exp - 7));
+    double ulp = std::ldexp(1., exp - 7);
+    double margin = history ? std::max(.03125, 2 * ulp) : std::max(.01, ulp);
     for (int i = 0; i < row.actions(); ++i) {
         if (i == best || double(logits[best]) - logits[i] > margin) continue;
         auto same = [&](const auto& data, int width) {
@@ -175,6 +201,7 @@ inline bool retry(const Row& row) {
 
 struct Engine {
     torch::jit::Module model;
+    const wire::Masks& masks;
     std::map<Shape, Batch> cache;
     int64_t batches = 0, rows = 0, ties = 0, fallback = 0;
 
@@ -199,7 +226,7 @@ struct Engine {
                     indices.push_back(i);
                 }
             }
-            Batch input(model, Shape(batch), false);
+            Batch input(model, Shape(batch, masks.history), false);
             input.pack(batch);
             input.device.copy_(input.host, true);
             input.gpu.insert("root_indices", at::tensor(indices, at::kLong).to(at::kCUDA));
@@ -230,15 +257,15 @@ struct Engine {
         }
     }
 
-    void predict(Rows pending) {
+    void predict(Rows pending, bool policy) {
         while (!pending.empty()) {
             Rows batch = pending.first(std::min<size_t>(pending.size(), 256));
             pending = pending.subspan(batch.size());
             ++batches;
             rows += batch.size();
-            const Shape exact(batch);
+            const Shape exact(batch, masks.history);
             Shape s = exact;
-            if (!s.bucket()) {
+            if (masks.previous || !s.bucket(policy)) {
                 fallback += batch.size();
                 Batch(model, exact, false).predict(batch, false);
                 continue;
@@ -246,10 +273,12 @@ struct Engine {
             cache.try_emplace(s, model, s, true).first->second.predict(batch, true);
             std::vector<Row*> near;
             for (Row* row : batch)
-                if (retry(*row)) near.push_back(row);
+                if (retry(*row, masks.history)) near.push_back(row);
             if (!near.empty()) {
                 ties += near.size();
-                Batch(model, Shape(near), false).predict(near, false);
+                // 全历史注意力的 BF16 舍入还依赖同批其他行的长度。
+                Rows replay = masks.history ? batch : Rows(near);
+                Batch(model, Shape(replay, masks.history), false).predict(replay, false);
             }
         }
     }

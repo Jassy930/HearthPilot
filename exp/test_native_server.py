@@ -10,7 +10,7 @@ import subprocess
 from types import SimpleNamespace
 
 from autostone_gpu_server import Handler, InferenceWorker, REQUEST_HEADER, control_rpc, frame, read_frame
-from test_autostone_fast_inference import make_row
+from test_autostone_fast_inference import make_row, with_history
 from test_autostone_stable_inference import real_rows, wire_row
 
 
@@ -26,6 +26,7 @@ def check(binary, policy, checkpoint, rollout):
         info = control_rpc(port, "vocab", slot=0)
         model, _, cfg, tag406, global_ids, eot_ids = worker.slots[0]
         assert info["vocab"] == vocab
+        assert info["history_mode"] == cfg.history_mode
         assert info["has_delta_head"] == cfg.use_delta_head
         assert info["has_clock_head"] == (cfg.use_delta_head and cfg.use_clock_head)
         rows = real_rows(rollout, vocab, cfg)
@@ -68,7 +69,12 @@ def check(binary, policy, checkpoint, rollout):
             components["tok_comp_roles"][role, :] = role
             components["act_info"][role, 1:3] = [0, -1]
             components["act_ids"][role] = [role, len(vocab) - role]
-        synthetic = ((1, wide), (2, make_row(4, eot=True)), (3, make_row(0, 0)), (3, components))
+        masked = make_row(6, eot=True)
+        masked["tok_zone"][:] = [6, 6, 7, 7, 1, 3]
+        if eot_ids:
+            masked["tok_ids"][[0, 2]] = min(eot_ids)
+        synthetic = ((1, wide), (2, masked), (3, make_row(0, 0)), (3, components),
+                     *((1, with_history(make_row(4, 3), length)) for length in (0, 32, 33, 96, 97, 256)))
         for op, row in synthetic:
             data = request(op, [row])
             assert rpc(data) == Handler.infer(handler, data), f"synthetic opcode {op}"
@@ -80,9 +86,12 @@ def check(binary, policy, checkpoint, rollout):
         nan["dense"][0] = float("nan")
         delta = make_row(3)
         delta["ev_delta"][0, 1] = float("inf")
+        event = make_row(3)
+        event["ev_meta"][0, 4] = 64
         valid = request(1, [small])
         invalid = (valid[:-1], valid + b"x", request(3, [bad]), request(1, [nan]), request(2, [delta]),
-                   REQUEST_HEADER.pack(2, 0, 65535), valid[:1] + b"\x01" + valid[2:])
+                   REQUEST_HEADER.pack(2, 0, 65535), valid[:1] + b"\x01" + valid[2:],
+                   request(2, [event]), request(2, [with_history(make_row(2), 257)]))
         with connect() as sock, sock.makefile("rb") as stream:
             for payload in invalid:
                 sock.sendall(frame(payload))
@@ -90,7 +99,7 @@ def check(binary, policy, checkpoint, rollout):
             sock.sendall(frame(valid))
             assert read_frame(stream) == Handler.infer(handler, valid)
 
-        def same_batch(pair, expected):
+        def concurrent_pair(pair, expected, batches=1):
             # 只暂停本测试拉起的子进程，保证两个已连接的请求出现在同一轮 poll 中。
             with connect() as a, connect() as b, a.makefile("rb") as sa, b.makefile("rb") as sb:
                 for sock, stream in ((a, sa), (b, sb)):
@@ -106,10 +115,11 @@ def check(binary, policy, checkpoint, rollout):
                     server.send_signal(signal.SIGCONT)
                 assert read_frame(sa) == expected[0]
                 assert read_frame(sb) == expected[1]
-                assert control_rpc(port, "stats")["batches"] == before + 1
+                assert control_rpc(port, "stats")["batches"] == before + batches
 
         pair = (request(1, [make_row(5, 3)]), request(2, [make_row(4, eot=True)]))
-        same_batch(pair, [Handler.infer(handler, payload) for payload in pair])
+        concurrent_pair(pair, [Handler.infer(handler, payload) for payload in pair],
+                        batches=1 if cfg.history_mode == "none" else 2)
         grouped = 0
         for op, flag in ((4, "has_delta_head"), (5, "has_clock_head")):
             # 根带结束事件，候选不带，确保分组掩码不依赖末条事件。
@@ -126,8 +136,8 @@ def check(binary, policy, checkpoint, rollout):
                 grouped += len(group)
             results = worker.predict(model, len(vocab), cfg, op, groups, tag406_id=tag406,
                                      global_strip_ids=global_ids, eot_strip_ids=eot_ids)
-            same_batch(payloads, [bytes([op]) + b"".join(field.astype("<f4").tobytes() for field in result)
-                                  for result in results])
+            concurrent_pair(payloads, [bytes([op]) + b"".join(field.astype("<f4").tobytes() for field in result)
+                                       for result in results])
 
         # 不同连接并发入队时形状可能变化，检查响应边界和动作个数。
         def concurrent(row):

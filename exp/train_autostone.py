@@ -459,7 +459,7 @@ class AutoStoneNet(nn.Module):
         if self.config.history_mode == "prev_turns":
             lengths = prev_turns_lengths(batch["ev_meta"], lengths)
         width = self.config.max_events
-        row = torch.arange(len(lengths), device=lengths.device)
+        row = torch.arange(lengths.shape[0], device=lengths.device)
         history = batch
         if batch["ev_src"].shape[1] > width:
             start = (lengths - width).clamp_min(0)
