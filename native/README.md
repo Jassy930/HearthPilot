@@ -2,6 +2,8 @@
 
 本目录包含 C++20 配对器和 Linux CUDA 推理服务。现阶段一局完整自博弈仍由 .NET 10 的 FasterStone 推演局面、执行搜索并写轨迹。模型导出、对照测试和 ExIt 训练需要 Python。导出之后，运行 `matchups` 和 `policy_server` 均无需 Python 解释器。
 
+实测吞吐、搜索预算、独立评测与已知限制见[实验记录](RESULTS.md)。
+
 ## 生成配对
 
 在仓库根目录执行。配对器本身只依赖 C++20。
