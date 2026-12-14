@@ -1,8 +1,22 @@
-# HSGuru 自博弈与 C++ 推理
+# HSGuru 离线自博弈
 
-本目录包含 C++20 配对器和 Linux CUDA 推理服务。现阶段一局完整自博弈仍由 .NET 10 的 FasterStone 推演局面、执行搜索并写轨迹。模型导出、对照测试和 ExIt 训练需要 Python。导出之后，运行 `matchups` 和 `policy_server` 均无需 Python 解释器。
+Linux x86-64 上可用 C++20 配对、CUDA 推理和校验轨迹。NativeAOT 编译整个离线规则库、模拟器、搜索与轨迹写入，不按热门牌表删减规则。准备好可执行文件、依赖库和模型后，采样机可以不安装 dotnet 和 Python 解释器。规则与搜索的源码仍是 C#，可执行文件包含 .NET 运行时组件和 GC。模型导出、对照测试和 ExIt 训练仍需 Python。
 
 实测吞吐、搜索预算、独立评测与已知限制见[实验记录](RESULTS.md)。
+
+## 构建和对照整套离线引擎
+
+在仓库根目录执行。构建机需要 .NET 10 SDK、Clang、zlib 开发包和 C++20 编译器。轨迹校验器使用 simdjson（Ubuntu 的 `libsimdjson-dev`）。若系统只有版本化的 Clang 命令，在 make 参数中加上 `AOT_CC=clang-18`。
+
+```sh
+make -C native offline build/matchups build/check_matchups
+uv run exp/test_check_matchups.py
+make -C native check-offline
+```
+
+`offline` 将 `Experiment`、`HsSim`、`EngineProof` 和验证用的事件记录放在 `native/build/offline/`。采样只运行 `Experiment`。保留仓库中的牌表和规则数据，在仓库根目录运行。只需构建时可以跳过 `check-offline`。
+
+`check-offline` 构建普通版作对照。它逐字节比较导出的卡牌表、离线随机池、八组对战的动作记录、每步随机数状态及终局与历史摘要，再跑克隆、事件、圣盾、剧毒和全标准卡回归。模拟使用独立临时目录，失败时打印路径并保留对照文件。固定种子测试需要旧版随机池。仓库本地缺少该文件时，脚本通过 curl 从 [SoloStone 固定版本](https://github.com/KeyStarr/SoloStone/tree/8f586547d7b5050a39c3f19c9685c47c98913b07/tests/goldens/pools) 读取并校验 SHA-256。离线时可提前将脚本中指定的 XML 放在 `fasterstone/tests/goldens/pools/`。训练和采样都不需要下载这份历史文件。
 
 ## 生成配对
 
@@ -28,7 +42,6 @@ native/build/matchups native/hsguru-37.2.2-20261214.tsv 100 7010000 256 > native
 export LIBTORCH=$(uv run --active python -c 'from pathlib import Path; import torch; print(Path(torch.__file__).parent)')
 export OMP_NUM_THREADS=1
 make -C native build/policy_server build/policy_bench
-dotnet build exp/Experiment.csproj -c Release
 ckpt=checkpoints/hearthpilot-r12a-eotv3-mild-18k.pt
 sample=data/rollouts/rollout-0.jsonl
 uv run --active python exp/export_native_policy.py "$ckpt" "$sample" native/build/policy
@@ -51,16 +64,16 @@ native/build/policy_server native/build/policy/policy.pt
 ```sh
 printf 'R12a 端口号 '
 read -r port
-export AUTOSTONE_BENCH_CLIENT_CACHE=1
+export AUTOSTONE_BENCH_CLIENT_CACHE=1 DOTNET_GCHeapCount=8
 mkdir -p data
 run=$(mktemp -d "$PWD/data/run-XXXXXXXX")
-dll=exp/bin/Release/net10.0/Experiment.dll
+engine=native/build/offline/Experiment
 model=gpu:127.0.0.1:$port/0
-dotnet "$dll" autostone-rollout model="$model" opp_model=self search_mode=gumbel rollout_k=16 group_k=1 \
+"$engine" autostone-rollout model="$model" opp_model=self search_mode=gumbel rollout_k=16 group_k=1 \
     decks=exp/standard-decks-v3722.json first=6809998 seeds=1 workers=2 out="$run/warm.jsonl"
-time dotnet "$dll" autostone-rollout model="$model" opp_model=self search_mode=gumbel rollout_k=16 group_k=1 \
-    matchups=native/build/plan.json workers=24 out="$run/rollout-0.jsonl"
-uv run exp/check_matchups.py native/build/plan.json "$run"/rollout-*.jsonl
+time "$engine" autostone-rollout model="$model" opp_model=self search_mode=gumbel rollout_k=16 group_k=1 \
+    matchups=native/build/plan.json workers=48 out="$run/rollout-0.jsonl"
+native/build/check_matchups native/build/plan.json "$run"/rollout-*.jsonl
 ```
 
 `matchups` 自带牌库，不能与 `decks` 或 `primary_deck(s)` 同用。可以传 `first` 和 `seeds` 切分范围，分片分别写入 `rollout-0.jsonl`、`rollout-1.jsonl` 等。检查器会核对标签、种子、座次、分组、动作下标和双方的搜索访问量。改变 `group_k` 时，检查器也要传对应的 `--group-k`。异步合批、BF16 舍入和缓存会影响具体决策，相同排表不保证轨迹逐步相同。
@@ -84,7 +97,7 @@ candidate_pid=$!
 printf '候选端口号 '
 read -r candidate_port
 native/build/matchups native/hsguru-37.2.2-20261214.tsv 100 7200000 512 > "$run/duel.json"
-dotnet "$dll" autostone-duel model="gpu:127.0.0.1:$candidate_port/0" opp_model="$model" \
+"$engine" autostone-duel model="gpu:127.0.0.1:$candidate_port/0" opp_model="$model" \
     matchups="$run/duel.json" workers=24 search_mode=gumbel rollout_k=16 lethal_ms=0 mull_draws=4 out="$run/games.jsonl"
 uv run exp/eval_autostone.py --analyze-only "$run/games.jsonl"
 kill "$candidate_pid"
