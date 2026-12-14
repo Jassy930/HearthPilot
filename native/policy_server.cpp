@@ -114,6 +114,7 @@ int main(int argc, char** argv) try {
 
         vector<int> pending;
         vector<wire::Row*> batch;
+        array<vector<wire::Request*>, 2> groups;
         for (auto [fd, events, revents] : fds) {
             if (fd == listener || !revents) continue;
             auto& c = clients.at(fd);
@@ -124,8 +125,16 @@ int main(int argc, char** argv) try {
                     continue;
                 }
                 c.request.decode(c.frame, masks);
+                if (c.request.op >= 4) {
+                    if (!engine.model.find_method("delta"))
+                        throw invalid_argument("Checkpoint has no delta advantage head");
+                    if (c.request.op == 5 && !engine.model.find_method("clock"))
+                        throw invalid_argument("Checkpoint has no clock head");
+                    groups[c.request.op - 4].push_back(&c.request);
+                } else {
+                    for (auto& row : c.request.rows) batch.push_back(&row);
+                }
                 pending.push_back(fd);
-                for (auto& row : c.request.rows) batch.push_back(&row);
             } catch (const invalid_argument& e) {
                 send_frame(fd, char(1) + string(e.what()));
             } catch (const runtime_error&) {
@@ -135,6 +144,8 @@ int main(int argc, char** argv) try {
         }
         // 估值头与动作无关。混合批次中估值行的动作全被屏蔽，只回传第一列。
         engine.predict(batch);
+        engine.predict_groups(groups[0], 4);
+        engine.predict_groups(groups[1], 5);
         for (int fd : pending) send_frame(fd, clients.at(fd).request.response());
     }
 } catch (const exception& e) {

@@ -76,7 +76,7 @@ native/build/policy_bench native/build/policy/policy.pt native/build/policy/batc
 uv run --active python exp/test_native_server.py native/build/policy_server native/build/policy/policy.pt "$ckpt" "$sample"
 ```
 
-`policy_bench` 用轨迹前缀做固定输入回放，单位是模型输入行/秒。`test_native_server.py` 启动临时服务，用相同输入和批次与原版快速服务逐字节比对，再测并发请求与坏帧恢复。服务只支持 V3 无历史模型、EOT mask v3 和 128/44/6 维协议。它仍用末事件判断回合结束，不能直接丢弃估值请求的事件流。
+`policy_bench` 用轨迹前缀做固定输入回放，单位是模型输入行/秒。`test_native_server.py` 启动临时服务，用相同输入和批次与原版快速服务逐字节比对，再测并发请求与坏帧恢复。服务支持 V3 无历史模型、EOT mask v3 和 128/44/6 维协议。单独估值时用末事件判断回合结束，必须保留事件流。分组估值按位置区分起始局面和回合末候选，合批时保留它们的对应关系。
 
 ## 完整采样和训练
 
@@ -84,7 +84,9 @@ uv run --active python exp/test_native_server.py native/build/policy_server nati
 native/build/policy_server native/build/policy/policy.pt
 ```
 
-服务仅监听本机，输出 `READY 端口号`。固定权重占用槽位 0，可查询 `vocab`、`stats`，支持单步、批量估值和批量策略，不支持热更新、Delta 或 Clock 头。用 Ctrl+C 结束进程。
+服务仅监听本机，输出 `READY 端口号`。固定权重占用槽位 0，可查询 `vocab`、`stats`，支持单步、批量估值和批量策略。切换权重时启动独立进程。用 Ctrl+C 结束进程。
+
+重新导出旧版 `policy.pt` 可启用检查点自带的 Delta 候选估值（操作码 4）。同时具有 Clock 头的检查点还可返回双方预计获胜回合和胜率估计（操作码 5）。`vocab` 响应的 `has_delta_head`、`has_clock_head` 标明可用接口。仓库配套的 R12a 使用第二版 Delta 交叉注意力，没有 Clock 头。
 
 在另一个终端从仓库根目录执行，将 `port` 设成实际端口。先预热两局，再计时采样进程启动到轨迹落盘。校验通过后才能按有效局数折算每小时吞吐。
 

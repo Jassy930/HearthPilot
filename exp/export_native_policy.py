@@ -6,7 +6,7 @@ from pathlib import Path
 import torch
 
 from autostone_fast_inference import _serving_model, prepare_policy_rows
-from train_autostone import encode_state, eot_mask_tag_ids, load_checkpoint, pack_states
+from train_autostone import clock_metrics_from_logits, encode_state, eot_mask_tag_ids, load_checkpoint, pack_states
 
 
 class Policy(torch.nn.Module):
@@ -20,6 +20,36 @@ class Policy(torch.nn.Module):
 
     def values(self, batch):
         return self.model(batch)["value_logit"][:, None]
+
+    def _group(self, batch, clock):
+        out = self.model(batch, return_rep=True)
+        rep = out["state_rep"]
+        root = batch["root_indices"]
+        n = rep.size(0) - root.size(0)
+        tokens = ()
+        if self.model.delta_xattn is not None:
+            tok, mask = out["tok_rep"], out["tok_mask"]
+            tokens = (tok[root], mask[root], tok[n:], mask[n:])
+        adv = self.model.predict_delta_adv(rep[root], rep[n:], *tokens)
+        result = [adv, out["value_logit"][n:]]
+        if clock:
+            logits = self.model.predict_clock(rep)
+            metrics = clock_metrics_from_logits(logits["goldfish_logits"], logits["survival_logits"])
+            result.extend((metrics.goldfish_expected, metrics.survival_expected, metrics.pwin_race))
+        return torch.cat(result)
+
+    def delta(self, batch):
+        return self._group(batch, False)
+
+    def clock(self, batch):
+        return self._group(batch, True)
+
+    # 交叉注意力在整批没有实体时跳过归约，trace 需要保留这个独立分支。
+    def delta_empty(self, batch):
+        return self.delta(batch)
+
+    def clock_empty(self, batch):
+        return self.clock(batch)
 
 
 @torch.no_grad()
@@ -60,9 +90,20 @@ def export(checkpoint, rollout, out):
     torch._C._jit_set_autocast_mode(False)
     with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
         example = (pack_states(rows[:8], "cuda", config=cfg),)
-        trace = torch.jit.trace_module(Policy(serving).eval(), {"forward": example, "values": example},
-                                       check_trace=False)
-    trace = torch.jit.freeze(trace, preserved_attrs=["values"], optimize_numerics=False)
+        methods = {"forward": example, "values": example}
+        if cfg.use_delta_head:
+            group = dict(example[0], root_indices=torch.arange(6, device="cuda") % 2)
+            empty = {k: v[:, :0] if k.startswith(("tok_", "act_")) else v for k, v in group.items()}
+            methods.update(delta=(group,), delta_empty=(empty,))
+            if cfg.use_clock_head:
+                methods.update(clock=(group,), clock_empty=(empty,))
+        trace = torch.jit.trace_module(Policy(serving).eval(), methods, check_trace=False)
+    trace = torch.jit.freeze(trace, preserved_attrs=list(methods), optimize_numerics=False)
+    for name in methods.keys() - {"forward", "values"}:
+        with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
+            expected = getattr(Policy(model), name)(*methods[name])
+        with torch.jit.optimized_execution(False):
+            torch.testing.assert_close(getattr(trace, name)(*methods[name]), expected, rtol=0, atol=0)
     out.mkdir(parents=True, exist_ok=True)
     for size in sizes:
         if size > len(rows):
@@ -78,7 +119,7 @@ def export(checkpoint, rollout, out):
         print(f"batch={size} tokens={batch['tok_ids'].size(1)} actions={batch['act_info'].size(1)}")
     # 将协议和掩码与权重放在同一个文件，服务只声明已实现的推理接口。
     info = dict(vocab=vocab, arch_version=3, dense_dim=128, tok_attr_dim=44, max_comp=6,
-                history_mode="none", static_weights=True, has_delta_head=False, has_clock_head=False)
+                history_mode="none", static_weights=True, has_delta_head="delta" in methods, has_clock_head="clock" in methods)
     tags = [len(vocab), cfg.ev_type_vocab, len(global_ids), *sorted(global_ids), len(eot_ids), *sorted(eot_ids)]
     torch.jit.save(trace, str(out / "policy.pt"), _extra_files={
         "vocab.json": json.dumps(info), "eot_v3": " ".join(map(str, tags))})

@@ -23,12 +23,17 @@ def check(binary, policy, checkpoint, rollout):
             raise RuntimeError(f"Native server did not start: {ready}")
         port = int(ready[1])
         vocab = worker.reload(0, checkpoint)
-        assert control_rpc(port, "vocab", slot=0)["vocab"] == vocab
-        rows = real_rows(rollout, vocab, worker.slots[0][2])
+        info = control_rpc(port, "vocab", slot=0)
+        model, _, cfg, tag406, global_ids, eot_ids = worker.slots[0]
+        assert info["vocab"] == vocab
+        assert info["has_delta_head"] == cfg.use_delta_head
+        assert info["has_clock_head"] == (cfg.use_delta_head and cfg.use_clock_head)
+        rows = real_rows(rollout, vocab, cfg)
         handler = SimpleNamespace(server=SimpleNamespace(worker=worker))
 
         def request(op, values):
-            return REQUEST_HEADER.pack(op, 0, 0 if op == 1 else len(values)) + b"".join(map(wire_row, values))
+            count = 0 if op == 1 else len(values) - int(op >= 4)
+            return REQUEST_HEADER.pack(op, 0, count) + b"".join(map(wire_row, values))
 
         def connect():
             return socket.create_connection(("127.0.0.1", port), timeout=60)
@@ -85,23 +90,44 @@ def check(binary, policy, checkpoint, rollout):
             sock.sendall(frame(valid))
             assert read_frame(stream) == Handler.infer(handler, valid)
 
-        # 只暂停本测试拉起的子进程，保证两个已连接的请求出现在同一轮 poll 中。
+        def same_batch(pair, expected):
+            # 只暂停本测试拉起的子进程，保证两个已连接的请求出现在同一轮 poll 中。
+            with connect() as a, connect() as b, a.makefile("rb") as sa, b.makefile("rb") as sb:
+                for sock, stream in ((a, sa), (b, sb)):
+                    sock.sendall(frame(b'\x00{"op":"stats"}'))
+                    assert read_frame(stream)[0] == 0
+                before = control_rpc(port, "stats")["batches"]
+                try:
+                    server.send_signal(signal.SIGSTOP)
+                    assert os.WIFSTOPPED(os.waitpid(server.pid, os.WUNTRACED)[1])
+                    a.sendall(frame(pair[0]))
+                    b.sendall(frame(pair[1]))
+                finally:
+                    server.send_signal(signal.SIGCONT)
+                assert read_frame(sa) == expected[0]
+                assert read_frame(sb) == expected[1]
+                assert control_rpc(port, "stats")["batches"] == before + 1
+
         pair = (request(1, [make_row(5, 3)]), request(2, [make_row(4, eot=True)]))
-        with connect() as a, connect() as b, a.makefile("rb") as sa, b.makefile("rb") as sb:
-            for sock, stream in ((a, sa), (b, sb)):
-                sock.sendall(frame(b'\x00{"op":"stats"}'))
-                assert read_frame(stream)[0] == 0
-            before = control_rpc(port, "stats")["batches"]
-            try:
-                server.send_signal(signal.SIGSTOP)
-                assert os.WIFSTOPPED(os.waitpid(server.pid, os.WUNTRACED)[1])
-                a.sendall(frame(pair[0]))
-                b.sendall(frame(pair[1]))
-            finally:
-                server.send_signal(signal.SIGCONT)
-            assert read_frame(sa) == Handler.infer(handler, pair[0])
-            assert read_frame(sb) == Handler.infer(handler, pair[1])
-            assert control_rpc(port, "stats")["batches"] == before + 1
+        same_batch(pair, [Handler.infer(handler, payload) for payload in pair])
+        grouped = 0
+        for op, flag in ((4, "has_delta_head"), (5, "has_clock_head")):
+            # 根带结束事件，候选不带，确保分组掩码不依赖末条事件。
+            groups = [[make_row(3, eot=True), make_row(5)], rows[2][:8]]
+            payloads = [request(op, group) for group in groups]
+            assert rpc(payloads[0][:-1])[0] == 1
+            assert rpc(REQUEST_HEADER.pack(op, 0, 0))[0] == 1
+            if not info[flag]:
+                assert rpc(payloads[0])[0] == 1
+                continue
+            for group in (*groups, [make_row(0), make_row(0)], rows[2][:33]):
+                data = request(op, group)
+                assert rpc(data) == Handler.infer(handler, data), (op, len(group))
+                grouped += len(group)
+            results = worker.predict(model, len(vocab), cfg, op, groups, tag406_id=tag406,
+                                     global_strip_ids=global_ids, eot_strip_ids=eot_ids)
+            same_batch(payloads, [bytes([op]) + b"".join(field.astype("<f4").tobytes() for field in result)
+                                  for result in results])
 
         # 不同连接并发入队时形状可能变化，检查响应边界和动作个数。
         def concurrent(row):
@@ -111,7 +137,7 @@ def check(binary, policy, checkpoint, rollout):
         with ThreadPoolExecutor(8) as pool:
             list(pool.map(concurrent, rows[3]))
         print("identical_rows", checked, "synthetic_rows", len(synthetic), "mixed_rows", 2, "concurrent_rows", len(rows[3]),
-              "invalid_frames", len(invalid), "server", control_rpc(port, "stats"))
+              "grouped_rows", grouped, "invalid_frames", len(invalid), "server", control_rpc(port, "stats"))
     finally:
         worker.close()
         server.terminate()

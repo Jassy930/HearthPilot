@@ -94,7 +94,7 @@ struct Batch {
         result.copy_(forward({gpu}).toTensor(), true);
     }
 
-    void predict(Rows rows, bool replay) {
+    void pack(Rows rows) {
         // 每个字段按整批连续排列，一次复制到 GPU。复用时清掉上一批的填充区域。
         std::memset(host.data_ptr(), 0, host.numel());
         auto copy = [&]<class T>(const char* name, T Row::*field) {
@@ -137,6 +137,10 @@ struct Batch {
                 act += shape.actions;
             }
         }
+    }
+
+    void predict(Rows rows, bool replay) {
+        pack(rows);
         if (replay) graph.replay();
         else run();
         c10::cuda::getCurrentCUDAStream().synchronize();
@@ -173,6 +177,58 @@ struct Engine {
     torch::jit::Module model;
     std::map<Shape, Batch> cache;
     int64_t batches = 0, rows = 0, ties = 0, fallback = 0;
+
+    // 同批先放所有根，再按请求顺序放候选。每个候选只与自己的根做交叉注意力。
+    void predict_groups(std::span<wire::Request*> requests, int op) {
+        while (!requests.empty()) {
+            size_t roots = 1, total = requests.front()->rows.size();
+            while (roots < requests.size() && total + requests[roots]->rows.size() <= 256)
+                total += requests[roots++]->rows.size();
+            auto groups = requests.first(roots);
+            requests = requests.subspan(roots);
+            ++batches;
+            rows += total;
+            std::vector<Row*> batch;
+            std::vector<int64_t> indices;
+            batch.reserve(total);
+            indices.reserve(total - roots);
+            for (auto* g : groups) batch.push_back(&g->rows[0]);
+            for (size_t i = 0; i < roots; ++i) {
+                for (auto& row : std::span(groups[i]->rows).subspan(1)) {
+                    batch.push_back(&row);
+                    indices.push_back(i);
+                }
+            }
+            Batch input(model, Shape(batch), false);
+            input.pack(batch);
+            input.device.copy_(input.host, true);
+            input.gpu.insert("root_indices", at::tensor(indices, at::kLong).to(at::kCUDA));
+            std::string name = op == 4 ? "delta" : "clock";
+            if (!input.shape.tokens) name += "_empty";
+            auto result = model.get_method(name)({input.gpu}).toTensor().cpu().contiguous();
+            const size_t ends = total - roots, clocks = op == 5 ? 3 : 0;
+            if (size_t(result.numel()) != 2 * ends + clocks * total)
+                throw std::runtime_error("Invalid grouped prediction size");
+            auto data = result.data_ptr<float>();
+            for (int64_t i = 0; i < result.numel(); ++i)
+                if (!std::isfinite(data[i])) throw std::runtime_error("Non-finite grouped prediction");
+            size_t offset = 0;
+            for (size_t i = 0; i < roots; ++i) {
+                const size_t count = groups[i]->rows.size() - 1;
+                auto& out = groups[i]->grouped;
+                out.clear();
+                auto append = [&](const float* p) { out.insert(out.end(), p + offset, p + offset + count); };
+                append(data);
+                append(data + ends);
+                for (size_t k = 0; k < clocks; ++k) {
+                    auto field = data + 2 * ends + k * total;
+                    out.push_back(field[i]);
+                    append(field + roots);
+                }
+                offset += count;
+            }
+        }
+    }
 
     void predict(Rows pending) {
         while (!pending.empty()) {

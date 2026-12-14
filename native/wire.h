@@ -46,6 +46,8 @@ struct Row {
     int actions() const { return info.size() / 5; }
 };
 
+enum class Input { policy, value, root, endpoint };
+
 struct Reader {
     std::span<const char> bytes;
     const Masks& masks;
@@ -74,7 +76,7 @@ struct Reader {
         }
     }
 
-    void state(Row& r, bool policy) {
+    void state(Row& r, Input input) {
         take(r.dense.data(), r.dense.size());
         for (float value : r.dense)
             if (!std::isfinite(value)) throw std::invalid_argument("Non-finite dense feature");
@@ -92,15 +94,15 @@ struct Reader {
         if (std::any_of(r.roles.begin(), r.roles.end(), [](int role) { return role >= 8; }))
             throw std::invalid_argument("Invalid component role");
 
-        // R12a 不编码历史，但最后一条事件决定是否应用回合结束掩码。
+        // 单独估值看最后一条事件。分组估值由根和候选的位置决定掩码。
         int events = count(256);
         for (int i = 0; i < events * 2; ++i) count(masks.vocab);
-        bool eot = false;
+        bool eot = input == Input::endpoint;
         for (int i = 0; i < events; ++i) {
             auto kind = get<uint8_t>(), own = get<uint8_t>();
             if (kind >= masks.events || own > 1 || get<uint8_t>() >= 7 || get<uint8_t>() >= 16 || get<uint8_t>() >= 64)
                 throw std::invalid_argument("Invalid event metadata");
-            eot = !policy && kind == 6 && own == 1;
+            if (input == Input::value) eot = kind == 6 && own == 1;
         }
         for (int i = 0; i < events * 6; ++i)
             if (!std::isfinite(get<float>())) throw std::invalid_argument("Non-finite event delta");
@@ -134,7 +136,7 @@ struct Reader {
         r.attrs.resize(kept * 44);
         r.components.resize(kept * 6);
         r.roles.resize(kept * 6);
-        if (!policy) return;
+        if (input != Input::policy) return;
         int actions = count(max_frame / 34);
         read(r.info, actions * 5);
         read(r.cards, actions * 2);
@@ -153,22 +155,33 @@ struct Reader {
 struct Request {
     int op = 0;
     std::vector<Row> rows;
+    std::vector<float> grouped;
 
     void decode(std::span<const char> bytes, const Masks& masks) {
         Reader reader{bytes, masks};
         op = reader.get<uint8_t>();
         if (reader.get<uint8_t>() != 0) throw std::invalid_argument("Only slot 0 is available");
         int n = reader.get<uint16_t>();
-        if (op < 1 || op > 3 || (op == 1) != (n == 0))
-            throw std::invalid_argument("Expected a step, values or a step batch");
-        if (reader.bytes.size() < 528u * std::max(1, n)) throw std::invalid_argument("Missing state data");
+        if (op < 1 || op > 5 || (op == 1) != (n == 0))
+            throw std::invalid_argument("Invalid inference opcode or count");
+        int count = (op == 1 || op >= 4) ? n + 1 : n;
+        if (reader.bytes.size() < 528u * count) throw std::invalid_argument("Missing state data");
         rows.clear();
-        rows.resize(op == 1 ? 1 : n);
-        for (auto& row : rows) reader.state(row, op != 2);
+        rows.resize(count);
+        for (int i = 0; i < count; ++i) {
+            auto input = op >= 4 ? (i ? Input::endpoint : Input::root)
+                                 : (op == 2 ? Input::value : Input::policy);
+            reader.state(rows[i], input);
+        }
         if (!reader.bytes.empty()) throw std::invalid_argument("Trailing bytes");
     }
 
     std::string response() const {
+        if (op >= 4) {
+            std::string result(1, char(op));
+            result.append(reinterpret_cast<const char*>(grouped.data()), grouped.size() * sizeof(float));
+            return result;
+        }
         std::string result(1, 0);
         auto put = [&](auto x) { result.append(reinterpret_cast<const char*>(&x), sizeof x); };
         if (op != 1) put(int32_t(rows.size()));
