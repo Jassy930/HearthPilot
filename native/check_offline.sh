@@ -41,6 +41,6 @@ else
 fi
 echo f4b528f0ab868fd10125f925a1b29e96a9a53f5281f7b293ea4aedf3945ceebb > "$pool.sha256"
 echo "$(cat "$pool.sha256")  $pool" | sha256sum -c -
-for suite in clone events standard-sets; do
+for suite in clone events hero-shield poisonous standard-sets; do
     env -i PATH=/usr/bin:/bin HOME="$run" "$bin/EngineProof" "--$suite-only"
 done

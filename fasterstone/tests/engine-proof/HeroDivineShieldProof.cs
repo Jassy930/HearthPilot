@@ -86,6 +86,7 @@ internal static class HeroDivineShieldProof
             Payment(history);
             PaymentBoundaries(history);
             CombatAndListeners(history);
+            ShieldLossBeforeNextDecision(history);
             Resume(history);
             Bypass(history);
             IceBlock(history);
@@ -203,6 +204,24 @@ internal static class HeroDivineShieldProof
         game.ProcessTasks();
         Check(bolvar.AttackDamage == 3 && ((Weapon)weapon).AttackDamage == 2,
             "minion shield loss still triggers both legacy listeners");
+    }
+
+    private static void ShieldLossBeforeNextDecision(bool history)
+    {
+        var game = NewGame(history);
+        var attacker = Summon(game, "CS2_182");
+        attacker.IsExhausted = false;
+        var savior = Core2026Proof.Summon(game.Player2, "MEND_801");
+        Check(game.Process(MinionAttackTask.Any(game.Player1, attacker, savior)) && !savior.HasDivineShield,
+            "combat consumes the defender's shield");
+        Check(game.TaskQueue.IsQuiescent && LifecycleRules.RecruitHealth(game.Player2) == 2,
+            "shield-loss triggers resolve before a search branch can clone the game");
+        foreach (var branch in new[] { game.CloneExact(history), Game.LoadSnapshot(game.SaveSnapshot()), game })
+        {
+            Check(branch.Process(EndTurnTask.Any(branch.Player1)), "resume the turn after shield loss");
+            Check(Core2026Proof.Summon(branch.Player2, "CS2_101t").Health == 2,
+                "the grant survives cloning and applies exactly once");
+        }
     }
 
     private static void Resume(bool history)

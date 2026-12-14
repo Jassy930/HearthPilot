@@ -378,7 +378,19 @@ namespace SabberStoneCore.Model.Entities
                     game.PowerHistory.Add(new PowerHistoryMetaData { Type = MetaDataType.DAMAGE,
                         Data = 0, Info = new List<int> { Id } });
                 }
-				if (!Actions.DeathContextRules.KeepShield(this)) HasDivineShield = false;
+				if (Actions.DeathContextRules.KeepShield(this)) return 0;
+				// Shield loss can enqueue reactions even though this hit deals no damage.
+				game.TaskQueue.StartEvent();
+				try
+				{
+					HasDivineShield = false;
+					if (!game.TaskQueue.IsEmpty)
+					{
+						using var shieldReaction = _history ? game.PowerHistory.DamageReaction() : null;
+						game.ProcessTasks();
+					}
+				}
+				finally { game.TaskQueue.EndEvent(); }
 				return 0;
 			}
 
