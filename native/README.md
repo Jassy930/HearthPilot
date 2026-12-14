@@ -4,6 +4,21 @@ Linux x86-64 上可用 C++20 配对、CUDA 推理和校验轨迹。NativeAOT 编
 
 实测吞吐、搜索预算、独立评测与已知限制见[实验记录](RESULTS.md)。
 
+## 整库转译为 C++20
+
+在 Linux x86-64 上使用 .NET SDK 10.0.402（运行时 10.0.13）、Git、CMake、Ninja、Clang 18、binutils-gold 和 zlib 开发包。首次生成会下载固定版本的 [IL2CXX](https://github.com/shin1m/IL2CXX/tree/26198063207b7120dd8822bbba22fc87bfe2195b)、它锁定的 Recyclone 和 NuGet 依赖。建议为每次构建预留 25 GiB 磁盘空间。并发编译占用较多内存，默认 4 路。
+
+```sh
+CC=clang-18 CXX=clang++-18 make -C native cpp
+bash native/check_offline.sh native/build/cpp
+```
+
+`make -C native check-cpp` 可一次完成生成、编译和对照。生成器从项目的 4 个程序集读取全部业务类型，生成 `HsSim`、`Experiment` 和 `EngineProof`。每次构建写入新的 `native/build/il2cxx.*` 目录，编译成功后 `native/build/cpp` 指向这次的可执行文件。生成目录里的 `compile.sh` 可以单独在无 SDK 的构建机上重编。生成目录含源码、依赖、授权说明和构建缓存，不提交 Git。
+
+C++ 版本使用 Recyclone 管理内存。构建仍以现有 C# 源码为输入，并静态链接 .NET 发布的 POSIX、国际化、加密和压缩等原生 C 库。采样不需要 CLR、JIT、.NET GC 或 Python 解释器。生成器对反射、开放泛型、事件、委托、快照和 JSON 的适配见 [engine.patch](il2cxx/engine.patch)。
+
+这是实验入口。下文的采样命令可将 `engine` 改为 `native/build/cpp/Experiment` 做对照。完整回归和速度验收通过前，保留 NativeAOT 作为默认入口。
+
 ## 构建和对照整套离线引擎
 
 在仓库根目录执行。构建机需要 .NET 10 SDK、Clang、zlib 开发包和 C++20 编译器。轨迹校验器使用 simdjson（Ubuntu 的 `libsimdjson-dev`）。若系统只有版本化的 Clang 命令，在 make 参数中加上 `AOT_CC=clang-18`。
@@ -16,7 +31,7 @@ make -C native check-offline
 
 `offline` 将 `Experiment`、`HsSim`、`EngineProof` 和验证用的事件记录放在 `native/build/offline/`。采样只运行 `Experiment`。保留仓库中的牌表和规则数据，在仓库根目录运行。只需构建时可以跳过 `check-offline`。
 
-`check-offline` 构建普通版作对照。先验证离线顾问快照、搜索和隐藏信息隔离，再逐字节比较卡牌表、候选动作和渲染结果、离线随机池、八组对战的动作记录、每步随机数状态及终局与历史摘要。最后跑克隆、事件、圣盾、剧毒和全标准卡回归。候选动作使用固定评估器，无需 GPU。这项检查不计入神经搜索吞吐。
+`check-offline` 构建普通版作对照。先验证离线顾问快照、搜索和隐藏信息隔离，再逐字节比较卡牌表、候选动作和渲染结果、离线随机池、八组对战的动作记录、每步随机数状态及终局与历史摘要。最后跑克隆、事件、圣盾、剧毒、快照类型编号、跨进程还原和全标准卡回归。候选动作使用固定评估器，无需 GPU。这项检查不计入神经搜索吞吐。
 
 模拟使用独立临时目录，失败时打印路径并保留对照文件。固定种子测试需要旧版随机池。仓库本地缺少该文件时，脚本通过 curl 从 [SoloStone 固定版本](https://github.com/KeyStarr/SoloStone/tree/8f586547d7b5050a39c3f19c9685c47c98913b07/tests/goldens/pools) 读取并校验 SHA-256。离线时可提前将脚本中指定的 XML 放在 `fasterstone/tests/goldens/pools/`。训练和采样都不需要下载这份历史文件。
 

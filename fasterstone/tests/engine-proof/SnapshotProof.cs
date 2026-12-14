@@ -436,9 +436,20 @@ internal static class SnapshotProof
         }
     }
 
+    private static void KeepSnapshotSlice()
+    {
+        // A span can be the only reference keeping its backing array alive across a collection.
+        var game = Fixture("UNG_941");
+        var expected = game.SaveSnapshot();
+        ReadOnlySpan<byte> slice = game.SaveSnapshot().AsSpan(3);
+        GC.Collect();
+        Check(slice.SequenceEqual(expected.AsSpan(3)), "snapshot slice lost its backing array");
+    }
+
     internal static void Run(bool full)
     {
         _roundTrips = _futures = _rejections = 0;
+        KeepSnapshotSlice();
         Seeded(full);
         Choices(full);
         Continuations();
