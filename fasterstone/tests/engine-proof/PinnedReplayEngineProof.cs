@@ -23,7 +23,11 @@ internal static partial class PinnedReplayEngineProof
         public JsonElement? Renewals { get; set; } // written by a tail renewal (transport-invariants --renew-replay-tail); not used here
     }
 
+    [JsonSerializable(typeof(PinnedReplay))]
+    private sealed partial class ReplayJson : JsonSerializerContext { }
+
     private static readonly JsonSerializerOptions Json = new() {
+        TypeInfoResolver = ReplayJson.Default,
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
     };
 

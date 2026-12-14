@@ -18,7 +18,7 @@ internal static class HistoryReplayProof
             if(facts.Count==checkpoint) {clone=live.CloneExact(history:true);snapshot=clone.SaveSnapshot();}
         });
         Simulation.Finish(record,original);
-        var copy=JsonSerializer.Deserialize<GameRecord>(JsonSerializer.Serialize(record));
+        var copy=JsonSerializer.Deserialize(JsonSerializer.Serialize(record, GameRecordJson.Default.GameRecord), GameRecordJson.Default.GameRecord);
         int step=0;
         var replay=Simulation.Run(copy,replay:true,started:g=>live=g,processed:_=>{
             Check(live.HistoryFacts.CanonicalText()==facts[step++],"schema-3 reexecution matches full logical log after each recorded action");

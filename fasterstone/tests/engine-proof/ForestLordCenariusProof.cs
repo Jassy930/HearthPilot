@@ -275,7 +275,7 @@ internal static class ForestLordCenariusProof
         foreach (var row in data.RootElement.GetProperty("games").EnumerateArray())
         {
             var expected = System.Text.Json.JsonSerializer.Deserialize<GameRecord>(row.GetRawText(),
-                new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true, TypeInfoResolver = GameRecordJson.Default });
             expected.ReplaySchema = 2;
             var game = Simulation.Run(expected, replay: true, processed: task => {
                 if (task.PlayerTaskType == PlayerTaskType.PLAY_CARD && task.Source?.Card.Id == "EDR_209") plays++;

@@ -185,6 +185,9 @@ internal static partial class RewindProof
             {
                 foreach (var item in callback.GetInvocationList()) Visit(item.Target, path + ".Target");
             }
+            // An engine array belongs to the element assembly. Traverse its entries, not runtime array fields.
+            else if (value is Array array)
+                foreach (var item in array) Visit(item, path + "[]");
             else if (value.GetType().Assembly == typeof(Game).Assembly || value.GetType().IsValueType)
                 foreach (var field in InstanceFields(value.GetType())) Visit(field.GetValue(value), path + "." + field.Name);
             else if (value is IDictionary dictionary)

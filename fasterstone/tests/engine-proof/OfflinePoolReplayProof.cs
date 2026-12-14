@@ -6,7 +6,7 @@ using SabberStoneCore.Model;
 
 internal static class OfflinePoolReplayProof
 {
-    private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+    private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, TypeInfoResolver = GameRecordJson.Default };
     private static void Check(bool value, string label) => OfflinePoolFixtures.Check(value, "replay: " + label);
     private static GameRecord Copy(GameRecord record) => JsonSerializer.Deserialize<GameRecord>(JsonSerializer.Serialize(record, Json), Json);
 

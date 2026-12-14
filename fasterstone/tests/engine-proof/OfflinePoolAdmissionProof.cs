@@ -165,7 +165,8 @@ internal static class OfflinePoolAdmissionProof
         }
         Directory.CreateDirectory("sim/out");
         File.WriteAllText("sim/out/offline-pool-requirements.json", JsonSerializer.Serialize(report,
-            new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true }) + "\n");
+            new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true,
+                TypeInfoResolver = GameRecordJson.Default }) + "\n");
         // An unadmitted integration slice must not hide unrelated admission fixture failures.
         report.ValidateRegistered();
         Console.WriteLine($"PASS offline pool admission: {report.Cards.Count} registered recipes; independent export counts for every declared filter/class/binding; eleven distinct controller-class counts; registered three accepted; multi-pool/dynamic shortages and source-exclusion 3->2 rejected; JSON report");

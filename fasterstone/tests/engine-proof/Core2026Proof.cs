@@ -142,7 +142,7 @@ internal static class Core2026Proof
     {
         using var document = JsonDocument.Parse(File.ReadAllText("tests/goldens/core-2026.json"));
         Check(document.RootElement.GetProperty("schema").GetInt32() == 3 && document.RootElement.GetProperty("suite").GetString() == "core-2026", "current Core golden schema/suite");
-        var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+        var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, TypeInfoResolver = GameRecordJson.Default };
         int count = 0;
         foreach (var row in document.RootElement.GetProperty("games").EnumerateArray())
         {

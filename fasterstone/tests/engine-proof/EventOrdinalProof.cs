@@ -85,10 +85,7 @@ internal static class EventOrdinalProof
     {
         // Code belongs to the engine even though its capture object does not. It cannot be
         // discarded as an external observer or rebound to an arbitrary restored owner.
-        var method = new System.Reflection.Emit.DynamicMethod("UnmappedGameplayCallback", typeof(void),
-            new[] { typeof(object), typeof(IEntity) }, typeof(Game).Module);
-        method.GetILGenerator().Emit(System.Reflection.Emit.OpCodes.Ret);
-        var handler = (TriggerManager.TriggerHandler)method.CreateDelegate(typeof(TriggerManager.TriggerHandler), new object());
+        var handler = CloneProof.UnmappedHandler();
         var game = new Game(new GameConfig { RandomSeed = 1, StartPlayer = 1, SkipMulligan = true, Logging = false });
         game.StartGame();
         foreach (var route in Routes(game))

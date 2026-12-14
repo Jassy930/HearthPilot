@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using HsSim;
 using SabberStoneCore.Actions;
 using SabberStoneCore.Config;
@@ -11,10 +12,14 @@ using SabberStoneCore.Model.Events;
 using SabberStoneCore.Tasks.SimpleTasks;
 using SabberStoneCore.Triggers;
 
-internal static class ResolutionProof
+internal static partial class ResolutionProof
 {
     private static void Check(bool condition, string message) { if (!condition) throw new Exception("resolution: " + message); }
-    private static readonly List<object> Reports = new();
+    private sealed record ShadowReport(string name, Dictionary<string, int> counts, ResolutionObservation[] observations);
+    [JsonSourceGenerationOptions(WriteIndented = true, UseStringEnumConverter = true)]
+    [JsonSerializable(typeof(List<ShadowReport>))]
+    private sealed partial class ShadowJson : JsonSerializerContext { }
+    private static readonly List<ShadowReport> Reports = new();
     private static readonly MethodInfo ProcessTasks = typeof(Game).GetMethod("ProcessTasks", BindingFlags.Instance | BindingFlags.NonPublic);
     private static void Drain(Game game) => ProcessTasks.Invoke(game, null);
     private static Game NewGame()
@@ -56,8 +61,8 @@ internal static class ResolutionProof
     private static void Report(string name, IEnumerable<ResolutionObservation> events)
     {
         var values = events.Where(e => e.Response.Id != 0).ToArray();
-        Reports.Add(new { name, counts = values.Where(e => e.Stage != "resolved" && e.Response.Divergence != ShadowDivergence.None)
-            .GroupBy(e => e.Response.Divergence.ToString()).ToDictionary(g => g.Key, g => g.Count()), observations = values });
+        Reports.Add(new(name, values.Where(e => e.Stage != "resolved" && e.Response.Divergence != ShadowDivergence.None)
+            .GroupBy(e => e.Response.Divergence.ToString()).ToDictionary(g => g.Key, g => g.Count()), values));
     }
 
     private static void Ordering()
@@ -284,8 +289,7 @@ internal static class ResolutionProof
             }
         }
         Directory.CreateDirectory("sim/out");
-        File.WriteAllText("sim/out/resolution-shadow.json", JsonSerializer.Serialize(Reports,
-            new JsonSerializerOptions { WriteIndented = true, Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() } }));
+        File.WriteAllText("sim/out/resolution-shadow.json", JsonSerializer.Serialize(Reports, ShadowJson.Default.ListShadowReport));
         Console.WriteLine($"PASS resolution frames: {games} seeded games across four suites; {frames} balanced frames; D1/D3, frozen queue, exceptions, clone/snapshot; report sim/out/resolution-shadow.json");
     }
 }

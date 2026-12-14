@@ -419,21 +419,21 @@ internal static class DarkGiftProof
         var record = new GameRecord { Id = "dark-gift-policy", Suite = "classic", Player = "mage", Opponent = "warrior", Seed = 7 };
         var played = Simulation.Run(record);
         Simulation.Finish(record, played);
-        var json = JsonSerializer.SerializeToNode(record);
+        var json = JsonSerializer.SerializeToNode(record, GameRecordJson.Default.GameRecord);
         foreach (string policy in new[] { "dark-gift/0", "" })
         {
             json["DarkGiftPolicyVersion"] = policy;
             int started = 0, actions = 0; bool rejected = false;
-            try { Simulation.Run(json.Deserialize<GameRecord>(), replay: true, started: _ => started++, processed: _ => actions++); }
+            try { Simulation.Run(json.Deserialize(GameRecordJson.Default.GameRecord), replay: true, started: _ => started++, processed: _ => actions++); }
             catch (InvariantException e) { rejected = e.Invariant == "replay.dark-gift"; }
             Check(rejected && started == 0 && actions == 0, "mismatched schema-3 gift policy rejected before replay starts");
         }
-        json = JsonSerializer.SerializeToNode(record);
+        json = JsonSerializer.SerializeToNode(record, GameRecordJson.Default.GameRecord);
         Check(json["DarkGiftPolicyVersion"]?.GetValue<string>() == "dark-gift/1", "new recording pins gift policy");
-        var versioned = Simulation.Create(json.Deserialize<GameRecord>(), replay: true);
+        var versioned = Simulation.Create(json.Deserialize(GameRecordJson.Default.GameRecord), replay: true);
         Check(Context(versioned).GiveDarkGift(Minion(versioned).Id), "versioned schema-3 replay permits gift grant");
         json.AsObject().Remove("DarkGiftPolicyVersion");
-        var unversioned = json.Deserialize<GameRecord>();
+        var unversioned = json.Deserialize(GameRecordJson.Default.GameRecord);
         var replayed = Simulation.Run(unversioned, replay: true);
         Check(Canonical.State(played) == Canonical.State(replayed) && Canonical.History(played) == Canonical.History(replayed),
             "schema-3 replay without gift metadata preserves gift-free canonical bytes");

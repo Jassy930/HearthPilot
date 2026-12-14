@@ -31,7 +31,7 @@ internal static class BoardTransformReadinessProof
         }
 
         Game Replay(GameRecord saved) =>
-            Simulation.Create(JsonSerializer.Deserialize<GameRecord>(JsonSerializer.Serialize(saved)),
+            Simulation.Create(JsonSerializer.Deserialize(JsonSerializer.Serialize(saved, GameRecordJson.Default.GameRecord), GameRecordJson.Default.GameRecord),
                 replay: true, pools: fresh.OfflinePools);
     }
 

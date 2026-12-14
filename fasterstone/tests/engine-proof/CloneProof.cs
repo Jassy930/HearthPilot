@@ -179,13 +179,8 @@ internal static class CloneProof
         var game = new Game(new GameConfig { RandomSeed = 1, StartPlayer = 1, SkipMulligan = true, History = true, Logging = false });
         game.StartGame();
         Entity.FromCard(game.Player1, Cards.FromId("NEW1_019"), zone: game.Player1.BoardZone);
-        // No current gameplay subscriber is static. Associate a synthetic static handler with
-        // the engine module to exercise that ownership path without adding a live subscription.
-        var method = new System.Reflection.Emit.DynamicMethod("StaticEngineHandler", typeof(void),
-            new[] { typeof(IEntity) }, typeof(Game).Module);
-        method.GetILGenerator().Emit(System.Reflection.Emit.OpCodes.Ret);
-        var staticHandler = (TriggerManager.TriggerHandler)method.CreateDelegate(typeof(TriggerManager.TriggerHandler));
-        game.TriggerManager.EndTurnTrigger += staticHandler;
+        // Controllers in this fixture have no shield counter. Use a real static engine method.
+        game.TriggerManager.EndTurnTrigger += SabberStoneCore.Actions.DeathContextRules.ResetShield;
         int diagnostics = 0;
         game.TriggerManager.EndTurnTrigger += _ => diagnostics++;
         game.TriggerManager.EndTurnTrigger += ExternalObserver;
@@ -198,17 +193,15 @@ internal static class CloneProof
         Check(diagnostics == 1, "source diagnostic remains subscribed");
         SameState(game, clone);
 
-        var cloneHandlers = typeof(TriggerManager).GetMethod("CloneHandlers", BindingFlags.Static | BindingFlags.NonPublic);
-        // An unmapped capture object must not be mistaken for an external diagnostic.
-        var capturedMethod = new System.Reflection.Emit.DynamicMethod("CapturedEngineHandler", typeof(void),
-            new[] { typeof(object), typeof(IEntity) }, typeof(Game).Module);
-        capturedMethod.GetILGenerator().Emit(System.Reflection.Emit.OpCodes.Ret);
-        var handler = (TriggerManager.TriggerHandler)capturedMethod.CreateDelegate(typeof(TriggerManager.TriggerHandler), new object());
         bool rejected = false;
-        try { cloneHandlers.Invoke(null, new object[] { handler, new Dictionary<object, object>(), clone }); }
-        catch (TargetInvocationException e) when (e.InnerException is InvalidOperationException) { rejected = true; }
+        try { TriggerManager.CloneHandlers(UnmappedHandler(), new Dictionary<object, object>(), clone); }
+        catch (InvalidOperationException e) when (e.Message.Contains("missing target mapping")) { rejected = true; }
         Check(rejected, "unmapped engine handler must fail, never disappear silently");
     }
+
+    // Inherited code belongs to the engine, while the subscriber belongs to the test assembly.
+    private sealed class ExternalManager : TriggerManager { }
+    internal static TriggerManager.TriggerHandler UnmappedHandler() => new ExternalManager().OnEndTurnTrigger;
 
     private static void ExternalObserver(IEntity sender) => throw new Exception("external static observer leaked into clone");
 
