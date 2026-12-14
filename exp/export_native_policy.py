@@ -49,6 +49,14 @@ def export(checkpoint, rollout, out):
     serving, _ = _serving_model(model, "cuda")
     if serving is None:
         raise ValueError("Embedding table exceeds the fast serving limit")
+    # 固定权重下，组件只依赖卡号和角色，动作未指向实体时的向量只依赖卡号。
+    with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
+        ids = torch.arange(model.card_delta.num_embeddings, device="cuda")
+        roles = torch.arange(model.comp_role_emb.num_embeddings, device="cuda")
+        components = serving.embed_components(ids[:, None], roles).flatten(0, 1).contiguous()
+        pointers = serving.embed_pointer(ids).contiguous()
+    serving.embed_components = lambda ids, role: torch.nn.functional.embedding(ids * roles.numel() + role, components)
+    serving.embed_pointer = lambda ids: torch.nn.functional.embedding(ids, pointers)
     torch._C._jit_set_autocast_mode(False)
     with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
         example = (pack_states(rows[:8], "cuda", config=cfg),)

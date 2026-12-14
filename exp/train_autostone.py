@@ -381,6 +381,12 @@ class AutoStoneNet(nn.Module):
         deck = self.mean_cards(batch["priv_deck"], batch["priv_counts"])
         return self.priv_critic(torch.cat((cls, hist_last, hand, deck), dim=-1)).squeeze(-1).float()
 
+    def embed_components(self, ids, roles):
+        return self.comp_proj(self.embed_card(ids) + self.comp_role_emb(roles))
+
+    def embed_pointer(self, ids):
+        return self.tok_proj(self.embed_card(ids))
+
     def score_states(self, batch, memory, hist_last, hist_mask, privileged=False, return_aux=False, return_rep=False):
         own = self.mean_cards(batch["deck"], batch["deck_counts"])
         if hist_last is None:
@@ -394,7 +400,7 @@ class AutoStoneNet(nn.Module):
             ids, roles = batch["tok_comp_ids"], batch["tok_comp_roles"]
             ids = self._map_unknown_card_ids(ids)
             mask = ids.ne(0)
-            components = self.comp_proj(self.embed_card(ids) + self.comp_role_emb(roles))
+            components = self.embed_components(ids, roles)
             components = components.masked_fill(~mask.unsqueeze(-1), 0)
             denom = mask.sum(-1, keepdim=True).clamp_min(1).to(components.dtype).sqrt()
             base = base + components.sum(-2) / denom
@@ -425,7 +431,7 @@ class AutoStoneNet(nn.Module):
                 fallback = self._map_unknown_card_ids(fallback)
                 row = torch.arange(state.shape[0], device=state.device)[:, None]
                 entity = state[row, index.clamp(0, tok.shape[1])]
-                card = self.tok_proj(self.embed_card(fallback))
+                card = self.embed_pointer(fallback)
                 return torch.where(index.unsqueeze(-1) > 0, entity,
                                    card * fallback.ne(0).unsqueeze(-1))
 

@@ -57,7 +57,14 @@ def check(binary, policy, checkpoint, rollout):
         wide = make_row(65, 65)
         for name in ("deck", "deck_counts", "played", "played_counts"):
             wide[name] = wide[name][:0]
-        for op, row in ((1, wide), (2, make_row(4, eot=True)), (3, make_row(0, 0))):
+        components = make_row(8, 8)
+        components["tok_comp_ids"][:] = [1, 2, 3, 4, 5, len(vocab)]
+        for role in range(8):
+            components["tok_comp_roles"][role, :] = role
+            components["act_info"][role, 1:3] = [0, -1]
+            components["act_ids"][role] = [role, len(vocab) - role]
+        synthetic = ((1, wide), (2, make_row(4, eot=True)), (3, make_row(0, 0)), (3, components))
+        for op, row in synthetic:
             data = request(op, [row])
             assert rpc(data) == Handler.infer(handler, data), f"synthetic opcode {op}"
 
@@ -103,7 +110,7 @@ def check(binary, policy, checkpoint, rollout):
             assert len(reply) == 9 + 4 * len(row["act_info"])
         with ThreadPoolExecutor(8) as pool:
             list(pool.map(concurrent, rows[3]))
-        print("identical_rows", checked, "synthetic_rows", 3, "mixed_rows", 2, "concurrent_rows", len(rows[3]),
+        print("identical_rows", checked, "synthetic_rows", len(synthetic), "mixed_rows", 2, "concurrent_rows", len(rows[3]),
               "invalid_frames", len(invalid), "server", control_rpc(port, "stats"))
     finally:
         worker.close()
