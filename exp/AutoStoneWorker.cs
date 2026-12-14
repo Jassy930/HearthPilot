@@ -357,9 +357,19 @@ internal static partial class TurnValueExperiment
         attrs[32] = AutoScriptLog(card?.ScriptData2 ?? Tag(GameTag.TAG_SCRIPT_DATA_NUM_2));
         attrs[33] = feature?.School ?? 0;
         attrs[34] = feature?.Race ?? 0;
-        attrs[35] = ent?.Game != null && ent.Controller != null && ent.Card != null &&
-            PoweredUp.IsMet(ent) ? 1f : 0f;
+        attrs[35] = VisiblePoweredUp(ent) ? 1f : 0f;
         int Tag(GameTag tag) => card != null ? DeckPlanEvaluator.Tag(card, tag) : def?[tag] ?? 0;
+    }
+
+    private static bool VisiblePoweredUp(IPlayable entity)
+    {
+        if (entity?.Game == null || entity.Controller == null || entity.Card == null) return false;
+        try { return PoweredUp.IsMet(entity); }
+        // 投影可能缺少这张牌的入手历史。只有能确认满足条件时才点亮特征。
+        catch (NotSupportedException e) when (entity.Game.HistoryFacts.IsProjected && HistoryFacts.IsPrivateRefusal(e))
+        {
+            return false;
+        }
     }
 
     private struct AutoProgress(Controller ctrl, FairPlayer player)

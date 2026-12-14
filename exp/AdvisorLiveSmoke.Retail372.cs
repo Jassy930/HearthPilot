@@ -329,6 +329,15 @@ internal static partial class TurnValueExperiment
 
             merithra.PoweredUp = broodwatcher.PoweredUp = true;
             Check(Fair(Build(request)), true, 25, 8);
+            var hidden = Build(request);
+            hidden.ProjectHistoryForFairView(hidden.Player2.PlayerId);
+            var projected = FairBotState.FromSampledWorld(hidden, 1, DeckStyle.Control);
+            var privateCard = hidden.Player1.HandZone.Single(card => card.Card.Id == merithra.CardId);
+            bool refused = false;
+            try { PoweredUp.IsMet(privateCard); }
+            catch (NotSupportedException e) when (HistoryFacts.IsPrivateRefusal(e)) { refused = true; }
+            Assert(refused && Encode(projected).Tokens.Single(t => t.Zone == 3 && t.CardId == merithra.CardId).Attrs[35] == 0,
+                "a hidden residence must remain private and cannot prove the hand condition");
             Console.WriteLine("advisor-live-smoke: Merithra and Broodwatcher live progress and glow passed");
 
             void Check(FairBotState state, bool powered, int merithraSpent, int broodwatcherSpent, TurnEvalCache evalCache = null)
