@@ -7,11 +7,12 @@ ref=$root/exp/bin/Release/net10.0
 run=$(mktemp -d)
 trap 'if (( $? == 0 )); then rm -rf "$run"; else echo "检查失败，保留对照文件 $run" >&2; fi' EXIT
 
+isolated=(env -i PATH=/usr/bin:/bin HOME="$run" TMPDIR="$run")
+worker=("${isolated[@]}" "$bin/Experiment")
 dotnet "$ref/Experiment.dll" v7-export-cards out="$run/cards.ref.json"
-env -i PATH=/usr/bin:/bin HOME="$run" "$bin/Experiment" v7-export-cards out="$run/cards.json"
+"${worker[@]}" v7-export-cards out="$run/cards.json"
 cmp "$run/cards.ref.json" "$run/cards.json"
 
-worker=(env -i PATH=/usr/bin:/bin HOME="$run" "$bin/Experiment")
 "${worker[@]}" advisor-live-smoke
 "${worker[@]}" autostone-beam-ev-verify
 
@@ -38,7 +39,7 @@ games=0
 for suite in classic modern death-knight-v1 offline-standard-pools-v1 standard-spike1 core-reprints core-2026 standard-batch-1; do
     args=(sim --suite "$suite" --seeds 0..0 --policy random --rng-trace "$suite.rng")
     (cd "$run/ref" && dotnet "$ref/HsSim.dll" "${args[@]}" > "$suite.jsonl")
-    (cd "$run/native" && env -i PATH=/usr/bin:/bin HOME="$run" "$bin/HsSim" "${args[@]}" > "$suite.jsonl")
+    (cd "$run/native" && "${isolated[@]}" "$bin/HsSim" "${args[@]}" > "$suite.jsonl")
     test -s "$run/ref/$suite.jsonl"
     test -s "$run/ref/$suite.rng"
     cmp "$run/ref/$suite.rng" "$run/native/$suite.rng"
@@ -63,5 +64,5 @@ fi
 echo f4b528f0ab868fd10125f925a1b29e96a9a53f5281f7b293ea4aedf3945ceebb > "$pool.sha256"
 echo "$(cat "$pool.sha256")  $pool" | sha256sum -c -
 for suite in clone events hero-shield poisonous snapshot-schema-ids snapshot standard-sets; do
-    env -i PATH=/usr/bin:/bin HOME="$run" "$bin/EngineProof" "--$suite-only"
+    "${isolated[@]}" "$bin/EngineProof" "--$suite-only"
 done

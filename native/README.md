@@ -15,7 +15,7 @@ bash native/check_offline.sh native/build/cpp
 
 `make -C native check-cpp` 可一次完成生成、编译和对照。生成器从项目的 4 个程序集读取全部业务类型，生成 `HsSim`、`Experiment` 和 `EngineProof`。每次构建写入新的 `native/build/il2cxx.*` 目录，编译成功后 `native/build/cpp` 指向这次的可执行文件。生成目录里的 `compile.sh` 可以单独在无 SDK 的构建机上重编。生成目录含源码、依赖、授权说明和构建缓存，不提交 Git。
 
-C++ 版本使用 Recyclone 管理内存。构建仍以现有 C# 源码为输入，并静态链接 .NET 发布的 POSIX、国际化、加密和压缩等原生 C 库。采样不需要 CLR、JIT、.NET GC 或 Python 解释器。生成器对反射、开放泛型、事件、委托、快照和 JSON 的适配见 [engine.patch](il2cxx/engine.patch)。
+C++ 版本使用 Recyclone 管理内存。构建仍以现有 C# 源码为输入，并静态链接 .NET 发布的 POSIX、国际化、加密和压缩等原生 C 库。运行机需要 ICU 和 OpenSSL，采样不需要 CLR、JIT、.NET GC 或 Python 解释器。生成器对反射、开放泛型、事件、委托、快照和 JSON 的适配见 [engine.patch](il2cxx/engine.patch)。
 
 这是实验入口。下文的采样命令可将 `engine` 改为 `native/build/cpp/Experiment` 做对照。完整回归和速度验收通过前，保留 NativeAOT 作为默认入口。
 

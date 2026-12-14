@@ -129,6 +129,46 @@ diff --git a/IL2CXX/DefaultBuiltin.Runtime.cs b/IL2CXX/DefaultBuiltin.Runtime.cs
 +            transpiler => (transpiler.GenerateCheckNull("a_0") + "\treturn a_0->v__full_name.empty() ? nullptr : f__new_string(a_0->v__full_name);\n", 0)
          );
          code.For(
+@@ -427,7 +474,7 @@
+             type.GetMethod(nameof(Type.GetEnumName)),
+             transpiler => (transpiler.GenerateCheckNull("a_0") + transpiler.GenerateCheckArgumentNull("a_1") + $@"{'\t'}if (!a_0->v__enum) throw std::runtime_error(""not enum"");
+-{'\t'}if (!a_0->v__fields) throw std::runtime_error(""no fields: "" + f__string(a_0->v__full_name));
++{'\t'}if (!a_0->f_enum_literals()) throw std::runtime_error(""no fields: "" + f__string(a_0->v__full_name));
+ {'\t'}if (!a_1->f_type()->f_assignable_to_value(a_0)) [[unlikely]] {transpiler.GenerateThrow("Argument")};
+-{'\t'}for (auto p = a_0->v__fields; *p; ++p) if (std::memcmp((*p)->f_address(nullptr), a_0->f_unbox(const_cast<t__object*&>(a_1)), a_0->v__size) == 0) return f__new_string((*p)->v__name);
++{'\t'}for (auto p = a_0->f_enum_literals(); *p; ++p) if (std::memcmp((*p)->f_address(nullptr), a_0->f_unbox(const_cast<t__object*&>(a_1)), a_0->v__size) == 0) return f__new_string((*p)->v__name);
+ {'\t'}return nullptr;
+ ", 0)
+@@ -436,9 +483,9 @@
+             type.GetMethod(nameof(Type.GetEnumNames)),
+             transpiler => (transpiler.GenerateCheckArgumentNull("a_0") + $@"{'\t'}if (!a_0->v__enum) throw std::runtime_error(""not enum"");
+-{'\t'}if (!a_0->v__fields) throw std::runtime_error(""no fields: "" + f__string(a_0->v__full_name));
+-{'\t'}size_t n = 0;
+-{'\t'}for (auto p = a_0->v__fields; *p; ++p) ++n;
++{'\t'}if (!a_0->f_enum_literals()) throw std::runtime_error(""no fields: "" + f__string(a_0->v__full_name));
++{'\t'}size_t n = 0;
++{'\t'}for (auto p = a_0->f_enum_literals(); *p; ++p) ++n;
+ {'\t'}auto RECYCLONE__SPILL p = f__new_array<{transpiler.Escape(get(typeof(string[])))}, {transpiler.Escape(get(typeof(string)))}>(n);
+-{'\t'}for (size_t i = 0; i < n; ++i) p->f_data()[i] = f__new_string(a_0->v__fields[i]->v__name);
++{'\t'}for (size_t i = 0; i < n; ++i) p->f_data()[i] = f__new_string(a_0->f_enum_literals()[i]->v__name);
+ {'\t'}return p;
+ ", 0)
+@@ -447,11 +494,11 @@
+             type.GetMethod(nameof(Type.GetEnumValues)),
+             transpiler => (transpiler.GenerateCheckArgumentNull("a_0") + $@"{'\t'}if (!a_0->v__enum) throw std::runtime_error(""not enum"");
+-{'\t'}if (!a_0->v__fields) throw std::runtime_error(""no fields: "" + f__string(a_0->v__full_name));
+-{'\t'}size_t n = 0;
+-{'\t'}for (auto p = a_0->v__fields; *p; ++p) ++n;
++{'\t'}if (!a_0->f_enum_literals()) throw std::runtime_error(""no fields: "" + f__string(a_0->v__full_name));
++{'\t'}size_t n = 0;
++{'\t'}for (auto p = a_0->f_enum_literals(); *p; ++p) ++n;
+ {'\t'}return f__new_array(a_0->v__szarray, n, [&](auto a_p, auto a_n)
+ {'\t'}{{
+ {'\t'}{'\t'}for (size_t i = 0; i < n; ++i) {{
+-{'\t'}{'\t'}{'\t'}std::memcpy(a_p, a_0->v__fields[i]->f_address(nullptr), a_0->v__size);
++{'\t'}{'\t'}{'\t'}std::memcpy(a_p, a_0->f_enum_literals()[i]->f_address(nullptr), a_0->v__size);
+ {'\t'}{'\t'}{'\t'}a_p += a_0->v__size;
+ {'\t'}{'\t'}}}
 @@ -576,4 +623,11 @@
              type.GetProperty(nameof(Type.IsGenericTypeDefinition))!.GetMethod,
              transpiler => (transpiler.GenerateCheckNull("a_0") + "\treturn a_0->v__generic_definition && a_0->v__generic_definition == a_0;\n", 0)
@@ -453,8 +493,13 @@ diff --git a/IL2CXX/DefaultBuiltin.System.cs b/IL2CXX/DefaultBuiltin.System.cs
 +{'\t'}if (type->v__value_type && n <= 0) return type->f_store_nullable ? nullptr : type->f_new_zeroed();
  {'\t'}if (!type->v__constructors) std::cerr << ""no constructors: "" << f__string(type->v__full_name) << std::endl;
  {'\t'}t__runtime_constructor_info* constructor = nullptr;
-@@ -926,4 +938,30 @@
- {'\t'}for (auto p = type->v__fields; *p; ++p) if (std::memcmp((*p)->f_address(nullptr), &a_0, sizeof(a_0)) == 0) return f__new_string((*p)->v__name);
+@@ -923,7 +935,33 @@
+             type.GetMethod(nameof(Enum.GetName), 1, [Type.MakeGenericMethodParameter(0)]),
+             (transpiler, types) => ($@"{'\t'}auto type = &t__type_of<{transpiler.Escape(types[0])}>::v__instance;
+-{'\t'}if (!type->v__fields) throw std::runtime_error(""no fields: "" + f__string(type->v__full_name));
+-{'\t'}for (auto p = type->v__fields; *p; ++p) if (std::memcmp((*p)->f_address(nullptr), &a_0, sizeof(a_0)) == 0) return f__new_string((*p)->v__name);
++{'\t'}if (!type->f_enum_literals()) throw std::runtime_error(""no fields: "" + f__string(type->v__full_name));
++{'\t'}for (auto p = type->f_enum_literals(); *p; ++p) if (std::memcmp((*p)->f_address(nullptr), &a_0, sizeof(a_0)) == 0) return f__new_string((*p)->v__name);
  {'\t'}return nullptr;
 +", 0)
 +        );
@@ -467,7 +512,7 @@ diff --git a/IL2CXX/DefaultBuiltin.System.cs b/IL2CXX/DefaultBuiltin.System.cs
 +    if (format.size() != 1) {tr.GenerateThrow("Format")};
 +    auto code = format.front() | 32;
 +    if (code == 'g' || code == 'f') {{
-+        if (auto p = type->v__fields) for (; *p; ++p)
++        if (auto p = type->f_enum_literals()) for (; *p; ++p)
 +            if (!std::memcmp((*p)->f_address(nullptr), a_1 + 1, type->v__size)) return f__new_string((*p)->v__name);
 +    }} else if (code != 'd' && code != 'x') {tr.GenerateThrow("Format")};
 +    uint64_t bits = 0;
@@ -484,6 +529,33 @@ diff --git a/IL2CXX/DefaultBuiltin.System.cs b/IL2CXX/DefaultBuiltin.System.cs
 +    return f__new_string(std::to_string(bits));
  ", 0)
          );
+@@ -949,6 +987,6 @@
+             type.GetMethod(nameof(Enum.IsDefined), 1, [Type.MakeGenericMethodParameter(0)]),
+             (transpiler, types) => ($@"{'\t'}auto type = &t__type_of<{transpiler.Escape(types[0])}>::v__instance;
+-{'\t'}if (!type->v__fields) throw std::runtime_error(""no fields: "" + f__string(type->v__full_name));
+-{'\t'}for (auto p = type->v__fields; *p; ++p) if (std::memcmp((*p)->f_address(nullptr), &a_0, sizeof(a_0)) == 0) return true;
++{'\t'}if (!type->f_enum_literals()) throw std::runtime_error(""no fields: "" + f__string(type->v__full_name));
++{'\t'}for (auto p = type->f_enum_literals(); *p; ++p) if (std::memcmp((*p)->f_address(nullptr), &a_0, sizeof(a_0)) == 0) return true;
+ {'\t'}return false;
+ ", 0)
+@@ -994,6 +1032,6 @@
+ {'\t'}auto n = type->v__size;
+ {'\t'}auto v = a_0 + 1;
+-{'\t'}if (type->v__fields) {{
+-{'\t'}{'\t'}for (auto p = type->v__fields; *p; ++p) if (std::memcmp((*p)->f_address(nullptr), v, n) == 0) return f__new_string((*p)->v__name);
++{'\t'}if (type->f_enum_literals()) {{
++{'\t'}{'\t'}for (auto p = type->f_enum_literals(); *p; ++p) if (std::memcmp((*p)->f_address(nullptr), v, n) == 0) return f__new_string((*p)->v__name);
+ {'\t'}}} else {{
+ {'\t'}{'\t'}std::cerr << ""no fields: "" << f__string(type->v__full_name) << std::endl;
+@@ -1053,6 +1091,6 @@
+ {'\t'}auto n = {size};
+ {'\t'}auto v = {value};
+-{'\t'}if (type->v__fields) {{
+-{'\t'}{'\t'}for (auto p = type->v__fields; *p; ++p) if (std::memcmp((*p)->f_address(nullptr), v, n) == 0) {{
++{'\t'}if (type->f_enum_literals()) {{
++{'\t'}{'\t'}for (auto p = type->f_enum_literals(); *p; ++p) if (std::memcmp((*p)->f_address(nullptr), v, n) == 0) {{
+ {'\t'}{'\t'}{'\t'}auto s = (*p)->v__name;
+ {'\t'}{'\t'}{'\t'}if (a_1.v__5flength < s.size()) {{
 @@ -1094,13 +1132,40 @@
              (transpiler, types) => types[0].IsEnum ? (generateTryFormatOfT(transpiler, types[0]), 0) : ($"\t{transpiler.GenerateThrow("InvalidOperation")};\n", 1)
          );
@@ -530,6 +602,13 @@ diff --git a/IL2CXX/DefaultBuiltin.System.cs b/IL2CXX/DefaultBuiltin.System.cs
 +", 0) : ($"\t{tr.GenerateThrow("Argument")};\n", 1)
          );
      })
+@@ -1484,5 +1549,5 @@
+         code.For(
+             type.GetProperty("Invariant", BindingFlags.Static | BindingFlags.NonPublic)!.GetMethod,
+-            transpiler => ("\treturn true;\n", 1)
++            tr => (tr.Target == PlatformID.Unix ? "\treturn false;\n" : "\treturn true;\n", 1)
+         );
+         code.For(
 diff --git a/IL2CXX/Runtime.cs b/IL2CXX/Runtime.cs
 --- a/IL2CXX/Runtime.cs
 +++ b/IL2CXX/Runtime.cs
@@ -683,14 +762,22 @@ diff --git a/IL2CXX/Runtime.cs b/IL2CXX/Runtime.cs
 diff --git a/IL2CXX/Transpiler.Do.cs b/IL2CXX/Transpiler.Do.cs
 --- a/IL2CXX/Transpiler.Do.cs
 +++ b/IL2CXX/Transpiler.Do.cs
-@@ -34,5 +34,5 @@
+@@ -27,4 +27,7 @@
+         if (!visitedMethods.Add(key)) return;
+         method = key.Method;
++        if (method.IsGenericMethod && method.IsPublic && method.DeclaringType?.FullName == "System.Text.Json.JsonSerializer" &&
++            method.Name is "Serialize" or "SerializeToUtf8Bytes" or "SerializeToElement" or "Deserialize")
++            foreach (var jsonType in method.GetGenericArguments()) EnqueueJson(jsonType);
+         var identifier = Escape(method);
+         if (method.IsGenericMethod && ShouldGenerateReflection(method.DeclaringType ?? throw new Exception()))
+@@ -34,5 +37,5 @@
  {string.Join(string.Empty, method.GetGenericArguments().Select(x => $"\t&t__type_of<{Escape(x)}>::v__instance,\n"))}{'\t'}nullptr
  }};
 -t__runtime_method_info v__method_{identifier}{{&t__type_of<t__runtime_method_info>::v__instance, &t__type_of<{Escape(method.DeclaringType)}>::v__instance, u""{method.Name}""sv, {(int)method.Attributes}, {WriteAttributes(method, identifier, definition.Definitions)}, {WriteParameters(method.GetParameters(), identifier, definition.Definitions)}, &t__type_of<{Escape(((MethodInfo)method).ReturnType)}>::v__instance, {GenerateInvokeFunction(method)}, {(
 +t__runtime_method_info v__method_{identifier}{{&t__type_of<t__runtime_method_info>::v__instance, &t__type_of<{Escape(method.DeclaringType)}>::v__instance, u""{method.Name}""sv, {(int)method.Attributes}, {WriteAttributes(method, identifier, definition.Definitions)}, {WriteParameters(method.GetParameters(), identifier, definition.Definitions)}, &t__type_of<{Escape(((MethodInfo)method).ReturnType)}>::v__instance, {WriteAttributes(((MethodInfo)method).ReturnParameter.GetCustomAttributesData(), identifier + "_ret", definition.Definitions)}, {GenerateInvokeFunction(method)}, {(
  method.IsAbstract ? "nullptr" : $"reinterpret_cast<void*>({identifier})"
  )},
-@@ -135,7 +135,18 @@
+@@ -135,7 +138,18 @@
  //{'\t'}CharSet: {charSet}
  //{'\t'}SetLastError: {setLastError}");
 -            writer.WriteLine($@"{prototype}
@@ -712,13 +799,20 @@ diff --git a/IL2CXX/Transpiler.Do.cs b/IL2CXX/Transpiler.Do.cs
 +            }
              GenerateInvokeUnmanaged(GetReturnType(method), method.GetParameters().Select((x, i) => (x, i)), "symbol", writer, callingConvention, charSet, setLastError);
              writer.WriteLine('}');
-@@ -308,4 +319,5 @@
+@@ -150,4 +164,6 @@
+         writer.WriteLine($@"{prototype}
+ {{");
++        if (method.IsStatic && method.GetCustomAttributesData().Any(a => a.AttributeType.FullName == "System.Runtime.InteropServices.UnmanagedCallersOnlyAttribute"))
++            writer.WriteLine($"\tt_callback_scope<{Escape(TypeOf<Thread>())}, t_thread_static> callback;");
+         definedIndices.Clear();
+         indexToStack.Clear();
+@@ -308,4 +324,5 @@
  extern t__runtime_assembly* const v__entry_assembly;
  extern const std::map<std::string_view, t__type*> v__name_to_type;
 +t__runtime_method_info* f__find_method(void* fn);
  extern const std::map<void*, void*> v__managed_method_to_unmanaged;");
          writerForDeclarations.Write(functionDeclarations);
-@@ -325,4 +337,9 @@
+@@ -325,4 +342,9 @@
  static t__type* v__exported_{name}[] = {{
  {string.Join(string.Empty, exportedTypes.Select(x => $"\t&t__type_of<{Escape(x)}>::v__instance,\n"))}{'\t'}nullptr
 +}};");
@@ -728,14 +822,14 @@ diff --git a/IL2CXX/Transpiler.Do.cs b/IL2CXX/Transpiler.Do.cs
 +{string.Join(string.Empty, allTypes.Select(x => $"\t&t__type_of<{Escape(x)}>::v__instance,\n"))}{'\t'}nullptr
  }};");
                  var names = assembly.GetManifestResourceNames();
-@@ -350,5 +367,5 @@
+@@ -350,5 +372,5 @@
                      writer.Write("\";");
                  }
 -                writer.WriteLine($"\nt__runtime_assembly v__assembly_{name}{{&t__type_of<t__runtime_assembly>::v__instance, u\"{assembly.FullName}\"sv, {(method != assembly.EntryPoint ? "nullptr" : ShouldGenerateReflection(method.DeclaringType) ? $"&v__method_{Escape(method)}" : "reinterpret_cast<t__runtime_method_info*>(-1)")}, {(exportedTypes.Count > 0 ? $"v__exported_{name}" : "t__type::v__empty_types")}, {{{string.Join(",", names.Select(x => $"\n\t{{u\"{x}\"sv, {{v__resource_{name}__{Escape(x)}, sizeof(v__resource_{name}__{Escape(x)}) - 1}}}}"))}\n}}}};");
 +                writer.WriteLine($"\nt__runtime_assembly v__assembly_{name}{{&t__type_of<t__runtime_assembly>::v__instance, u\"{assembly.FullName}\"sv, u\"{assembly.ManifestModule.ModuleVersionId}\"sv, {(method != assembly.EntryPoint ? "nullptr" : ShouldGenerateReflection(method.DeclaringType) ? $"&v__method_{Escape(method)}" : "reinterpret_cast<t__runtime_method_info*>(-1)")}, {(exportedTypes.Count > 0 ? $"v__exported_{name}" : "t__type::v__empty_types")}, {(allTypes.Count > 0 ? $"v__all_{name}" : "t__type::v__empty_types")}, {{{string.Join(",", names.Select(x => $"\n\t{{u\"{x}\"sv, {{v__resource_{name}__{Escape(x)}, sizeof(v__resource_{name}__{Escape(x)}) - 1}}}}"))}\n}}}};");
              }
              WriteRuntimeDefinition(definition, $"v__assembly_{name}", genericTypeDefinitionToConstructeds, writerForDeclarations, writer);
-@@ -406,4 +423,23 @@
+@@ -406,4 +428,23 @@
  }
  }};
 +
@@ -759,19 +853,24 @@ diff --git a/IL2CXX/Transpiler.Do.cs b/IL2CXX/Transpiler.Do.cs
 +}}
 
  const std::map<void*, void*> v__managed_method_to_unmanaged{{{
-@@ -475,6 +511,11 @@
+@@ -475,6 +516,16 @@
 
  #ifndef __EMSCRIPTEN__
 +extern ""C"" int CryptoNative_EnsureOpenSslInitialized();
++extern ""C"" int GlobalizationNative_LoadICU();
  int main(int argc, char* argv[])
  {{
++    if (GlobalizationNative_LoadICU() == 0) {{
++        std::cerr << ""ICU initialization failed"" << std::endl;
++        return 1;
++    }}
 +    if (CryptoNative_EnsureOpenSslInitialized() != 0) {{
 +        std::cerr << ""OpenSSL initialization failed"" << std::endl;
 +        return 1;
 +    }}
  {'\t'}using namespace il2cxx;
  {'\t'}std::setlocale(LC_ALL, """");
-@@ -504,5 +545,5 @@
+@@ -504,5 +555,5 @@
  {'\t'}{'\t'}{'\t'}std::cerr << ""caught unknown"" << std::endl;
  {'\t'}{'\t'}}}
 -{'\t'}{'\t'}std::terminate();
@@ -907,7 +1006,80 @@ diff --git a/IL2CXX/Transpiler.Type.cs b/IL2CXX/Transpiler.Type.cs
 +            writer.WriteLine($"static t__runtime_parameter_info {pname}{{{(int)x.Attributes}, {ParameterTypePointer(pt)}, {@default}, {ToLiteral(x.Name ?? string.Empty)}sv, {WriteAttributes(x.GetCustomAttributesData(), pname, writer)}}};");
          }
          writer.WriteLine($@"static t__runtime_parameter_info* v__parameters_{name}[] = {{
-@@ -401,4 +414,20 @@
+@@ -385,4 +398,72 @@
+ }};");
+         return $"v__parameters_{name}";
++    }
++    // Close the converter graph at translation time, including nested collections and DTOs.
++    private readonly HashSet<Type> jsonTypes = [];
++    private void EnqueueJson(Type type)
++    {
++        if (type.ContainsGenericParameters || !jsonTypes.Add(type)) return;
++        Type serializer(string name) => getType(Type.GetType("System.Text.Json.Serialization." + name + ", System.Text.Json", true)!);
++        void converter(string name, params Type[] args) =>
++            Enqueue(serializer("Converters." + name).MakeGenericType(args.Prepend(type).ToArray()));
++        if (type.IsSZArray)
++        {
++            var element = GetElementType(type);
++            converter("ArrayConverter`2", element);
++            EnqueueJson(element);
++            return;
++        }
++        if (GetNullableUnderlyingType(type) is Type underlying)
++        {
++            Enqueue(serializer("Converters.NullableConverter`1").MakeGenericType(underlying));
++            EnqueueJson(underlying);
++            return;
++        }
++        if (type.IsEnum)
++        {
++            converter("EnumConverter`1");
++            return;
++        }
++        if (type.IsConstructedGenericType && type.Namespace == "System.Collections.Generic")
++        {
++            var name = type.GetGenericTypeDefinition().Name switch
++            {
++                "Dictionary`2" => "DictionaryOfTKeyTValueConverter`3",
++                "IDictionary`2" => "IDictionaryOfTKeyTValueConverter`3",
++                "IReadOnlyDictionary`2" => "IReadOnlyDictionaryOfTKeyTValueConverter`3",
++                "List`1" => "ListOfTConverter`2",
++                "IList`1" => "IListOfTConverter`2",
++                "ICollection`1" => "ICollectionOfTConverter`2",
++                "IEnumerable`1" or "IReadOnlyList`1" or "IReadOnlyCollection`1" => "IEnumerableOfTConverter`2",
++                "HashSet`1" or "ISet`1" => "ISetOfTConverter`2",
++                _ => null
++            };
++            if (name != null)
++            {
++                var args = type.GetGenericArguments();
++                converter(name, args);
++                foreach (var t in args) EnqueueJson(t);
++                return;
++            }
++        }
++        if (type.IsValueType) EnqueueJson(typeofValueType);
++        if (type != typeofValueType && !GenerateReflection(type)) return;
++        var constructors = type.GetConstructors(declaredAndInstance);
++        var ctor = constructors.FirstOrDefault(x => x.GetCustomAttributesData().Any(
++            a => a.AttributeType.FullName == "System.Text.Json.Serialization.JsonConstructorAttribute"));
++        if (ctor == null && !type.IsValueType && constructors.Count(x => x.IsPublic) == 1)
++            ctor = constructors.Single(x => x.IsPublic);
++        var parameters = ctor?.GetParameters().Select(p => p.ParameterType).ToArray() ?? [];
++        if (parameters.Length == 0) converter("ObjectDefaultConverter`1");
++        else if (parameters.Length > 4) converter("LargeObjectWithParameterizedConstructorConverterWithReflection`1");
++        else converter("SmallObjectWithParameterizedConstructorConverter`5",
++            parameters.Concat(Enumerable.Repeat(typeofObject, 4 - parameters.Length)).ToArray());
++        var property = serializer("Metadata.JsonPropertyInfo`1");
++        foreach (var p in type.GetProperties(BindingFlags.Instance | BindingFlags.Public))
++        {
++            if (p.GetIndexParameters().Length != 0 || p.PropertyType.IsByRefLike || p.PropertyType.IsByRef || p.PropertyType.IsPointer) continue;
++            Enqueue(property.MakeGenericType(p.PropertyType));
++            EnqueueJson(p.PropertyType);
++        }
+     }
+     public RuntimeDefinition Define(Type type)
+@@ -401,4 +482,20 @@
              definition = new RuntimeDefinition(type);
              typeToRuntime.Add(type, definition);
 +            // Open generic fields have a signature but no instance storage.
@@ -928,13 +1100,13 @@ diff --git a/IL2CXX/Transpiler.Type.cs b/IL2CXX/Transpiler.Type.cs
 +            }
              if (type.IsGenericParameter)
                  Enqueue(type.IsGenericTypeParameter ? typeofRuntimeGenericTypeParameter : typeofRuntimeGenericMethodParameter);
-@@ -426,4 +455,5 @@
+@@ -426,4 +523,5 @@
              definition = new InterfaceDefinition(type, genericMethodToTypesToIndex);
              typeToRuntime.Add(type, definition);
 +            foreach (var parent in type.GetInterfaces()) Enqueue(parent);
              typeDeclarations.WriteLine($@"// {type.AssemblyQualifiedName}
  struct {Escape(type)}
-@@ -433,7 +463,6 @@
+@@ -433,7 +531,6 @@
          else
          {
 -            typeToRuntime.Add(type, null!);
@@ -943,20 +1115,20 @@ diff --git a/IL2CXX/Transpiler.Type.cs b/IL2CXX/Transpiler.Type.cs
 +            definition = td;
              void enqueue(MethodInfo m, MethodInfo concrete)
              {
-@@ -449,5 +478,5 @@
+@@ -449,5 +546,5 @@
                  {
                      var gtd = i.GetGenericTypeDefinition();
 -                    foreach (var id in runtimeDefinitions.Where(x => x is InterfaceDefinition && x.Type.IsGenericType && x.Type.GetGenericTypeDefinition() == gtd && x.Type.IsAssignableFrom(i)))
 +                    foreach (var id in runtimeDefinitions.Where(x => x is InterfaceDefinition && x.Type.IsGenericType && x.Type.GetGenericTypeDefinition() == gtd && ImplementsInterface(type, i, x.Type)))
                          foreach (var m in id.Methods) enqueue(m, ms[id.GetIndex(m)]);
                  }
-@@ -517,4 +546,5 @@
+@@ -517,4 +614,5 @@
                  staticDefinitions.WriteLine($@"{'\t'}}}
  }};");
 +                statics.Add(type);
                  staticMembers.WriteLine($"\tt__lazy<t__static_{identifier}> v_{identifier};");
                  if (ShouldGenerateReflection(type))
-@@ -870,5 +900,6 @@
+@@ -870,13 +968,27 @@
                  if (ShouldGenerateReflection(type))
                  {
 -                    writeFields(fields, x => GenerateCheckNull("a_this") + $@"{'\t'}auto p = {(type.IsValueType ? string.Empty : "*")}static_cast<{EscapeForValue(type)}*>(a_this);
@@ -964,51 +1136,43 @@ diff --git a/IL2CXX/Transpiler.Type.cs b/IL2CXX/Transpiler.Type.cs
 +                    writeFields(fields, x => type.IsPrimitive || type.IsEnum ? GenerateCheckNull("a_this") + "    return a_this;\n" : GenerateCheckNull("a_this") + $@"{'\t'}auto p = {(type.IsValueType ? string.Empty : "*")}static_cast<{EscapeForValue(type)}*>(a_this);
  {'\t'}return &p->{Escape(x)};
  ");
-@@ -878,5 +909,5 @@
+-                    fields = fields.Concat(staticFields).Concat(threadStaticFields);
++                    // .NET enumerates constants by unsigned value, independently of declaration order.
++                    if (type.IsEnum)
++                    {
++                        static ulong enumOrder(FieldInfo field) => field.GetRawConstantValue() switch
++                        {
++                            sbyte v => unchecked((byte)v),
++                            short v => unchecked((ushort)v),
++                            int v => unchecked((uint)v),
++                            long v => unchecked((ulong)v),
++                            var v => Convert.ToUInt64(v)
++                        };
++                        fields = fields.Concat(staticFields.OrderBy(enumOrder));
++                    }
++                    else fields = fields.Concat(staticFields).Concat(threadStaticFields);
+                     if (td.HasFields = fields.Any()) td.Definitions.WriteLine($@"
+ static t__runtime_field_info* v__fields_{identifier}[] = {{
  {string.Join(string.Empty, fields.Select(x => $"\t&v__field_{identifier}__{Escape(x.Name)},\n"))}{'\t'}nullptr
  }};");
 -                    foreach (var x in type.GetConstructors(declaredAndInstance))
 +                    foreach (var x in GetConstructors(type))
                      {
                          td.HasConstructors = true;
-@@ -918,5 +949,5 @@
+@@ -918,5 +1030,5 @@
                  }
                  fieldDeclarations.WriteLine($"extern t__runtime_method_info v__method_{name};");
 -                definition.Definitions.WriteLine($@"t__runtime_method_info v__method_{name}{{&t__type_of<t__runtime_method_info>::v__instance, &t__type_of<{identifier}>::v__instance, u""{x.Name}""sv, {(int)x.Attributes}, {WriteAttributes(x, name, definition.Definitions)}, {WriteParameters(x.GetParameters(), name, definition.Definitions)}, {ParameterTypePointer(x.ReturnType)}, {GenerateInvokeFunction(x)}, {function},
 +                definition.Definitions.WriteLine($@"t__runtime_method_info v__method_{name}{{&t__type_of<t__runtime_method_info>::v__instance, &t__type_of<{identifier}>::v__instance, u""{x.Name}""sv, {(int)x.Attributes}, {WriteAttributes(x, name, definition.Definitions)}, {WriteParameters(x.GetParameters(), name, definition.Definitions)}, {ParameterTypePointer(x.ReturnType)}, {WriteAttributes(x.ReturnParameter.GetCustomAttributesData(), name + "_ret", definition.Definitions)}, {GenerateInvokeFunction(x)}, {function},
  #ifdef __EMSCRIPTEN__
  {'\t'}{GenerateWASMInvokeFunction(x)},
-@@ -938,4 +969,29 @@
+@@ -938,4 +1050,5 @@
          if (type.IsGenericParameter && ShouldGenerateReflection(type.DeclaringType ?? throw new Exception())) definition.Attributes = WriteAttributes(type, Escape(type), definition.Definitions);
          runtimeDefinitions.Add(definition);
-+        if (type.IsConstructedGenericType && !type.ContainsGenericParameters && type.Name.StartsWith("<>f__AnonymousType", StringComparison.Ordinal))
-+        {
-+            var parameters = type.GetGenericArguments();
-+            Type converter(string name) => getType(Type.GetType("System.Text.Json.Serialization.Converters." + name + ", System.Text.Json", true)!);
-+            var property = getType(Type.GetType("System.Text.Json.Serialization.Metadata.JsonPropertyInfo`1, System.Text.Json", true)!);
-+            foreach (var p in parameters)
-+            {
-+                Enqueue(property.MakeGenericType(p));
-+                if (GetNullableUnderlyingType(p) is Type u)
-+                    Enqueue(converter("NullableConverter`1").MakeGenericType(u));
-+                if (p.IsSZArray)
-+                    Enqueue(converter("ArrayConverter`2").MakeGenericType(p, GetElementType(p)));
-+                if (!p.IsConstructedGenericType) continue;
-+                var args = p.GetGenericArguments().Prepend(p).ToArray();
-+                switch (p.GetGenericTypeDefinition().FullName)
-+                {
-+                    case "System.Collections.Generic.Dictionary`2": Enqueue(converter("DictionaryOfTKeyTValueConverter`3").MakeGenericType(args)); break;
-+                    case "System.Collections.Generic.List`1": Enqueue(converter("ListOfTConverter`2").MakeGenericType(args)); break;
-+                }
-+            }
-+            Enqueue(parameters.Length > 4
-+                ? converter("LargeObjectWithParameterizedConstructorConverterWithReflection`1").MakeGenericType(type)
-+                : converter("SmallObjectWithParameterizedConstructorConverter`5").MakeGenericType(
-+                    parameters.Concat(Enumerable.Repeat(typeofObject, 4 - parameters.Length)).Prepend(type).ToArray()));
-+        }
++        if (type.Name.StartsWith("<>f__AnonymousType", StringComparison.Ordinal)) EnqueueJson(type);
          if (type.IsEnum && ShouldGenerateReflection(type) || typeofAttribute.IsAssignableFrom(type))
              try
-@@ -967,7 +1023,7 @@
+@@ -967,7 +1080,7 @@
          var @base = definition is TypeDefinition && FinalizeOf(type) != null ? "t__type_finalizee" : "t__type";
          var interfaces = "v__empty_types";
 -        if (definition is TypeDefinition)
@@ -1019,35 +1183,35 @@ diff --git a/IL2CXX/Transpiler.Type.cs b/IL2CXX/Transpiler.Type.cs
 +            var xs = definition is TypeDefinition concrete ? concrete.InterfaceToMethods.Keys.ToArray() : type.GetInterfaces();
              if (xs.Length > 0)
              {
-@@ -992,5 +1048,5 @@
+@@ -992,5 +1105,5 @@
          if ((definition as TypeDefinition)?.HasConstructors ?? false) writerForDefinitions.Write($@"
  static t__runtime_constructor_info* v__constructors_{identifier}[] = {{
 -{string.Join(string.Empty, type.GetConstructors(declaredAndInstance).Select(x => $"\t&v__method_{Escape(x)},\n"))}{'\t'}nullptr
 +{string.Join(string.Empty, GetConstructors(type).Select(x => $"\t&v__method_{Escape(x)},\n"))}{'\t'}nullptr
  }};");
          if (definition.HasMethods)
-@@ -1020,4 +1076,6 @@
+@@ -1020,4 +1133,6 @@
          writerForDefinitions.Write($@"
  t__type_of<{identifier}>::t__type_of() : {@base}(&t__type_of<t__type>::v__instance, {(type.BaseType == null ? "nullptr" : $"&t__type_of<{Escape(type.BaseType)}>::v__instance")}, {interfaces}, {{");
 +        if (definition is InterfaceDefinition)
 +            writerForDefinitions.WriteLine(string.Join(",", type.GetInterfaces().Select(x => $"\n\t{{&t__type_of<{Escape(x)}>::v__instance, {{nullptr, nullptr}}}}")));
          var td = definition as TypeDefinition;
          if (td != null)
-@@ -1079,5 +1137,5 @@
+@@ -1079,5 +1194,5 @@
          {
              var sza = type.MakeArrayType();
 -            if (typeToRuntime.ContainsKey(sza)) szarray = $"&t__type_of<{Escape(sza)}>::v__instance";
 +            if (!sza.ContainsGenericParameters && typeToRuntime.ContainsKey(sza)) szarray = $"&t__type_of<{Escape(sza)}>::v__instance";
          } catch { }
          writerForDeclarations.WriteLine($@"{'\t'}t__type_of();
-@@ -1108,4 +1166,6 @@
+@@ -1108,4 +1223,6 @@
          writerForDefinitions.WriteLine($@"{'\t'}v__cor_element_type = {GetCorElementType(type)};
  {'\t'}v__type_code = {(int)Type.GetTypeCode(type)};");
 +        if (type.DeclaringType is Type parent && typeToRuntime.ContainsKey(parent))
 +            writerForDefinitions.WriteLine($"\tv__declaring_type = &t__type_of<{Escape(parent)}>::v__instance;");
          if (definition is TypeDefinition) writerForDefinitions.WriteLine($"\tv__managed_size = sizeof({Escape(type)});");
          if (definition.HasUnmanaged)
-@@ -1142,6 +1202,7 @@
+@@ -1142,6 +1259,7 @@
          if (ShouldGenerateReflection(type))
          {
 -            writerForDefinitions.WriteLine($"\tv__fields = {(td?.HasFields ?? false ? $"v__fields_{identifier}" : "v__empty_fields")};");
@@ -1056,7 +1220,7 @@ diff --git a/IL2CXX/Transpiler.Type.cs b/IL2CXX/Transpiler.Type.cs
 +            if(statics.Contains(type))writerForDefinitions.WriteLine($"    v__run_initializer = [] {{ t_static::v_instance->v_{identifier}.f_get(); }};");
              writerForDefinitions.WriteLine($"\tv__methods = {(definition.HasMethods ? $"v__methods_{identifier}" : "v__empty_methods")};");
              writerForDefinitions.WriteLine($"\tv__properties = {(definition.HasProperties ? $"v__properties_{identifier}" : "v__empty_properties")};");
-@@ -1156,4 +1217,12 @@
+@@ -1156,4 +1274,12 @@
  {'\t'}f_box = f_do_box;
  {'\t'}f_unbox = f_do_unbox_value;");
 +            if (GetNullableUnderlyingType(type) is Type underlying)
@@ -1072,7 +1236,7 @@ diff --git a/IL2CXX/Transpiler.Type.cs b/IL2CXX/Transpiler.Type.cs
 diff --git a/IL2CXX/Transpiler.cs b/IL2CXX/Transpiler.cs
 --- a/IL2CXX/Transpiler.cs
 +++ b/IL2CXX/Transpiler.cs
-@@ -152,5 +152,23 @@
+@@ -152,5 +152,31 @@
      public IEnumerable<MethodInfo> BundleMethods = Enumerable.Empty<MethodInfo>();
      public Func<Type, bool> GenerateReflection = _ => false;
 -    private bool ShouldGenerateReflection(Type type) => type.IsSubclassOf(typeofAttribute) || GenerateReflection(type);
@@ -1088,16 +1252,24 @@ diff --git a/IL2CXX/Transpiler.cs b/IL2CXX/Transpiler.cs
 +            "System.Collections.ObjectModel.ReadOnlyDictionary`2" or "System.ValueTuple`2" or
 +            "System.ValueTuple`3" or "System.Nullable`1" or
 +            "System.Text.Json.Serialization.Metadata.JsonPropertyInfo`1" or
++            "System.Text.Json.Serialization.Converters.ObjectDefaultConverter`1" or
++            "System.Text.Json.Serialization.Converters.EnumConverter`1" or
 +            "System.Text.Json.Serialization.Converters.NullableConverter`1" or
 +            "System.Text.Json.Serialization.Converters.ArrayConverter`2" or
 +            "System.Text.Json.Serialization.Converters.DictionaryOfTKeyTValueConverter`3" or
++            "System.Text.Json.Serialization.Converters.IDictionaryOfTKeyTValueConverter`3" or
++            "System.Text.Json.Serialization.Converters.IReadOnlyDictionaryOfTKeyTValueConverter`3" or
 +            "System.Text.Json.Serialization.Converters.ListOfTConverter`2" or
++            "System.Text.Json.Serialization.Converters.IListOfTConverter`2" or
++            "System.Text.Json.Serialization.Converters.ICollectionOfTConverter`2" or
++            "System.Text.Json.Serialization.Converters.IEnumerableOfTConverter`2" or
++            "System.Text.Json.Serialization.Converters.ISetOfTConverter`2" or
 +            "System.Text.Json.Serialization.Converters.LargeObjectWithParameterizedConstructorConverterWithReflection`1" or
 +            "System.Text.Json.Serialization.Converters.SmallObjectWithParameterizedConstructorConverter`5";
 +    private bool ShouldGenerateReflection(Type type) => type.IsSubclassOf(typeofAttribute) || GenerateReflection(type) || FrameworkReflection(type);
      private readonly Func<Type, Type> getType;
      public Type TypeOf<T>() => getType(typeof(T));
-@@ -593,8 +611,12 @@
+@@ -593,8 +619,12 @@
      }
      private static bool IsComposite(Type x) => !(x.IsByRef || x.IsPointer || x.IsPrimitive || x.IsEnum || x.IsFunctionPointer);
 +    private readonly Dictionary<string, int> nextIdentifier = new();
@@ -1112,7 +1284,7 @@ diff --git a/IL2CXX/Transpiler.cs b/IL2CXX/Transpiler.cs
 +        nextIdentifier[name]=i;
          return x;
      }
-@@ -602,5 +624,6 @@
+@@ -602,5 +632,6 @@
      {
          if (typeToIdentifier.TryGetValue(type, out var name)) return name;
 -        name = Identifier($"t_{Escape(type.ToString())}");
@@ -1120,7 +1292,7 @@ diff --git a/IL2CXX/Transpiler.cs b/IL2CXX/Transpiler.cs
 +        name = Identifier(raw.Length > 75 ? $"t_{Escape(type.Name.Split('\u0060')[0])}__{typeToIdentifier.Count}" : $"t_{Escape(raw)}");
          typeToIdentifier.Add(type, name);
          return name;
-@@ -749,4 +772,9 @@
+@@ -749,4 +780,9 @@
          }
      }
 +    // SZ arrays permit reference covariance even for invariant collection interfaces.
@@ -1130,14 +1302,14 @@ diff --git a/IL2CXX/Transpiler.cs b/IL2CXX/Transpiler.cs
 +        requested.GetGenericArguments()[0].IsAssignableFrom(element);
      private string GetInterfaceFunction(MethodBase method, Func<string, string> normal, Func<string, string> generic)
      {
-@@ -756,5 +784,5 @@
+@@ -756,5 +792,5 @@
          {
              var gtd = type.GetGenericTypeDefinition();
 -            concretes = runtimeDefinitions.OfType<TypeDefinition>().SelectMany(x => x.InterfaceToMethods.Where(y => y.Key.IsGenericType && y.Key.GetGenericTypeDefinition() == gtd && type.IsAssignableFrom(y.Key)).Select(y => y.Value));
 +            concretes = runtimeDefinitions.OfType<TypeDefinition>().SelectMany(x => x.InterfaceToMethods.Where(y => y.Key.IsGenericType && y.Key.GetGenericTypeDefinition() == gtd && ImplementsInterface(x.Type, y.Key, type)).Select(y => y.Value));
          }
          else
-@@ -778,5 +806,5 @@
+@@ -778,5 +814,5 @@
              Enqueue(method);
              var types = string.Join(", ", method.GetParameters().Select(x => x.ParameterType).Prepend(GetReturnType(method)).Select(EscapeForStacked));
 -            return $@"{'\t'}{{static auto site = &{GetInterfaceFunction(method,
@@ -1165,17 +1337,71 @@ diff --git a/IL2CXX/src/engine.h b/IL2CXX/src/engine.h
 +inline thread_local size_t v__thread_allocated_bytes = 0;
 @@ -53,0 +55 @@
 +	v__thread_allocated_bytes += a_size;
+@@ -87,0 +90,23 @@
++struct t_callback_scope : t_engine::t_attachment
++{
++	T_thread* RECYCLONE__SPILL v_managed = nullptr;
++	std::unique_ptr<T_thread_static> v_statics;
++
++	t_callback_scope()
++	{
++		if (!v_thread) return;
++		v_managed = f__new_zeroed<T_thread>();
++		v_managed->v_internal = v_thread;
++		t_engine::v_current_thread = v_managed;
++		v_statics = std::make_unique<T_thread_static>();
++	}
++	~t_callback_scope()
++	{
++		if (!v_thread) return;
++		v_statics.reset();
++		v_managed->v_internal = nullptr;
++		t_engine::v_current_thread = nullptr;
++	}
++};
++
++template<typename T_thread, typename T_thread_static>
 diff --git a/IL2CXX/src/recyclone/include/recyclone/engine.h b/IL2CXX/src/recyclone/include/recyclone/engine.h
 --- a/IL2CXX/src/recyclone/include/recyclone/engine.h
 +++ b/IL2CXX/src/recyclone/include/recyclone/engine.h
-@@ -116 +115,0 @@
+@@ -63,0 +64 @@
++	static inline t_engine* v_host = nullptr;
+@@ -116 +116,0 @@
 -		if (reinterpret_cast<uintptr_t>(a_p) & t_heap<t_object<T_type>>::c_UNIT - 1) return nullptr;
-@@ -139,0 +139,2 @@
+@@ -139,0 +140,25 @@
++	// Native callbacks (including SIGCHLD delivery) can run on threads outside f_start.
++	struct t_attachment
++	{
++		t_thread<T_type>* v_thread = nullptr;
++		t_attachment()
++		{
++			if (v_instance) return;
++			v_instance = v_host;
++			std::lock_guard lock(v_instance->v_thread__mutex);
++			v_thread = new t_thread<T_type>;
++			v_thread->f_initialize(this);
++		}
++		~t_attachment()
++		{
++			if (!v_thread) return;
++			v_instance->f_finalize(v_thread);
++			t_thread<T_type>::v_current = nullptr;
++			t_slot<T_type>::t_increments::v_instance = nullptr;
++			t_slot<T_type>::t_decrements::v_instance = nullptr;
++			v_instance = nullptr;
++		}
++	};
++
 +    std::atomic_size_t v_last_heap_bytes{0};
 +    std::atomic_size_t v_last_collection_count{0};
-@@ -377,0 +379,2 @@
+@@ -377,0 +403,2 @@
 +        v_last_heap_bytes.store(v_object__heap.f_estimate_bytes(), std::memory_order_relaxed);
 +        v_last_collection_count.store(v_collector__collect, std::memory_order_relaxed);
+@@ -490 +517 @@
+-	v_instance = this;
++	v_instance = v_host = this;
+@@ -519,0 +547 @@
++	v_host = nullptr;
 diff --git a/IL2CXX/src/recyclone/include/recyclone/heap.h b/IL2CXX/src/recyclone/include/recyclone/heap.h
 --- a/IL2CXX/src/recyclone/include/recyclone/heap.h
 +++ b/IL2CXX/src/recyclone/include/recyclone/heap.h
@@ -1258,7 +1484,14 @@ diff --git a/IL2CXX/src/types.h b/IL2CXX/src/types.h
 +	t__runtime_assembly(t__type* a_type, std::u16string_view a_full_name, std::u16string_view a_mvid, t__runtime_method_info* a_entry_point, t__type* const* a_exported_types, t__type* const* a_all_types, std::map<std::u16string_view, std::pair<uint8_t*, size_t>>&& a_resources);
 @@ -276,0 +284 @@
 +    void (*v__run_initializer)() = nullptr;
-@@ -390,0 +399,7 @@
+@@ -313,0 +322,6 @@
++	auto f_enum_literals() const
++	{
++		auto p = v__fields;
++		if (p) while (*p && !((*p)->v__attributes & 64)) ++p;
++		return p;
++	}
+@@ -390,0 +405,7 @@
 +	void (*f_store_nullable)(t__object*, void*) = nullptr;
 +	void f_store_boxed(t__object* value, void* destination) const
 +	{
@@ -1266,10 +1499,10 @@ diff --git a/IL2CXX/src/types.h b/IL2CXX/src/types.h
 +		else if (f_store_nullable) f_store_nullable(value, destination);
 +		else f_copy(f_unbox(value), 1, destination);
 +	}
-@@ -583 +598 @@
+@@ -583 +604 @@
 -inline t__runtime_assembly::t__runtime_assembly(t__type* a_type, std::u16string_view a_full_name, t__runtime_method_info* a_entry_point, t__type* const* a_exported_types, std::map<std::u16string_view, std::pair<uint8_t*, size_t>>&& a_resources) : t__assembly(-1), v__full_name(a_full_name), v__entry_point(a_entry_point), v__exported_types(a_exported_types), v__resources(std::move(a_resources))
 +inline t__runtime_assembly::t__runtime_assembly(t__type* a_type, std::u16string_view a_full_name, std::u16string_view a_mvid, t__runtime_method_info* a_entry_point, t__type* const* a_exported_types, t__type* const* a_all_types, std::map<std::u16string_view, std::pair<uint8_t*, size_t>>&& a_resources) : t__assembly(-1), v__full_name(a_full_name), v__mvid(a_mvid), v__entry_point(a_entry_point), v__exported_types(a_exported_types), v__all_types(a_all_types), v__resources(std::move(a_resources))
-@@ -606,0 +622,10 @@
+@@ -606,0 +628,10 @@
 +template<typename T_interface>
 +inline const std::pair<void**, void**>* f__implementation(t__object* object)
 +{
@@ -1280,19 +1513,19 @@ diff --git a/IL2CXX/src/types.h b/IL2CXX/src/types.h
 +    return impl;
 +}
 +
-@@ -610 +635 @@
+@@ -610 +641 @@
 -	return a_this->f_type()->f_implementation(&t__type_of<T_interface>::v__instance)->second[A_i];
 +	return f__implementation<T_interface>(a_this)->second[A_i];
-@@ -616,2 +641,3 @@
+@@ -616,2 +647,3 @@
 -	auto p = a_this->f_type()->f_implementation(&t__type_of<T_interface>::v__instance)->first[A_i];
 -	*a_site = p;
 +	auto p = f__implementation<T_interface>(a_this)->first[A_i];
 +    // A variant thunk would re-dispatch using the previous receiver's type arguments.
 +    if (a_this->f_type()->v__interface_to_methods.contains(&t__type_of<T_interface>::v__instance)) *a_site = p;
-@@ -630 +656 @@
+@@ -630 +662 @@
 -	return reinterpret_cast<void**>(a_this->f_type()->f_implementation(&t__type_of<T_interface>::v__instance)->second[A_i])[A_j];
 +	return reinterpret_cast<void**>(f__implementation<T_interface>(a_this)->second[A_i])[A_j];
-@@ -636,2 +662,3 @@
+@@ -636,2 +668,3 @@
 -	auto p = reinterpret_cast<void**>(a_this->f_type()->f_implementation(&t__type_of<T_interface>::v__instance)->first[A_i])[A_j];
 -	*a_site = p;
 +	auto p = reinterpret_cast<void**>(f__implementation<T_interface>(a_this)->first[A_i])[A_j];
