@@ -44,6 +44,7 @@ internal static class RuntimeProof
         CheckArithmetic(args.Length);
         CheckRoots();
         CheckGenericUtilities();
+        CheckExceptionDispatch();
         var literal = "开\0局🃏";
         var copy = new string(literal.ToCharArray());
         Core2026Proof.Check(ReferenceEquals("", string.Empty) && !ReferenceEquals(copy, literal) &&
@@ -116,6 +117,32 @@ internal static class RuntimeProof
         CheckHash(Wide.Negative, ((long)Wide.Negative).GetHashCode());
         CheckHash(Flags64.High, ((ulong)Flags64.High).GetHashCode());
         Console.WriteLine("PASS arithmetic, GC roots, command line, multicast delegates and enums");
+    }
+
+    private static void CheckExceptionDispatch()
+    {
+        var original = new InvalidDataException();
+        int handled = 0;
+        try
+        {
+            try { throw original; }
+            catch (Exception error) when (ReferenceEquals(error, original)) { handled++; throw; }
+            catch (Exception) { throw new Exception("A sibling caught a rethrow"); }
+        }
+        catch (Exception) when (BrokenFilter()) { throw new Exception("A throwing filter was accepted"); }
+        catch (InvalidDataException error)
+        {
+            Core2026Proof.Check(ReferenceEquals(error, original) && handled == 1,
+                "failed filter keeps the original exception");
+        }
+        Expect<InvalidDataException>(() =>
+        {
+            try { throw new FormatException(); }
+            catch (FormatException) { throw original; }
+            catch (InvalidDataException) { throw new Exception("A sibling caught a replacement exception"); }
+        });
+
+        static bool BrokenFilter() => throw new InvalidOperationException();
     }
 
     private static void CheckGenericUtilities()

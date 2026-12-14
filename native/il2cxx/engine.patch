@@ -1241,7 +1241,51 @@ diff --git a/IL2CXX/Transpiler.Do.cs b/IL2CXX/Transpiler.Do.cs
 +            writer.WriteLine($"\tt_callback_scope<{Escape(TypeOf<Thread>())}, t_thread_static> callback;");
          definedIndices.Clear();
          indexToStack.Clear();
-@@ -296,4 +315,34 @@
+@@ -187,4 +206,7 @@
+         if (!inline) writer.WriteLine("\tf_epoch_point();");
+         var writers = new Stack<TextWriter>();
++        // Handlers of one IL try must share a C++ catch. A throw from an accepted
++        // handler propagates out of the group, never into the next sibling.
++        var protectedRanges = new HashSet<(int, int)>();
+         var tryBegins = new Queue<ExceptionHandlingClause>(body.ExceptionHandlingClauses.OrderBy(x => x.TryOffset).ThenByDescending(x => x.HandlerOffset + x.HandlerLength));
+         var index = 0;
+@@ -197,4 +219,5 @@
+                 tryBegins.Dequeue();
+                 tries.Push(clause);
++                if (!protectedRanges.Add((clause.TryOffset, clause.TryLength))) continue;
+                 if (clause.Flags == ExceptionHandlingClauseOptions.Finally)
+                 {
+@@ -215,10 +238,12 @@
+                 {
+                     var s = indexToStack[index];
++                    if (protectedRanges.Remove((clause.TryOffset, clause.TryLength)) &&
++                        clause.Flags is ExceptionHandlingClauseOptions.Clause or ExceptionHandlingClauseOptions.Filter)
++                        writer.WriteLine("} catch (t__object* e) {");
+                     switch (clause.Flags)
+                     {
+                         case ExceptionHandlingClauseOptions.Clause:
+                             writer.WriteLine($@"// catch {clause.CatchType}
+-}} catch (t__object* e) {{
+-{'\t'}if (!e->f_type()->f_is(&t__type_of<{Escape(clause.CatchType ?? throw new Exception())}>::v__instance)) throw;
++if (e->f_type()->f_is(&t__type_of<{Escape(clause.CatchType ?? throw new Exception())}>::v__instance)) {{
+ {'\t'}{s.Variable} = e;
+ {'\t'}f_epoch_point();");
+@@ -226,5 +251,5 @@
+                         case ExceptionHandlingClauseOptions.Filter:
+                             writer.WriteLine($@"// filter
+-}} catch (t__object* e) {{
++try {{
+ {'\t'}{s.Variable} = e;
+ {'\t'}f_epoch_point();");
+@@ -263,4 +288,7 @@
+                     }
+                     writer.WriteLine('}');
++                    if (clause.Flags is ExceptionHandlingClauseOptions.Clause or ExceptionHandlingClauseOptions.Filter &&
++                        (!tries.TryPeek(out var next) || next.TryOffset != clause.TryOffset || next.TryLength != clause.TryLength))
++                        writer.WriteLine("throw;\n}");
+                 }
+             }
+@@ -296,4 +324,34 @@
          while (queuedMethods.Count > 0);
          processed = true;
 +        foreach (var group in Bundle.Where(t => t.IsTypeDefinition && GenerateReflection(t)).GroupBy(t => t.Assembly))
@@ -1276,13 +1320,13 @@ diff --git a/IL2CXX/Transpiler.Do.cs b/IL2CXX/Transpiler.Do.cs
 +        }
          writerForDeclarations.WriteLine("#include \"base.h\"");
          if (Target != PlatformID.Win32NT) writerForDeclarations.WriteLine("#include \"waitables.h\"");
-@@ -308,4 +357,5 @@
+@@ -308,4 +366,5 @@
  extern t__runtime_assembly* const v__entry_assembly;
  extern const std::map<std::string_view, t__type*> v__name_to_type;
 +t__runtime_method_info* f__find_method(void* fn);
  extern const std::map<void*, void*> v__managed_method_to_unmanaged;");
          writerForDeclarations.Write(functionDeclarations);
-@@ -325,4 +375,9 @@
+@@ -325,4 +384,9 @@
  static t__type* v__exported_{name}[] = {{
  {string.Join(string.Empty, exportedTypes.Select(x => $"\t&t__type_of<{Escape(x)}>::v__instance,\n"))}{'\t'}nullptr
 +}};");
@@ -1292,34 +1336,34 @@ diff --git a/IL2CXX/Transpiler.Do.cs b/IL2CXX/Transpiler.Do.cs
 +{string.Join(string.Empty, allTypes.Select(x => $"\t&t__type_of<{Escape(x)}>::v__instance,\n"))}{'\t'}nullptr
  }};");
                  var names = assembly.GetManifestResourceNames();
-@@ -350,5 +405,5 @@
+@@ -350,5 +414,5 @@
                      writer.Write("\";");
                  }
 -                writer.WriteLine($"\nt__runtime_assembly v__assembly_{name}{{&t__type_of<t__runtime_assembly>::v__instance, u\"{assembly.FullName}\"sv, {(method != assembly.EntryPoint ? "nullptr" : ShouldGenerateReflection(method.DeclaringType) ? $"&v__method_{Escape(method)}" : "reinterpret_cast<t__runtime_method_info*>(-1)")}, {(exportedTypes.Count > 0 ? $"v__exported_{name}" : "t__type::v__empty_types")}, {{{string.Join(",", names.Select(x => $"\n\t{{u\"{x}\"sv, {{v__resource_{name}__{Escape(x)}, sizeof(v__resource_{name}__{Escape(x)}) - 1}}}}"))}\n}}}};");
 +                writer.WriteLine($"\nt__runtime_assembly v__assembly_{name}{{&t__type_of<t__runtime_assembly>::v__instance, u\"{assembly.FullName}\"sv, u\"{assembly.ManifestModule.ModuleVersionId}\"sv, {(method != assembly.EntryPoint ? "nullptr" : ShouldGenerateReflection(method.DeclaringType) ? $"&v__method_{Escape(method)}" : "reinterpret_cast<t__runtime_method_info*>(-1)")}, {(exportedTypes.Count > 0 ? $"v__exported_{name}" : "t__type::v__empty_types")}, {(allTypes.Count > 0 ? $"v__all_{name}" : "t__type::v__empty_types")}, {{{string.Join(",", names.Select(x => $"\n\t{{u\"{x}\"sv, {{v__resource_{name}__{Escape(x)}, sizeof(v__resource_{name}__{Escape(x)}) - 1}}}}"))}\n}}}};");
              }
              WriteRuntimeDefinition(definition, $"v__assembly_{name}", genericTypeDefinitionToConstructeds, writerForDeclarations, writer);
-@@ -357,5 +412,5 @@
+@@ -357,5 +421,5 @@
          writerForDeclarations.Write(staticDefinitions);
          writerForDeclarations.WriteLine(@"
 -struct t_static
 +struct t_static : t_gc_root
  {");
          writerForDeclarations.Write(staticMembers);
-@@ -372,5 +427,5 @@
+@@ -372,5 +436,5 @@
  }};
 
 -struct t_thread_static
 +struct t_thread_static : t_gc_root
  {{");
          writerForDeclarations.Write(threadStaticMembers);
-@@ -392,4 +447,5 @@
+@@ -392,4 +456,5 @@
  {{
 
 +std::atomic<t_System_2eString*> v__literals[{literals.Count}]{{}};
  #include ""utilities.cc""
 
-@@ -406,4 +462,23 @@
+@@ -406,4 +471,23 @@
  }
  }};
 +
@@ -1343,20 +1387,20 @@ diff --git a/IL2CXX/Transpiler.Do.cs b/IL2CXX/Transpiler.Do.cs
 +}}
 
  const std::map<void*, void*> v__managed_method_to_unmanaged{{{
-@@ -444,4 +519,6 @@
+@@ -444,4 +528,6 @@
          }
          writerForDefinitions.WriteLine($@"
 +int v__argc = 0;
 +char** v__argv = nullptr;
  t_static* t_static::v_instance;
 
-@@ -460,4 +537,5 @@
+@@ -460,4 +546,5 @@
  {{
  {'\t'}std::setlocale(LC_ALL, """");
 +    if (!std::setlocale(LC_CTYPE, ""C.UTF-8"")) throw std::runtime_error(""C.UTF-8 unavailable"");
  {'\t'}auto options = new t_engine::t_options;
  {'\t'}options->v_verbose = std::getenv(""IL2CXX_VERBOSE"");
-@@ -475,8 +553,21 @@
+@@ -475,8 +562,21 @@
 
  #ifndef __EMSCRIPTEN__
 +extern ""C"" int CryptoNative_EnsureOpenSslInitialized();
@@ -1378,7 +1422,7 @@ diff --git a/IL2CXX/Transpiler.Do.cs b/IL2CXX/Transpiler.Do.cs
 +    if (!std::setlocale(LC_CTYPE, ""C.UTF-8"")) throw std::runtime_error(""C.UTF-8 unavailable"");
  {'\t'}il2cxx::t_engine::t_options options;
  {'\t'}options.v_verbose = std::getenv(""IL2CXX_VERBOSE"");
-@@ -504,5 +595,5 @@
+@@ -504,5 +604,5 @@
  {'\t'}{'\t'}{'\t'}std::cerr << ""caught unknown"" << std::endl;
  {'\t'}{'\t'}}}
 -{'\t'}{'\t'}std::terminate();
@@ -1482,6 +1526,17 @@ diff --git a/IL2CXX/Transpiler.Transpiler.cs b/IL2CXX/Transpiler.Transpiler.cs
 +{'\t'}{'\t'}{after.Variable} = {Escape(t)}::t_value{{true, static_cast<{Escape(u)}*>({stack.Variable})->v__value}};");
                      }
                      else
+@@ -1774,6 +1781,9 @@
+             x.Generate = (index, stack) =>
+             {
++                // A managed exception thrown during a filter means the filter rejected the original exception.
+                 writer.WriteLine($@"
+-{'\t'}if ({stack.Variable} == 0) throw;
++{'\t'};
++}} catch (t__object*) {{ {stack.Variable} = 0; }}
++if ({stack.Variable} != 0) {{
+ {'\t'}{indexToStack[index].Variable} = e;");
+                 return index;
 diff --git a/IL2CXX/Transpiler.Type.cs b/IL2CXX/Transpiler.Type.cs
 --- a/IL2CXX/Transpiler.Type.cs
 +++ b/IL2CXX/Transpiler.Type.cs

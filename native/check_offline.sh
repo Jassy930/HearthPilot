@@ -40,8 +40,10 @@ for variant in ref native; do
     "${app[@]}" autostone-srb-score-delta workers=1 fixture=1 in="$prefix.disagree" out="$prefix.scores"
     "${app[@]}" autostone-srb-to-delta workers=1 min_rollouts=4 score_v63=0 in="$prefix.disagree" \
         rollouts="$prefix.rollouts" out="$prefix.delta"
+    # 此种子触发私有历史异常。若重抛进入同级 catch，终局仍可能相同，但应手评分会改变。
+    "${app[@]}" meta-play 8200001 1 0.2 "$prefix.meta" decks=exp/standard-decks-top50.json floor=0.15 log=1 primary=-1
 done
-for stage in disagree rollouts scores delta; do
+for stage in disagree rollouts scores delta meta; do
     test "$(wc -l < "$run/ref.$stage")" -eq 2
     cmp "$run/ref.$stage" "$run/native.$stage"
 done
