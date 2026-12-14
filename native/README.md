@@ -76,6 +76,8 @@ node exp/tests/autostone-protocol-smoke.cjs --worker native/build/cpp/Experiment
 uv run --active python exp/lab.py play --dll native/build/cpp/Experiment --first 8200000 --seeds 2 --out data/lab-cpp
 ```
 
+仅在对照 Python 服务时，可用 `uv run --active python exp/autostone_native_validate.py --build` 编译可选的 C 扩展，验证协议帧和 GPU 输入打包。支持 Linux 和 Windows 的 x86-64、CPython 3.10 及以上的常规 GIL 构建，需 GCC、Python 开发头文件和 NumPy。产物只放在本地 `__pycache__`，原生采样器不使用该扩展。
+
 ## NativeAOT 对照构建
 
 在仓库根目录执行。构建机需要 .NET 10 SDK、Clang、zlib 开发包和 C++20 编译器。轨迹校验器使用 simdjson（Ubuntu 的 `libsimdjson-dev`）。若系统只有版本化的 Clang 命令，在 make 参数中加上 `AOT_CC=clang-18`。

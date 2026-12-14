@@ -5,8 +5,8 @@
 #include <stdint.h>
 #include <string.h>
 
-#if !defined(_WIN64) || !(defined(__x86_64__) || defined(_M_X64))
-#error This extension expects little-endian Windows x64.
+#if !(defined(_WIN64) || defined(__linux__)) || !(defined(__x86_64__) || defined(_M_X64))
+#error This extension expects Windows or Linux on x86-64.
 #endif
 
 #define MAX_FRAME (64 * 1024 * 1024)

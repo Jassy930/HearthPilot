@@ -19,8 +19,7 @@ _GCC = Path("gcc")
 
 def _artifact():
     if (sys.implementation.name != "cpython" or sys.version_info < (3, 10)
-            or sys.platform != "win32" or sys.maxsize <= 2**32
-            or sysconfig.get_platform() != "win-amd64"
+            or sys.maxsize <= 2**32 or sysconfig.get_platform() not in ("win-amd64", "linux-x86_64")
             or sysconfig.get_config_var("Py_GIL_DISABLED")):
         return None
     suffix = sysconfig.get_config_var("EXT_SUFFIX")
@@ -75,21 +74,23 @@ def try_pack(rows, cfg, shape, host_bytes, views):
 def _build():
     path = _artifact()
     if path is None:
-        raise SystemExit("Build requires Windows x64 CPython 3.10 or later.")
+        raise SystemExit("Build requires CPython 3.10 or later on Windows or Linux x86-64.")
     if path.resolve() != path:
         raise SystemExit("Refusing to build outside the local __pycache__ directory.")
 
     import numpy as np
 
     include = sysconfig.get_path("include")
-    major, minor = sys.version_info[:2]
-    lib = Path(sys.base_prefix) / "libs" / f"python{major}{minor}.lib"
+    flags = ["-fPIC"]
+    if sys.platform == "win32":
+        major, minor = sys.version_info[:2]
+        flags = ["-static", str(Path(sys.base_prefix) / "libs" / f"python{major}{minor}.lib")]
     _CACHE.mkdir(exist_ok=True)
     with TemporaryDirectory(prefix="autostone-build-", dir=_CACHE) as temp:
         output = Path(temp) / path.name
         subprocess.run([
-            str(_GCC), "-std=c11", "-O3", "-Wall", "-Wextra", "-shared", "-static",
-            "-I", include, "-I", np.get_include(), str(_SOURCE), str(lib), "-o", str(output),
+            str(_GCC), "-std=c11", "-O3", "-Wall", "-Wextra", "-shared",
+            "-I", include, "-I", np.get_include(), str(_SOURCE), *flags, "-o", str(output),
         ], check=True)
         os.replace(output, path)
     print(path)
