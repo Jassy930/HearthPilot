@@ -404,8 +404,8 @@ class AutoStoneNet(nn.Module):
         plan = self.plan_tokens.to(tok.dtype).expand(tok.shape[0], -1, -1)
         state = torch.cat((cls.unsqueeze(1), tok, plan), dim=1)
         valid = batch["tok_mask"]
-        state_mask = torch.cat((valid.new_ones((len(valid), 1)), valid,
-                                valid.new_ones((len(valid), n_plan))), dim=1)
+        state_mask = torch.cat((valid.new_ones((valid.shape[0], 1)), valid,
+                                valid.new_ones((valid.shape[0], n_plan))), dim=1)
         for block in self.state_blocks:
             state = block(state, state_mask, memory, hist_mask)
         state = self.state_norm(state)
@@ -423,7 +423,7 @@ class AutoStoneNet(nn.Module):
 
             def pointer(index, fallback):
                 fallback = self._map_unknown_card_ids(fallback)
-                row = torch.arange(len(state), device=state.device)[:, None]
+                row = torch.arange(state.shape[0], device=state.device)[:, None]
                 entity = state[row, index.clamp(0, tok.shape[1])]
                 card = self.tok_proj(self.embed_card(fallback))
                 return torch.where(index.unsqueeze(-1) > 0, entity,

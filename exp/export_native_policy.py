@@ -1,0 +1,73 @@
+"""离线导出无历史策略网络及真实轨迹的对照数据，供 C++ 独立执行。"""
+import argparse
+import json
+from pathlib import Path
+
+import torch
+
+from autostone_fast_inference import _serving_model, prepare_policy_rows
+from train_autostone import encode_state, eot_mask_tag_ids, load_checkpoint, pack_states
+
+
+class Policy(torch.nn.Module):
+    def __init__(self, model):
+        super().__init__()
+        self.model = model
+
+    def forward(self, batch):
+        out = self.model(batch)
+        return torch.cat((out["value_logit"][:, None], out["policy_logits"]), dim=1)
+
+
+@torch.no_grad()
+def export(checkpoint, rollout, out):
+    model, vocab = load_checkpoint(checkpoint, "cuda")
+    model.eval().requires_grad_(False)
+    cfg = model.config
+    if cfg.history_mode != "none" or cfg.arch_version != 3:
+        raise ValueError("Expected a V3 checkpoint with history_mode=none")
+    # 只取当前视角公开的模型输入，不导出训练用的全知特征。
+    sizes = (1, 8, 32, 128, 256, 512)
+    rows = []
+    with rollout.open(encoding="utf-8-sig") as f:
+        for line in f:
+            for step in json.loads(line)["Steps"]:
+                if len(step["Actions"]) > 1:
+                    rows.append(encode_state(step, vocab, config=cfg))
+                if len(rows) == sizes[-1]:
+                    break
+            if len(rows) == sizes[-1]:
+                break
+    if len(rows) < 8:
+        raise ValueError("Need at least eight decisions with multiple actions")
+    rows = prepare_policy_rows(rows, cfg, eot_mask_tag_ids(vocab, cfg)[0])
+    serving, _ = _serving_model(model, "cuda")
+    if serving is None:
+        raise ValueError("Embedding table exceeds the fast serving limit")
+    torch._C._jit_set_autocast_mode(False)
+    with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
+        trace = torch.jit.trace(Policy(serving).eval(), (pack_states(rows[:8], "cuda", config=cfg),),
+                                check_trace=False)
+    trace = torch.jit.freeze(trace, optimize_numerics=False)
+    out.mkdir(parents=True, exist_ok=True)
+    for size in sizes:
+        if size > len(rows):
+            break
+        batch = pack_states(rows[:size], "cuda", config=cfg)
+        with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
+            expected = Policy(model)(batch)
+        # JIT 的二次优化会改变多组件卡牌的 BF16 结果。C++ 回放也必须关闭。
+        with torch.jit.optimized_execution(False):
+            torch.testing.assert_close(trace(batch), expected, rtol=0, atol=0)
+        torch.save({k: v.cpu() for k, v in dict(batch, expected=expected).items()}, out / f"batch-{size}.pt")
+        print(f"batch={size} tokens={batch['tok_ids'].size(1)} actions={batch['act_info'].size(1)}")
+    trace.save(str(out / "policy.pt"))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("checkpoint", type=Path)
+    parser.add_argument("rollout", type=Path)
+    parser.add_argument("out", type=Path)
+    args = parser.parse_args()
+    export(args.checkpoint, args.rollout, args.out)
