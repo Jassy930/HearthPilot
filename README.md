@@ -60,7 +60,7 @@ python client/overlay.py
 
 ## 模型与自博弈
 
-Linux 上的[原生采样流程](native/README.md)用 C++20 执行整库模拟和搜索，用 CUDA 推理。配套的 V6 和 R12a 均可用。双方从 HSGuru 前 10 或前 100 套牌组中独立抽取，交换先后手。构建和模型导出完成后，采样不需要 .NET 或 Python。下面保留原推理服务的参考流程。
+Linux 上的[原生采样流程](native/README.md)用 C++20 执行整库模拟和搜索，用 CUDA 推理。配套的 V6、R12 和 R12a 均可用。双方从 HSGuru 前 10 或前 100 套牌组中独立抽取，交换先后手。构建和模型导出完成后，采样不需要 .NET 或 Python。下面保留原推理服务的参考流程。
 
 从 GitHub Releases 下载三个检查点及 `SHA256SUMS.txt`，将检查点放在 `checkpoints/`，并在加载前核对 SHA-256。
 

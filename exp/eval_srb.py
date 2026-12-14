@@ -11,6 +11,11 @@ import random
 from statistics import mean, median, stdev
 import subprocess
 
+if __package__:
+    from .experiment_worker import default_worker, worker_prefix
+else:
+    from experiment_worker import default_worker, worker_prefix
+
 
 EXP = Path(__file__).resolve().parent
 LAMBDAS = (0.1, 0.25, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0)
@@ -442,6 +447,7 @@ def run_stage(args, worker_args):
         raise ValueError("--out is required")
     if "out" in options:
         raise ValueError("Use --out to set the worker output")
+    prefix = worker_prefix(args.worker, args.dotnet)
 
     def launch(index):
         shard = dict(options)
@@ -449,7 +455,7 @@ def run_stage(args, worker_args):
         if args.procs > 1:
             shard.update(shard_idx=index, shard_count=args.procs)
             path = path.with_name(f"{path.stem}-{index:03d}{path.suffix}")
-        cmd = [str(args.dotnet), str(args.worker), f"autostone-srb-{args.stage}", f"out={path.resolve()}",
+        cmd = [*prefix, f"autostone-srb-{args.stage}", f"out={path.resolve()}",
                *(f"{key}={value}" for key, value in shard.items())]
         return subprocess.run(cmd, check=False).returncode
 
@@ -482,7 +488,7 @@ def main():
             return 0
         if args.worker is None:
             folder = "Release/net10.0" if args.stage in ("disagree", "score-delta") else "snap-v8-10"
-            args.worker = EXP / "bin" / folder / "Experiment.dll"
+            args.worker = default_worker(EXP / "bin" / folder / "Experiment.dll")
         return run_stage(args, worker_args)
     except (OSError, ValueError, KeyError) as error:
         parser.error(str(error))

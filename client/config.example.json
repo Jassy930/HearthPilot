@@ -12,8 +12,6 @@
     "autostone_advisor_bridge.py",
     "--ckpt",
     "{model}",
-    "--worker",
-    "bin/Release/net10.0/Experiment.dll",
     "--decks",
     "{decks}",
     "--device",

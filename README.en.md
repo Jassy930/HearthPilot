@@ -60,7 +60,7 @@ The overlay reads `client/config.example.json` by default. To customize the sett
 
 ## Models and rollout data
 
-The [native sampling guide (Chinese)](native/README.md) covers the complete C++20 simulator and search build, CUDA inference with V6 or R12a, and paired runs using the top 10 or 100 HSGuru decks. After building and exporting the model, sampling on Linux requires neither .NET nor Python.
+The [native sampling guide (Chinese)](native/README.md) covers the complete C++20 simulator and search build, CUDA inference with V6, R12, or R12a, and paired runs using the top 10 or 100 HSGuru decks. After building and exporting the model, sampling on Linux requires neither .NET nor Python.
 
 Download the three checkpoints and `SHA256SUMS.txt` from GitHub Releases. Place the checkpoints under `checkpoints/` and verify the SHA-256 digests before loading them.
 

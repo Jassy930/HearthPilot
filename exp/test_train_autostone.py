@@ -18,6 +18,38 @@ def write_games(path, games):
     path.write_text("".join(json.dumps(game) + "\n" for game in games), encoding="utf-8")
 
 
+class WorkerCommandTest(unittest.TestCase):
+    def test_play_drivers_propagate_launch_failure(self):
+        import lab
+        import meta_driver
+        import rerank_driver
+
+        for driver in (lab, meta_driver, rerank_driver):
+            with self.subTest(driver=driver.__name__), tempfile.TemporaryDirectory(dir=".") as directory:
+                out = Path(directory).resolve()
+                argv = ["driver", "play", "--dll", "missing", "--first", "1", "--seeds", "1",
+                        "--out", out.name]
+                with patch.object(sys, "argv", argv), patch("subprocess.call", side_effect=FileNotFoundError) as run:
+                    with self.assertRaises(FileNotFoundError):
+                        driver.main()
+                self.assertIn(str(out / "shard-00.part0.jsonl"), run.call_args.args[0])
+                self.assertFalse((out / "games.jsonl").exists())
+
+    def test_native_and_dll_commands(self):
+        args = SimpleNamespace(worker=Path("path with spaces/Experiment"), dotnet="test-dotnet")
+        cmd = trainer.worker_command(args, "autostone-plan-verify")
+        self.assertEqual(cmd, [str(args.worker.resolve()), "autostone-plan-verify"])
+        with patch.object(trainer.subprocess, "run", return_value=SimpleNamespace(returncode=1, stderr="", stdout="")):
+            with self.assertRaisesRegex(RuntimeError, "autostone-plan-verify exited with 1"):
+                trainer.run_worker(cmd)
+        args.worker = args.worker.with_suffix(".DLL")
+        cmd = trainer.worker_command(args, "autostone-duel", seeds=2)
+        self.assertEqual(cmd, ["test-dotnet", str(args.worker.resolve()), "autostone-duel", "seeds=2"])
+        with patch.object(trainer.subprocess, "run", return_value=SimpleNamespace(returncode=0, stderr="", stdout="")):
+            with self.assertRaisesRegex(RuntimeError, "autostone-duel did not report JSON"):
+                trainer.run_worker(cmd)
+
+
 class TrainingDefaultsTest(unittest.TestCase):
     def test_subcommands_do_not_change_each_others_defaults(self):
         with tempfile.TemporaryDirectory() as out:

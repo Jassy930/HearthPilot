@@ -5,6 +5,11 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+if __package__:
+    from .experiment_worker import default_worker, worker_prefix
+else:
+    from experiment_worker import default_worker, worker_prefix
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -16,7 +21,9 @@ def main():
     parser.add_argument("--workers", type=int, default=12)
     parser.add_argument("--shard-size", type=int, default=48)
     parser.add_argument("--dotnet", type=Path, default=os.environ.get("DOTNET_EXE") or "dotnet")
+    parser.add_argument("--worker", type=Path, default=default_worker(Path("bin/Release/net10.0/Experiment.dll")))
     args = parser.parse_args()
+    prefix = worker_prefix(args.worker, args.dotnet)
     sizes = {"train": args.train, "validation": args.validation, "test": args.test}
     starts = {"train": 5_000_000, "validation": 6_000_000, "test": 7_000_000}
     if args.workers < 1 or not 8 <= args.shard_size <= 1000 or args.shard_size % 8:
@@ -33,7 +40,7 @@ def main():
         output = args.output / f"{split}-{seed}.jsonl"
         report_path = Path(str(output) + ".report.json")
         if not (output.is_file() and report_path.is_file()):
-            command = [args.dotnet, "bin/Release/net10.0/Experiment.dll", "turn-value-sample",
+            command = [*prefix, "turn-value-sample",
                        str(seed), str(count), "standard-decks.json", args.coach_run, output]
             log = output.with_suffix(".log")
             with log.open("w", encoding="utf-8") as stream:

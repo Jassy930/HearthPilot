@@ -10,9 +10,11 @@ import tempfile
 import unittest
 
 if __package__:
+    from .experiment_worker import default_worker, is_dll, worker_prefix
     from .eval_autostone import summarize
     from .eval_srb import bootstrap, kendall_tau, outcome_vectors, paired_delta, paired_labels, split_of, valid_mean
 else:
+    from experiment_worker import default_worker, is_dll, worker_prefix
     from eval_autostone import summarize
     from eval_srb import bootstrap, kendall_tau, outcome_vectors, paired_delta, paired_labels, split_of, valid_mean
 
@@ -145,11 +147,15 @@ class SrbTest(unittest.TestCase):
         self.assertEqual(agreement["decidable_sign_agreement"]["value"], 0.75)
 
     def test_disagree_worker_smoke(self):
-        worker = EXP / "bin" / "Release" / "net10.0" / "Experiment.dll"
-        local_dotnet = Path.home() / ".dotnet" / ("dotnet.exe" if os.name == "nt" else "dotnet")
-        dotnet = os.environ.get("SRB_DOTNET") or (str(local_dotnet) if local_dotnet.is_file() else shutil.which("dotnet"))
-        if not worker.is_file() or not dotnet:
-            self.skipTest("Build Experiment.csproj in Release with the .NET 10 SDK to run the worker smoke test.")
+        worker = default_worker(EXP / "bin" / "Release" / "net10.0" / "Experiment.dll")
+        if not worker.is_file():
+            self.skipTest("Build the C++ or Release DLL Experiment worker to run the worker smoke test.")
+        dotnet = None
+        if is_dll(worker):
+            local = Path.home() / ".dotnet" / ("dotnet.exe" if os.name == "nt" else "dotnet")
+            dotnet = os.environ.get("SRB_DOTNET") or (str(local) if local.is_file() else shutil.which("dotnet"))
+            if not dotnet:
+                self.skipTest("The DLL worker requires dotnet")
 
         def run(*args):
             result = subprocess.run(args, cwd=EXP.parent, capture_output=True, text=True, timeout=30, encoding="utf-8")
@@ -160,7 +166,7 @@ class SrbTest(unittest.TestCase):
             root_path, rollout_path, out = (Path(folder, name) for name in ("roots", "rollouts", "summary"))
             # A neural+h comparison exercises real search without loading any external model.
             sampled = run(sys.executable, str(EXP / "eval_srb.py"), "--stage", "disagree",
-                          "--worker", str(worker), "--dotnet", dotnet, "--out", str(root_path),
+                          "--worker", str(worker), "--dotnet", dotnet or "dotnet", "--out", str(root_path),
                           "fixture=1", "seeds=5", "target_roots=1", "rollout_k=2",
                           "b_eot_eval=neural_h", "b_eot_h_lambda=1", "score_s5=0")
             self.assertEqual(json.loads(sampled)["errors"], 0)
@@ -171,7 +177,7 @@ class SrbTest(unittest.TestCase):
             self.assertEqual(root["StepIndex"], len(root["PrefixLegalIndices"]))
             self.assertEqual([c["CandId"] for c in root["Candidates"]], [0, 1])
             self.assertEqual(len({c["PlanKey"] for c in root["Candidates"]}), 2)
-            rolled = run(dotnet, str(worker), "autostone-srb-rollout", "fixture=1", "n_rollouts=4",
+            rolled = run(*worker_prefix(worker, dotnet), "autostone-srb-rollout", "fixture=1", "n_rollouts=4",
                          f"in={root_path}", f"out={rollout_path}")
             self.assertEqual(json.loads(rolled.splitlines()[0])["errors"], 0)
             self.assertEqual(json.loads(rolled.splitlines()[-1])["rollout_errors"], 0)

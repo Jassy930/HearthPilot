@@ -29,6 +29,7 @@ if str(EXP) not in sys.path:
 
 from autostone_gpu_server import AutoServer, FrameReader, InferenceWorker, control_rpc, frame, read_frame
 from eval_autostone import add_reply_search_options, nondefault_search_options
+from experiment_worker import default_worker, is_dll, worker_prefix
 from train_clock_head import encode_row as encode_clock_row
 from train_autostone import (ACTION_FLAGS, EOT_DEAD_TURN_TAGS, GLOBAL_DEAD_COUNTER_TAGS,
                              AutoConfig, AutoStoneNet, DeltaGroup, backward_delta_groups, batches,
@@ -39,6 +40,19 @@ from train_autostone import (ACTION_FLAGS, EOT_DEAD_TURN_TAGS, GLOBAL_DEAD_COUNT
                              offline_exit_score, pack_delta_groups, pack_history, pack_states, read_games,
                              reference_trajectory_inputs, save_checkpoint, set_dense_stats,
                              strip_global_dead_tags_row, trajectory_batch, validate_own_games)
+
+
+def experiment_command(snapshot):
+    worker = default_worker(EXP / "bin" / snapshot / "Experiment.dll")
+    if not worker.is_file():
+        raise unittest.SkipTest(f"Build the C++ worker or install {snapshot} first")
+    dotnet = None
+    if is_dll(worker):
+        local = Path.home() / ".dotnet" / ("dotnet.exe" if os.name == "nt" else "dotnet")
+        dotnet = local if local.is_file() else shutil.which("dotnet")
+        if not dotnet:
+            raise unittest.SkipTest("The DLL worker requires dotnet")
+    return worker_prefix(worker, dotnet)
 
 
 def rows(path):
@@ -820,11 +834,7 @@ class MinimaxTeacherTests(unittest.TestCase):
                         self.assertEqual(metrics["val_aux_pair_acc"], metrics["post_val_aux_pair_acc"])
 
     def test_all_minimax_one_seed_on_cpu(self):
-        worker = EXP / "bin/snap-v8-13/Experiment.dll"
-        local_dotnet = Path.home() / ".dotnet" / ("dotnet.exe" if os.name == "nt" else "dotnet")
-        dotnet = str(local_dotnet) if local_dotnet.is_file() else shutil.which("dotnet")
-        if not worker.is_file() or not dotnet:
-            self.skipTest("The snap-v8-13 worker and .NET runtime are required")
+        command = experiment_command("snap-v8-13")
         parser = argparse.ArgumentParser()
         add_reply_search_options(parser)
         search = nondefault_search_options(parser.parse_args(["--sibling-log", "first", "--sibling-teacher", "all_minimax"]))
@@ -838,7 +848,7 @@ class MinimaxTeacherTests(unittest.TestCase):
             init, output = Path(directory) / "model.pt", Path(directory) / "rollout.jsonl"
             save_checkpoint(init, AutoStoneNet(4, config), {"GAME_005": 1, "UNKNOWN_SECRET": 2, "CS2_102": 3})
             with gpu_server(cpu, init) as port:
-                result = subprocess.run([dotnet, str(worker), "autostone-rollout", "first=6942100", "seeds=1",
+                result = subprocess.run([*command, "autostone-rollout", "first=6942100", "seeds=1",
                                          "rollout_k=16", "gumbel_m=8", "gumbel_scale=0", "lethal_k=0", "lethal_ms=0",
                                          "temp=0", "mull_draws=1", "workers=1", "include_privileged=0", "reply_nodes=12",
                                          f"model=gpu:127.0.0.1:{port}/0", f"out={output}",
@@ -905,14 +915,10 @@ class NeuralReplyTeacherTests(unittest.TestCase):
         self.assertEqual(scores("blend_q_neural_reply", 0), [])
 
     def test_neural_delta_reply_and_sibling_teachers_on_cpu(self):
-        worker = EXP / "bin/snap-v8-16/Experiment.dll"
-        local_dotnet = Path.home() / ".dotnet" / ("dotnet.exe" if os.name == "nt" else "dotnet")
-        dotnet = str(local_dotnet) if local_dotnet.is_file() else shutil.which("dotnet")
-        if not worker.is_file() or not dotnet:
-            self.skipTest("The snap-v8-16 worker and .NET runtime are required")
+        command = experiment_command("snap-v8-16")
 
         def run(mode, *options):
-            result = subprocess.run([dotnet, str(worker), mode, *options], cwd=EXP, text=True,
+            result = subprocess.run([*command, mode, *options], cwd=EXP, text=True,
                                     capture_output=True, encoding="utf-8", errors="replace", timeout=180)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             return json.loads(result.stdout.splitlines()[-1])
@@ -966,9 +972,12 @@ class NeuralReplyTeacherTests(unittest.TestCase):
                                     self.assertNotIn("TeacherV63Static", cand)
                                 for field in ("TeacherH", "TeacherV63Deep", "TeacherV63Minimax", "TeacherV63ReplyRaw"):
                                     self.assertNotIn(field, cand)
-            self.assertEqual(run("autostone-plan-verify"), dict(
+            expected = dict(
                 strict_plan_key=True, cache_indexing=True, q_agg_verify=True, q_norm_verify=True,
-                reply_beam_verify=True, reply_gate_verify=True, v63_swap_parts_verify=True, neural_h_verify=True))
+                reply_beam_verify=True, reply_gate_verify=True, v63_swap_parts_verify=True, neural_h_verify=True)
+            if len(command) == 1:  # snap-v8-16 predates the truncated search check.
+                expected["trunc_crn_verify"] = True
+            self.assertEqual(run("autostone-plan-verify"), expected)
 
 
 class Stage3Stage4Tests(unittest.TestCase):
@@ -1279,11 +1288,7 @@ class Stage3Stage4Tests(unittest.TestCase):
                         self.assertLess(metrics["val_value_anchor_mse"], 0.01)
 
     def test_cpu_rollout_training_and_rpc(self):
-        worker = EXP / "bin/Release/net10.0/Experiment.dll"
-        local_dotnet = Path.home() / ".dotnet" / ("dotnet.exe" if os.name == "nt" else "dotnet")
-        dotnet = str(local_dotnet) if local_dotnet.is_file() else shutil.which("dotnet")
-        if not worker.is_file() or not dotnet:
-            self.skipTest("Build Experiment.csproj with the .NET 10 SDK first")
+        command = experiment_command("Release/net10.0")
         cpu = SimpleNamespace(port=0, device="cpu", bf16=False, compile=False)
         torch.set_num_threads(1)
         torch.manual_seed(561)
@@ -1303,7 +1308,7 @@ class Stage3Stage4Tests(unittest.TestCase):
             return result.stderr
 
         def worker_run(mode, *options, **kwargs):
-            return run(dotnet, str(worker), mode, *options, **kwargs)
+            return run(*command, mode, *options, **kwargs)
 
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": "-1"}):
             tmp = Path(directory)

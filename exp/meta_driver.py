@@ -7,13 +7,18 @@ Usage:
   python meta_driver.py compare runs/meta-bench5-base runs/meta-bench5-g0-sym
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import shutil
 import subprocess
-import threading
 import time
 from pathlib import Path
+
+if __package__:
+    from .experiment_worker import worker_prefix
+else:
+    from experiment_worker import worker_prefix
 
 HERE = Path(__file__).resolve().parent
 BENCH5_INDICES = [0, 33, 1, 3, 5]  # 防战, 蛋战, 艾雅贼, 随从萨, 快攻德
@@ -73,15 +78,14 @@ def read_valid(path):
     return rows
 
 
-def run_shard(dll, first, count, args, extra_opts, shard_id, out, results, keep_partial=False):
-    dotnet_exe = resolve_dotnet(getattr(args, "dotnet", ""))
+def run_shard(prefix, first, count, args, extra_opts, shard_id, out, results, keep_partial=False):
     games, crashes, part, start = [], [], 0, first
     end = first + count
     while start < end:
         path = out / f"shard-{shard_id:02d}.part{part}.jsonl"
         path.unlink(missing_ok=True)
         cmd = [
-            str(dotnet_exe), str(Path(dll).resolve()), "meta-play",
+            *prefix, "meta-play",
             str(start), str(end - start), str(args.eps), str(path.resolve()),
             f"decks={args.decks}", f"floor={args.floor}", f"log={args.log}",
         ] + extra_opts
@@ -167,26 +171,16 @@ def win_primary(g):
 
 def run_parallel_tasks(dll, work_items, args, out, keep_partial=False):
     # work_items: list of (shard_id, first, count, extra_opts)
-    if work_items:
-        resolve_dotnet(getattr(args, "dotnet", ""))
+    if not work_items:
+        return [], [], 0.0
+    prefix = worker_prefix(dll, lambda: resolve_dotnet(getattr(args, "dotnet", "")))
     t0 = time.time()
     results = {}
-    queue = list(work_items)
-    lock = threading.Lock()
-
-    def worker():
-        while True:
-            with lock:
-                if not queue:
-                    return
-                sid, first, count, extra_opts = queue.pop(0)
-            run_shard(dll, first, count, args, extra_opts, sid, out, results, keep_partial)
-
-    threads = [threading.Thread(target=worker) for _ in range(min(args.procs, len(work_items)))]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
+    with ThreadPoolExecutor(args.procs) as pool:
+        jobs = [pool.submit(run_shard, prefix, first, count, args, extra_opts, sid, out, results, keep_partial)
+                for sid, first, count, extra_opts in work_items]
+        for job in jobs:
+            job.result()
 
     games = [g for rows, _ in results.values() for g in rows]
     crashes = sorted(s for _, cs in results.values() for s in cs)
@@ -326,7 +320,7 @@ def duel(args):
     items = build_play_shards(args, extra)
     games, crashes, secs = run_parallel_tasks(args.dll, items, args, out, keep_partial=True)
     if any(g.get("Seat") not in (1, 2) for g in games):
-        raise RuntimeError("Duel requires an Experiment.dll that reports the candidate's arena seat")
+        raise RuntimeError("Duel requires an Experiment worker that reports the candidate's arena seat")
     games.sort(key=lambda g: (g["Seed"], g["Seat"]))
     with (out / "games.jsonl").open("w", encoding="utf-8") as merged:
         for g in games:

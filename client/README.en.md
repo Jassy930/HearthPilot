@@ -14,6 +14,8 @@ dotnet build exp/Experiment.csproj -c Release
 python client/overlay.py
 ~~~
 
+On Linux x86-64, you can skip the .NET installation and build if you have [built the native worker](../native/README.md) at `native/build/cpp/Experiment`. The example uses that executable when available and falls back to the Release DLL. An explicit `--worker` in your existing configuration takes precedence. The overlay and inference bridge still use Python.
+
 The overlay uses `config.example.json` by default. Copy it to `config.json` in the same directory to change deck profiles or backend settings. The client sets up `log.config` for official logs. Restart Hearthstone manually if it was already running when the log settings changed. Use the overlay to choose a `Logs` directory or open an existing `.log` file for offline replay.
 
 - `F8` shows or hides the overlay.

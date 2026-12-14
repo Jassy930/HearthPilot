@@ -65,6 +65,17 @@ K16 指常规预算 `rollout_k=16`。原搜索器在可能当回合获胜时会�
 
 分机部署时，采样目录只需保留 `native/sample.sh`、热门牌组 TSV、`native/build/{matchups,check_matchups,policy_server,cpp/Experiment}` 和 `exp/standard-decks-v3722.json`（预热用）。复制时跟随 `build/cpp` 符号链接。另备导出模型和动态库，包括 LibTorch、CUDA、simdjson、libgc、ICU 和 OpenSSL。用 `ldd` 检查目标机上的链接路径。
 
+## 在现有训练和评测脚本里使用 C++
+
+Python 训练器、评测脚本、回合样本生成器和顾问桥接程序优先使用 `native/build/cpp/Experiment`。缺少该文件时沿用各脚本原有的 DLL 路径。可以用 `--worker` 显式指定原生程序或托管程序集。旧的 `lab.py`、`meta_driver.py`、`rerank_driver.py` 和 V7 PPO 仍使用参数名 `--dll`，同样支持这两种文件。只有传入 DLL 时才会启动 dotnet。旧的客户端配置若写死了 DLL，请删除 `--worker` 和对应路径，或改成相对于 `backend_cwd` 的原生程序路径。
+
+在仓库根目录可运行下列对照。Python 训练、评测和桥接仍要安装各自的依赖。独立采样请用上面的 `native/sample.sh`。
+
+```sh
+node exp/tests/autostone-protocol-smoke.cjs --worker native/build/cpp/Experiment --offline-json
+uv run --active python exp/lab.py play --dll native/build/cpp/Experiment --first 8200000 --seeds 2 --out data/lab-cpp
+```
+
 ## NativeAOT 对照构建
 
 在仓库根目录执行。构建机需要 .NET 10 SDK、Clang、zlib 开发包和 C++20 编译器。轨迹校验器使用 simdjson（Ubuntu 的 `libsimdjson-dev`）。若系统只有版本化的 Clang 命令，在 make 参数中加上 `AOT_CC=clang-18`。

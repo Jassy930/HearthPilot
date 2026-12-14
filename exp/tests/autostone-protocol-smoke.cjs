@@ -1,4 +1,4 @@
-// node exp/tests/autostone-protocol-smoke.cjs <dotnet> [DLL] [--opponents | --offline-json]
+// node exp/tests/autostone-protocol-smoke.cjs (<dotnet> [DLL] | --worker <executable>) [--opponents | --offline-json]
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
@@ -9,10 +9,11 @@ const path = require('node:path');
 const readline = require('node:readline');
 
 const cwd = path.resolve(__dirname, '..');
-const dotnet = process.argv[2] || 'dotnet';
-const extra = process.argv.slice(3);
+const native = process.argv[2] === '--worker';
+const program = native ? path.resolve(process.argv[3]) : process.argv[2] || 'dotnet';
+const extra = process.argv.slice(native ? 4 : 3);
 const snapshot = extra.find(arg => !arg.startsWith('--'));
-const dll = snapshot ? path.resolve(snapshot) : path.join(cwd, 'bin/snap-v8-3/Experiment.dll');
+const prefix = native ? [] : [snapshot ? path.resolve(snapshot) : path.join(cwd, 'bin/snap-v8-3/Experiment.dll')];
 const live = extra.includes('--offline-json');
 const slot = live ? 0 : 7;
 const liveRows = [];
@@ -206,7 +207,7 @@ async function verifyLiveAdvisor(model) {
     const near = (actual, expected) => assert(Math.abs(actual - expected) < 1e-5, '' + actual + ' != ' + expected);
 
     async function withAdvisor(args, test) {
-        const child = spawn(dotnet, [dll, 'autostone-advisor-serve', model, 'lethal_ms=0', 'eot_eval=delta',
+        const child = spawn(program, [...prefix, 'autostone-advisor-serve', model, 'lethal_ms=0', 'eot_eval=delta',
             'rollout_k=4', 'gumbel_m=1', 'rollout_temp=0', ...args], { cwd, stdio: ['pipe', 'pipe', 'inherit'] });
         const closed = once(child, 'close');
         const lines = readline.createInterface({ input: child.stdout })[Symbol.asyncIterator]();
@@ -338,7 +339,7 @@ async function run() {
         const model = `model=gpu:127.0.0.1:${server.address().port}/${slot}`;
         const unistone = 'runs/v63-unistone-g4/unistone-s0.json';
         async function play(cmd, args) {
-            const child = spawn(dotnet, [dll, cmd, model, 'first=6800000', 'seeds=1', 'workers=2', ...args],
+            const child = spawn(program, [...prefix, cmd, model, 'first=6800000', 'seeds=1', 'workers=2', ...args],
                 { cwd, stdio: 'inherit' });
             const [code] = await once(child, 'exit');
             if (failure) throw failure;

@@ -13,16 +13,17 @@ from unittest.mock import MagicMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from client.decision_client import DecisionClient
 from client.profiles import resolve_profile_config
+from exp.experiment_worker import default_worker
 
 
 CLIENT = Path(__file__).resolve().parents[1]
 EXP = CLIENT.parent / "exp"
-WORKER = EXP / "bin" / "Release" / "net10.0" / "Experiment.dll"
+WORKER = default_worker(EXP / "bin" / "Release" / "net10.0" / "Experiment.dll")
 
 
 class AutoStoneBridgeTests(unittest.TestCase):
     def test_main_advisor_flags(self):
-        spec = importlib.util.spec_from_file_location("autostone_advisor_bridge", EXP / "autostone_advisor_bridge.py")
+        spec = importlib.util.spec_from_file_location("exp.autostone_advisor_bridge", EXP / "autostone_advisor_bridge.py")
         bridge = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(bridge)
         runtime = MagicMock()
@@ -59,6 +60,12 @@ class AutoStoneBridgeTests(unittest.TestCase):
                     with self.subTest(flags=flags), patch.object(sys, "argv", argv + flags):
                         self.assertEqual(0, bridge.main())
                         self.assertEqual(expected + extra, relay.call_args.args[0])
+                binary = exp_dir / "native worker"
+                binary.touch()
+                with (patch.object(sys, "argv", [*argv[:-1], str(binary)]),
+                      patch.object(bridge, "resolve_dotnet", side_effect=AssertionError)):
+                    self.assertEqual(0, bridge.main())
+                    self.assertEqual([str(binary), *expected[2:]], relay.call_args.args[0])
 
     def synthetic_checkpoint(self):
         import torch
@@ -97,7 +104,7 @@ class AutoStoneBridgeTests(unittest.TestCase):
         if from_repo_root:
             profile["backend_cwd"] = ".."
             command[1] = "exp/autostone_advisor_bridge.py"
-            command[command.index("--worker") + 1] = WORKER.relative_to(CLIENT.parent).as_posix()
+            command.extend(["--worker", WORKER.relative_to(CLIENT.parent).as_posix()])
             idx = command.index("--decks")
             del command[idx:idx + 2]
         command += ["--mull-draws", "2"]

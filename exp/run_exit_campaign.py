@@ -9,6 +9,7 @@ import sys
 
 from eval_autostone import (EXP, OPTIONAL_SEARCH_DEFAULTS, add_reply_search_options, add_runtime_options,
                             nondefault_search_options, read_results)
+from experiment_worker import is_dll
 
 
 DEFAULT_CORPUS = EXP / "runs/combo-bench/combo-states.jsonl"
@@ -202,6 +203,8 @@ def run_campaign(args):
         args.procs = previous["procs"] if previous is not None else 8
     settings = {key: str(value) if isinstance(value, Path) else value
                 for key, value in vars(args).items() if key not in ("resume", "out", "port")}
+    if args.dotnet is None:
+        settings.pop("dotnet")
     if previous is not None:
         if previous != settings:
             raise ValueError("Resume arguments differ from campaign.json")
@@ -210,8 +213,10 @@ def run_campaign(args):
             raise ValueError(f"Existing round files have no campaign manifest in {args.out}")
         atomic_write(manifest, json.dumps(settings, indent=2, sort_keys=True) + "\n")
 
-    runtime = ["--dotnet", args.dotnet, "--worker", args.worker, "--device", args.device, "--port", args.port,
+    runtime = ["--worker", args.worker, "--device", args.device, "--port", args.port,
                "--bf16" if args.bf16 else "--no-bf16"]
+    if args.dotnet is not None:
+        runtime.extend(("--dotnet", args.dotnet))
     if args.compile:
         runtime.append("--compile")
     eval_options = [*runtime, "--timeout", args.timeout, "--workers", args.workers, "--search-mode", "gumbel",
@@ -284,6 +289,8 @@ def main():
         parser.error("--lr-min-frac must be in (0, 1]")
     if args.combo_bench is None and DEFAULT_CORPUS.is_file():
         args.combo_bench = DEFAULT_CORPUS
+    if not is_dll(args.worker.resolve()):
+        args.dotnet = None
     for key in ("init", "out", "dotnet", "worker", "combo_bench", "baseline_duel"):
         value = getattr(args, key)
         if value is not None:

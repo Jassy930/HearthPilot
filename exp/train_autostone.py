@@ -27,11 +27,12 @@ from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
 from eval_autostone import add_reply_search_options, nondefault_search_options, run_sharded_workers
+from experiment_worker import default_worker, is_dll, worker_prefix
 
 
 EXP = Path(__file__).resolve().parent
 DEFAULT_EMBEDDINGS = EXP / "runs/v82-assets/card_text_emb_256.json"
-DEFAULT_WORKER = EXP / "bin/snap-v8-3/Experiment.dll"
+DEFAULT_WORKER = default_worker(EXP / "bin/snap-v8-3/Experiment.dll")
 DEFAULT_DOTNET = Path.home() / ".dotnet/dotnet.exe"
 END_TURN = 5
 ACTION_FLAGS = ("HasTarget", "TargetIsOwnHero", "TargetIsEnemyHero", "IsMinionPlayWithBoard")
@@ -1620,20 +1621,21 @@ def optimize(model, optimizer, loss):
 
 
 def worker_command(args, mode, **options):
-    return [str(args.dotnet), str(args.worker.resolve()), mode, *(f"{key}={value}" for key, value in options.items())]
+    return [*worker_prefix(args.worker, args.dotnet), mode, *(f"{key}={value}" for key, value in options.items())]
 
 
 def run_worker(command, timeout=3600):
+    mode = command[2 if is_dll(command[1]) else 1]
     result = subprocess.run(command, cwd=EXP, capture_output=True, text=True, encoding="utf-8",
                             errors="replace", timeout=timeout)
     if result.stderr:
         print(result.stderr, file=sys.stderr, end="")
     if result.returncode:
-        raise RuntimeError(f"{command[2]} exited with {result.returncode}\n{result.stdout}\n{result.stderr}")
+        raise RuntimeError(f"{mode} exited with {result.returncode}\n{result.stdout}\n{result.stderr}")
     for line in reversed(result.stdout.splitlines()):
         if line.startswith("{"):
             return json.loads(line)
-    raise RuntimeError(f"{command[2]} did not report JSON metrics\n{result.stdout}")
+    raise RuntimeError(f"{mode} did not report JSON metrics\n{result.stdout}")
 
 
 @contextmanager

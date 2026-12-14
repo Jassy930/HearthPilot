@@ -9,6 +9,11 @@ import subprocess
 import sys
 from threading import Event, Thread
 
+if __package__:
+    from .experiment_worker import default_worker, worker_prefix
+else:
+    from experiment_worker import default_worker, worker_prefix
+
 
 def resolve_dotnet():
     binary = "dotnet.exe" if sys.platform == "win32" else "dotnet"
@@ -134,7 +139,7 @@ def main():
     exp_dir = Path(__file__).resolve().parent
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ckpt", type=Path, required=True)
-    parser.add_argument("--worker", type=Path, required=True)
+    parser.add_argument("--worker", type=Path, default=default_worker(exp_dir / "bin/Release/net10.0/Experiment.dll"))
     parser.add_argument("--decks", type=Path, default=exp_dir / "standard-decks-v3722.json")
     parser.add_argument("--label", default="HearthPilot")
     parser.add_argument("--device", choices=("auto", "cuda", "mps", "cpu"), default="auto")
@@ -160,12 +165,12 @@ def main():
     parser.add_argument("--end-turn-completion", type=int, choices=(0, 1), default=None)
     parser.add_argument("--deck-plans", type=str, default="")
     args = parser.parse_args()
-    ckpt, dll = args.ckpt.resolve(), args.worker.resolve()
+    ckpt, worker_path = args.ckpt.resolve(), args.worker.resolve()
     deck_plans = (exp_dir / args.deck_plans).resolve() if args.deck_plans else None
-    for path in (ckpt, dll, deck_plans):
+    for path in (ckpt, worker_path, deck_plans):
         if path is not None and not path.is_file():
             parser.error(f"file not found: {path}")
-    dotnet = resolve_dotnet()
+    prefix = worker_prefix(worker_path, resolve_dotnet)
     stop = Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.set())
@@ -190,7 +195,7 @@ def main():
             try:
                 settings = ("label", "rollout_k", "gumbel_m", "lethal_k", "q_agg", "eot_eval", "q_norm",
                             "delta_v_beta", "lethal_ms", "mull_draws")
-                command = [dotnet, str(dll), "autostone-advisor-serve", f"model=gpu:127.0.0.1:{port}/0",
+                command = [*prefix, "autostone-advisor-serve", f"model=gpu:127.0.0.1:{port}/0",
                            f"decks={args.decks.resolve()}", *(f"{key}={getattr(args, key)}" for key in settings)]
                 optional_settings = ("two_layer", "root_dedupe_pos", "anti_optimism", "exact_lethal",
                                      "ev_prior_lambda", "ev_rerank_top", "ev_worlds", "ev_rerank_rollout", "end_turn_completion")

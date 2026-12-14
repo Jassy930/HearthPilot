@@ -1,4 +1,4 @@
-"""End-to-end AutoStone smoke test using the real .NET worker and CUDA server."""
+"""End-to-end AutoStone smoke test using the Experiment worker and CUDA server."""
 
 import argparse
 from collections import Counter
@@ -17,8 +17,9 @@ import numpy as np
 import torch
 
 from autostone_gpu_server import control_rpc, frame, read_frame
+from experiment_worker import is_dll
 from train_autostone import (
-    AutoConfig, AutoStoneNet, DEFAULT_DOTNET, DEFAULT_EMBEDDINGS, END_TURN, EXP,
+    AutoConfig, AutoStoneNet, DEFAULT_DOTNET, DEFAULT_EMBEDDINGS, DEFAULT_WORKER, END_TURN, EXP,
     completed_q_target, delta_aux_loss, encode_events, gpu_server, grouped_advantages, load_checkpoint, load_semantic,
     model_config, pack_history, policy_log_probs, prepare_online_targets, read_games, run_worker, save_checkpoint,
     split_own_games, trajectory_batch, turn_gae, worker_command,
@@ -201,7 +202,11 @@ def check_eot(games):
         for seat in passes:
             events = game[f"EventsSeat{seat}"]
             reveals = [e for e in events if e["EventType"] == 12]
-            assert all(1 <= event["EventType"] <= 12 for event in events)
+            for event in events:
+                assert 1 <= event["EventType"] <= 13
+                if event["EventType"] == 13:  # Public card burn, independent of the initiating action.
+                    assert event["SourceCardId"] and event["TargetSide"] == (1 if event["IsOwn"] else 2)
+                    assert event["Delta6"] == [0] * 6
             assert events[:len(reveals)] == reveals
             assert all(e["Turn"] == 0 and e["SourceCardId"] for e in reveals)
             start.append([(e["SourceCardId"], e["IsOwn"] == (seat == 1)) for e in reveals])
@@ -221,6 +226,9 @@ def check_eot(games):
             seat, cursor = sample["Seat"], sample["EventCursor"]
             events = game[f"EventsSeat{seat}"]
             assert 0 < cursor <= len(events)
+            # An end-turn effect or the next draw can burn cards before the snapshot.
+            while cursor > 0 and events[cursor - 1]["EventType"] == 13:
+                cursor -= 1
             assert cursor - 1 in passes[seat]
 
 
@@ -324,7 +332,11 @@ def check_search_targets(games):
 
 def check_milestones(args, checkpoint):
     plan = run_worker(worker_command(args, "autostone-plan-verify"))
-    assert plan == dict(strict_plan_key=True, cache_indexing=True)
+    expected = dict(strict_plan_key=True, cache_indexing=True)
+    if not (is_dll(args.worker) and args.worker.parent.name == "snap-v8-3"):
+        expected.update(q_agg_verify=True, q_norm_verify=True, reply_beam_verify=True, reply_gate_verify=True,
+                        v63_swap_parts_verify=True, neural_h_verify=True, trunc_crn_verify=True)
+    assert plan == expected
     with gpu_server(args, checkpoint) as port:
         model = f"gpu:127.0.0.1:{port}/0"
         regression = []
@@ -387,7 +399,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, default=EXP / "runs/autostone-v8-3-smoke")
     parser.add_argument("--dotnet", type=Path, default=DEFAULT_DOTNET)
-    parser.add_argument("--worker", type=Path, default=EXP / "bin/snap-v8-3/Experiment.dll")
+    parser.add_argument("--worker", type=Path, default=DEFAULT_WORKER)
     parser.add_argument("--milestone-ckpt", type=Path, default=EXP / "runs/v82-bc-m1/best.pt")
     parser.add_argument("--embeddings", type=Path, default=DEFAULT_EMBEDDINGS)
     parser.add_argument("--expert-unistone", default="runs/v63-unistone-g4/unistone-s0.json")
@@ -428,7 +440,8 @@ def main():
     results = []
     with gpu_server(args, fresh) as port:
         assert control_rpc(port, "vocab", slot=0) == dict(
-            vocab=vocab, arch_version=3, dense_dim=128, tok_attr_dim=44, max_comp=6)
+            vocab=vocab, arch_version=3, dense_dim=128, tok_attr_dim=44, max_comp=6,
+            has_delta_head=False, has_clock_head=False)
         binary_probe(port, args.bf16)
         control_rpc(port, "stats", reset=True)
         for k in (1, 8):

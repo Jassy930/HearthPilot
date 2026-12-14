@@ -5,6 +5,7 @@
   python lab.py compare runs/eval-rules runs/eval-v1
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import subprocess
@@ -12,9 +13,14 @@ import sys
 import time
 from pathlib import Path
 
+if __package__:
+    from .experiment_worker import default_worker, worker_prefix
+else:
+    from experiment_worker import default_worker, worker_prefix
+
 HERE = Path(__file__).resolve().parent
 DOTNET = os.environ.get("DOTNET_EXE") or "dotnet"
-DLL = HERE / "bin" / "Release" / "net10.0" / "Experiment.dll"
+DLL = default_worker(HERE / "bin" / "Release" / "net10.0" / "Experiment.dll")
 
 
 def read_valid(path):
@@ -30,12 +36,12 @@ def read_valid(path):
 
 def run_shard(args, index, first, count, out, results):
     """Run one seed range; if the engine kills the process, skip the seed it died on and continue."""
-    import threading  # noqa: F401  (documented: runs in a worker thread)
+    prefix = worker_prefix(args.dll, DOTNET)
     games, crashes, part, start = [], [], 0, first
     end = first + count
     while start < end:
         path = out / f"shard-{index:02d}.part{part}.jsonl"
-        cmd = [DOTNET, str(Path(args.dll).resolve()), "lab-play", str(start), str(end - start), args.policy,
+        cmd = [*prefix, "lab-play", str(start), str(end - start), args.policy,
                args.opp, str(args.eps), str(path)]
         if args.margin is not None:
             cmd.append(f"margin={args.margin}")
@@ -63,23 +69,17 @@ def run_shard(args, index, first, count, out, results):
 
 
 def play(args):
-    import threading
-    out = Path(args.out)
+    out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     shards = min(args.procs, args.seeds)
     per = -(-args.seeds // shards)
     start = time.time()
-    results, threads = {}, []
-    for i in range(shards):
-        first = args.first + i * per
-        count = min(per, args.first + args.seeds - first)
-        if count <= 0:
-            break
-        t = threading.Thread(target=run_shard, args=(args, i, first, count, out, results))
-        t.start()
-        threads.append(t)
-    for t in threads:
-        t.join()
+    results = {}
+    with ThreadPoolExecutor(shards) as pool:
+        jobs = [pool.submit(run_shard, args, i, args.first + offset, min(per, args.seeds - offset), out, results)
+                for i, offset in enumerate(range(0, args.seeds, per))]
+        for job in jobs:
+            job.result()
     games = [g for rows, _ in results.values() for g in rows]
     crashes = sorted(s for _, cs in results.values() for s in cs)
     codes = crashes

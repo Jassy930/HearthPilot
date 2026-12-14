@@ -14,6 +14,8 @@ dotnet build exp/Experiment.csproj -c Release
 python client/overlay.py
 ~~~
 
+Linux x86-64 上若已按[原生构建说明](../native/README.md)准备好 `native/build/cpp/Experiment`，可跳过 .NET 安装和构建。示例配置自动选择这个程序，缺少它时使用 Release DLL。已有配置中显式传入的 `--worker` 优先。浮窗和推理桥接仍使用 Python。
+
 浮窗默认使用 `config.example.json`。如需调整牌组或后端参数，可将其复制为同目录下的 `config.json`。客户端会设置官方日志所需的 `log.config`。若游戏已经启动，请手动重启游戏以加载新的日志配置。可在浮窗中选择 `Logs` 目录，也可打开已有的 `.log` 文件离线回放。
 
 - `F8` 显示或隐藏浮窗。

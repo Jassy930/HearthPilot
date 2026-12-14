@@ -21,6 +21,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from experiment_worker import is_dll, worker_prefix
 from train_meta_net import BOARD_V5_FIELDS, HAND_V5_FIELDS, effect_attributes
 from train_unistone import (
     ACTION_TYPES, BOARD_V63_FIELDS, SOURCE_ZONES, TARGET_ZONES, PreLNBlock, iter_games,
@@ -664,7 +665,7 @@ def run_worker(args, latest, job, opponent=None):
     if args.gpu_server:
         cpu_count = min(os.cpu_count() or 1, 64)
         worker_count = min(2 * job.seeds, max(1, cpu_count // args.procs))
-    command = [args.dotnet, str(args.dll), "v7-ppo-rollout", f"model={latest}",
+    command = [*worker_prefix(args.dll, args.dotnet), "v7-ppo-rollout", f"model={latest}",
                f"opp_model={opponent or job.opponent or 'self'}", f"first={job.first}", f"seeds={job.seeds}",
                f"out={job.shard}", f"workers={worker_count}", "temp=1", "lethal_ms=0"]
     if job.opponent == "v6fast":
@@ -1083,12 +1084,12 @@ def parse_args(argv=None):
             parser.error("PPO seed ranges must fit nonnegative 32-bit signed integers")
         args.dll = args.dll.resolve()
         if not args.dll.is_file():
-            parser.error(f"Missing worker DLL: {args.dll}")
+            parser.error(f"Missing worker: {args.dll}")
         if args.decks:
             args.decks = args.decks.resolve()
             if not args.decks.is_file():
                 parser.error(f"Missing deck list: {args.decks}")
-        if Path(args.dotnet).is_file():
+        if is_dll(args.dll) and Path(args.dotnet).is_file():
             args.dotnet = str(Path(args.dotnet).resolve())
     args.out = args.out.resolve()
     return args

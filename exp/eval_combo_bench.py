@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from eval_autostone import EXP, add_runtime_options, add_search_options, search_options
+from experiment_worker import default_worker
 
 
 def main():
@@ -45,7 +46,7 @@ def main():
         parser.error("--mcts-sims requires --eval-v63 and a positive simulation budget")
     if args.worker is None:
         snap = "snap-v8-7" if args.eval_v63 else "snap-v8-4"
-        args.worker = EXP / "bin" / snap / "Experiment.dll"
+        args.worker = default_worker(EXP / "bin" / snap / "Experiment.dll")
     from train_autostone import run_worker, worker_command
 
     if args.eval_v63:

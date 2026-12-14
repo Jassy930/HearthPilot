@@ -13,6 +13,11 @@ import sys
 from tempfile import TemporaryFile
 import time
 
+if __package__:
+    from .experiment_worker import default_worker
+else:
+    from experiment_worker import default_worker
+
 EXP = Path(__file__).resolve().parent
 Z95 = 1.959964
 OPTIONAL_SEARCH_DEFAULTS = dict(q_agg="max", q_norm="none", q_norm_eps=0.01,
@@ -25,7 +30,7 @@ OPTIONAL_SEARCH_DEFAULTS = dict(q_agg="max", q_norm="none", q_norm_eps=0.01,
 
 def add_runtime_options(parser):
     parser.add_argument("--dotnet", type=Path, default=Path.home() / ".dotnet/dotnet.exe")
-    parser.add_argument("--worker", type=Path, default=EXP / "bin/snap-v8-3/Experiment.dll")
+    parser.add_argument("--worker", type=Path, default=default_worker(EXP / "bin/snap-v8-3/Experiment.dll"))
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--bf16", action=argparse.BooleanOptionalAction, default=True)
@@ -283,7 +288,7 @@ def main():
     parser.add_argument("--seeds", type=int, default=200)
     parser.add_argument("--workers", type=int, default=24)
     parser.add_argument("--procs", type=int, default=8,
-                        help="Number of parallel Experiment.dll shard processes (clamped to seeds and workers).")
+                        help="Number of parallel Experiment shard processes (clamped to seeds and workers).")
     parser.add_argument("--max-errors", type=int, default=0, help="Maximum failed games allowed in a successful duel.")
     parser.add_argument("--lethal-ms", type=int, default=15,
                         help="Separate tactical solver time limit. Use 0 with --rollout-k 1 for policy-only duels.")
