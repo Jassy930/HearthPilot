@@ -82,7 +82,7 @@ internal static class Unpinned_TwigSecretsDormantProof
         foreach (int seed in Enumerable.Range(1, 12))
         {
             var game = g.CloneExact(history: true); game.SetRandomSeed(seed); var player = game.Player1;
-            AutomaticCastProof.Cast(game, (Spell)Entity.FromCard(player, Cards.FromId("GAME_005")));
+            Play(game, player, "GAME_005");
             LostCityPoolProof.WithPool(game, id, Pool, () => {
                 var active = (Spell)Entity.FromCard(player, Cards.FromId(Pool[0])); AutomaticCastProof.Cast(game, active);
                 Verify(player.SecretZone.Count == 1, "one active Secret to start with");
@@ -99,7 +99,7 @@ internal static class Unpinned_TwigSecretsDormantProof
         foreach (int seed in Enumerable.Range(1, 30))
         {
             var game = g.CloneExact(history: true); game.SetRandomSeed(seed); var player = game.Player1;
-            AutomaticCastProof.Cast(game, (Spell)Entity.FromCard(player, Cards.FromId("GAME_005")));
+            Play(game, player, "GAME_005");
             PlayEntity(game, player, Add(player, id));
             var ids = player.SecretZone.Select(s => s.Card.Id).ToArray();
             Verify(ids.Length == 2 && ids.Distinct().Count() == 2, $"seed {seed}: two different Secrets from the real pool, got {string.Join(",", ids)}");
@@ -113,7 +113,7 @@ internal static class Unpinned_TwigSecretsDormantProof
         {
             var g = StandardGame(seed); End(g);
             var player = g.Player2; Verify(g.CurrentPlayer == player, "second seat's turn");
-            AutomaticCastProof.Cast(g, (Spell)Entity.FromCard(player, Cards.FromId("GAME_005")));
+            Play(g, player, "GAME_005");
             LostCityPoolProof.WithPool(g, id, pool, () => {
                 var active = (Spell)Entity.FromCard(player, Cards.FromId(pool[1])); AutomaticCastProof.Cast(g, active);
                 PlayEntity(g, player, Add(player, id));
@@ -127,7 +127,7 @@ internal static class Unpinned_TwigSecretsDormantProof
     {
         var g = StandardGame(1); const string id = "JAIL_321"; var five = PoolOf(g, id, 5); var p = g.Player1;
         Verify(five.Length == 5, "five catalog Secrets");
-        AutomaticCastProof.Cast(g, (Spell)Entity.FromCard(p, Cards.FromId("GAME_005")));
+        Play(g, p, "GAME_005");
         foreach (string secret in five) AutomaticCastProof.Cast(g, (Spell)Entity.FromCard(p, Cards.FromId(secret)));
         Verify(p.SecretZone.Count == 5, "Secret zone full");
         LostCityPoolProof.WithPool(g, id, five.Take(3).ToArray(), () => {
