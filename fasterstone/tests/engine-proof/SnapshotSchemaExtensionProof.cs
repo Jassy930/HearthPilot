@@ -11,6 +11,7 @@ internal static class SnapshotSchemaExtensionProof
     private const int PublishedTypeCount = 468;
     private const string PublishedIdsHash = "a2f7816f12d372b71fefa8c7548bc7c397ad64afac855106eee702a50289f8f9";
     private const string PublishedFingerprint = "fNh+dw2OJ5+KWAYh/kI4LhrCuS/1BcGcF2/GPU8jtJ4=";
+    private const string BeforeLiveImportAndTriggerActivation = "db2b/t5GFZtwxX4HPU58eBfvzjygOUuR7sQO9UKMC1M=";
 
     [GroupProof("snapshot-schema-ids")]
     internal static void Run()
@@ -26,18 +27,24 @@ internal static class SnapshotSchemaExtensionProof
             "published ShuffleDeck keeps its original ID before achievement extensions");
         Core2026Proof.Check(SnapshotSchema.Fingerprint != PublishedFingerprint, "new recorder state changes the snapshot layout fingerprint");
         byte[] bytes = OfflinePoolSnapshotProof.Fixture().SaveSnapshot();
+        RejectLayout(bytes, PublishedFingerprint);
+        RejectLayout(bytes, BeforeLiveImportAndTriggerActivation);
+        Console.WriteLine("PASS snapshot schema IDs: complete published mapping stable; recorder scopes appended; incompatible fingerprints rejected");
+    }
+
+    private static void RejectLayout(byte[] bytes, string fingerprint)
+    {
         using var input = new MemoryStream(bytes);
         using var reader = new BinaryReader(input, Encoding.UTF8, true);
         string magic = reader.ReadString(); int version = reader.ReadInt32(); reader.ReadString();
         long tail = input.Position;
         using var incompatible = new MemoryStream();
         using (var writer = new BinaryWriter(incompatible, Encoding.UTF8, true)) {
-            writer.Write(magic); writer.Write(version); writer.Write(PublishedFingerprint);
+            writer.Write(magic); writer.Write(version); writer.Write(fingerprint);
             writer.Write(bytes, (int)tail, bytes.Length - (int)tail);
         }
         bool rejected = false;
         try { Game.LoadSnapshot(incompatible.ToArray()); } catch (SerializationException) { rejected = true; }
         Core2026Proof.Check(rejected, "old snapshot fingerprint rejects incompatible layout without migration");
-        Console.WriteLine("PASS snapshot schema IDs: complete published mapping stable; recorder scopes appended; incompatible fingerprint rejected");
     }
 }
