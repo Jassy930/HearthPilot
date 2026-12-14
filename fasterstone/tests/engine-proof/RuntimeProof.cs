@@ -47,6 +47,10 @@ internal static class RuntimeProof
         CheckExceptionDispatch();
         var literal = "开\0局🃏";
         var copy = new string(literal.ToCharArray());
+#if HEARTHPILOT_NATIVE_AOT
+        // NativeAOT 的驻留表不会自动登记程序集里的字符串字面量。
+        Core2026Proof.Check(ReferenceEquals(string.Intern(literal), literal), "NativeAOT registers UTF-16 literal");
+#endif
         Core2026Proof.Check(ReferenceEquals("", string.Empty) && !ReferenceEquals(copy, literal) &&
             ReferenceEquals(string.IsInterned(copy), literal) && ReferenceEquals(string.Intern(copy), literal),
             "interned UTF-16 literal");
