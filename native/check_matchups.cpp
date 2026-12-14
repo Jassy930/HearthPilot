@@ -18,6 +18,7 @@ struct Check {
     vector<bool> seen;
     set<string_view> primary, opponent;
     size_t games = 0, mirrors = 0, steps = 0, searched = 0, zero = 0;
+    uint64_t search_visits = 0;
 
     Check(element plan, int64_t k) : first(plan["First"].get_int64()), groups(k) {
         vector<string_view> labels;
@@ -65,9 +66,13 @@ struct Check {
             require(q.size() == n && visits.size() == n && isfinite(step["RootValueLogit"].get_double().value()),
                     "Invalid search");
             for (element score : q) require(isfinite(score.get_double().value()), "Non-finite search score");
-            bool visited = false;
-            for (element v : visits) visited |= v.get_uint64().value() != 0;
-            if (visited) {
+            auto before = search_visits;
+            for (element v : visits) {
+                auto count = v.get_uint64().value();
+                require(count <= INT32_MAX, "Invalid search visit count");
+                search_visits += count;
+            }
+            if (search_visits != before) {
                 ++searched;
                 seats |= 1u << (actor - 1);
             } else ++zero;
@@ -83,6 +88,7 @@ struct Check {
         decks.insert(opponent.begin(), opponent.end());
         for (auto label : decks) archetypes.insert(label.substr(0, label.rfind(" #")));
         cout << "{\"mirrors\":" << mirrors << ",\"steps\":" << steps << ",\"search_steps\":" << searched;
+        cout << ",\"search_visits\":" << search_visits;
         if (zero) cout << ",\"zero_visit_steps\":" << zero;
         cout << ",\"games\":" << games << ",\"primary\":" << primary.size()
              << ",\"opponent\":" << opponent.size() << ",\"decks\":" << decks.size()

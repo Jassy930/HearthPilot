@@ -19,6 +19,7 @@ class CheckMatchups(unittest.TestCase):
     def test_groups_and_mirror(self):
         stats = check(self.plan, map(json.dumps, reversed(self.games)), 2)
         self.assertEqual((stats["games"], stats["mirrors"], stats["search_steps"]), (8, 4, 16))
+        self.assertEqual(stats["search_visits"], 256)
 
     def test_partial_and_duplicate(self):
         for games in (self.games[:-1], self.games[:-1] + self.games[:1]):
@@ -27,7 +28,7 @@ class CheckMatchups(unittest.TestCase):
 
     def test_invalid_decisions(self):
         for change in (dict(Seat=1), dict(ChosenIdx=2), dict(ChosenIdx=.5), dict(SearchQ=[float("nan"), 1.]),
-                       dict(SearchVisits=[1, -1]), dict(SearchVisits=[0, 0])):
+                       dict(SearchVisits=[1, -1]), dict(SearchVisits=[2**31, 1]), dict(SearchVisits=[0, 0])):
             step = self.games[0]["Steps"][1]
             self.games[0]["Steps"][1] = dict(step, **change)
             with self.assertRaises(ValueError):
@@ -60,7 +61,9 @@ class CheckMatchups(unittest.TestCase):
             step = odd[0]["Steps"][1]
             step["SearchVisits"] = [0, 0]
             odd[0]["Steps"].append(dict(step, SearchVisits=[1, 1]))
-            self.assertEqual(json.loads(run(odd).stdout), check(self.plan, map(json.dumps, self.games), 2))
+            stats = json.loads(run(odd).stdout)
+            self.assertEqual(stats, check(self.plan, map(json.dumps, self.games), 2))
+            self.assertEqual((stats["zero_visit_steps"], stats["search_visits"]), (1, 242))
             odd[0]["Steps"].pop()
             self.assertEqual(run(odd).returncode, 1)
             step["SearchVisits"] = [10, 6]
@@ -69,7 +72,8 @@ class CheckMatchups(unittest.TestCase):
                 result = run(games)
                 self.assertEqual(result.returncode, 1)
                 self.assertFalse(result.stdout)
-            for change in (dict(ChosenIdx=2), dict(SearchQ=[float("nan"), 1.]), dict(SearchVisits=[1, -1])):
+            for change in (dict(ChosenIdx=2), dict(SearchQ=[float("nan"), 1.]), dict(SearchVisits=[1, -1]),
+                           dict(SearchVisits=[2**31, 1])):
                 odd[0]["Steps"][1] = dict(step, **change)
                 self.assertEqual(run(odd).returncode, 1)
 

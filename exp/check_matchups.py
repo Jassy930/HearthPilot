@@ -45,9 +45,11 @@ def check(plan, lines, groups):
             q, visits = step["SearchQ"], step["SearchVisits"]
             if (len(q) != n or len(visits) != n or not all(map(math.isfinite, q))
                     or not math.isfinite(step["RootValueLogit"])
-                    or any(type(v) is not int or v < 0 for v in visits)):
+                    or any(type(v) is not int or not 0 <= v < 2**31 for v in visits)):
                 raise ValueError(f"Invalid search in {key}")
-            if sum(visits):
+            count = sum(visits)
+            stats["search_visits"] += count
+            if count:
                 searched.add(step["Seat"])
                 stats["search_steps"] += 1
             else:
