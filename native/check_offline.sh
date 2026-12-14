@@ -10,8 +10,8 @@ trap 'if (( $? == 0 )); then rm -rf "$run"; else echo "检查失败，保留对�
 isolated=(env -i PATH=/usr/bin:/bin HOME="$run" TMPDIR="$run")
 worker=("${isolated[@]}" "$bin/Experiment")
 dotnet "$ref/Experiment.dll" v7-export-cards out="$run/cards.ref.json"
-"${worker[@]}" v7-export-cards out="$run/cards.json"
-cmp "$run/cards.ref.json" "$run/cards.json"
+"${worker[@]}" v7-export-cards out="$run/卡牌 📋.json"
+cmp "$run/cards.ref.json" "$run/卡牌 📋.json"
 
 "${worker[@]}" advisor-live-smoke
 "${worker[@]}" autostone-beam-ev-verify
@@ -63,6 +63,6 @@ else
 fi
 echo f4b528f0ab868fd10125f925a1b29e96a9a53f5281f7b293ea4aedf3945ceebb > "$pool.sha256"
 echo "$(cat "$pool.sha256")  $pool" | sha256sum -c -
-for suite in clone events hero-shield poisonous snapshot-schema-ids snapshot standard-sets; do
+for suite in runtime clone events hero-shield poisonous targeting achievement-history offline-pool-decisions snapshot-schema-ids snapshot standard-sets; do
     "${isolated[@]}" "$bin/EngineProof" "--$suite-only"
 done
