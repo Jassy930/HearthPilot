@@ -451,6 +451,9 @@ namespace SabberStoneCore.Model
 		private Game(Game game, bool logging, bool resetRandomSeed, bool history, long? derivedSeed = null, bool suppressPowerHistory = false, bool lazyDormant = false) : base(null, game)
 		{
             game.Resolution.RequireQuiescent();
+            // GraveYard can return with legacy Deathrattles still queued. Their callbacks cannot be cloned.
+            if (!game.TaskQueue.IsQuiescent)
+                throw new NotSupportedException("Cannot clone while legacy tasks are pending.");
 			//IdEntityDic = new Dictionary<int, IPlayable>(game.IdEntityDic.Count);
 			IdEntityDic = new EntityList(lazyDormant ? 0 : game.IdEntityDic.Count);
 			Game = this;
@@ -552,6 +555,12 @@ namespace SabberStoneCore.Model
 
             foreach (var minion in game.DeadMinions) DeadMinions.Add((Minion)IdEntityDic[minion.Id]);
             foreach (var minion in game.SummonedMinions) SummonedMinions.Add((Minion)IdEntityDic[minion.Id]);
+            foreach (var minion in game._rebornMinions)
+            {
+                _rebornMinions.Add((Minion)IdEntityDic[minion.Id]);
+                if (game.DarkGiftRebirths.TryGetValue(minion.Id, out var saved))
+                    DarkGiftRebirths[minion.Id] = saved.Clone(IdEntityDic);
+            }
 			foreach (BoardObject location in game.DeadBoardObjects)
                 DeadBoardObjects.Add((BoardObject)IdEntityDic[location.Id]);
 			CycleBudgetExhausted = game.CycleBudgetExhausted;

@@ -392,6 +392,16 @@ namespace SabberStoneCore.Model
             internal Enchantment[] Enchantments;
             internal int Attack, Health, Cost;
             internal Dictionary<GameTag, int> Keywords;
+
+            internal Rebirth Clone(EntityList entities)
+            {
+                var copy = (Rebirth)MemberwiseClone();
+                copy.Keywords = new Dictionary<GameTag, int>(Keywords);
+                copy.Enchantments = new Enchantment[Enchantments.Length];
+                for (int i = 0; i < Enchantments.Length; i++)
+                    copy.Enchantments[i] = (Enchantment)entities[Enchantments[i].Id];
+                return copy;
+            }
         }
 
         internal static Rebirth CaptureRebirth(Minion minion)
