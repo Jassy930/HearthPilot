@@ -351,6 +351,23 @@ internal static partial class TurnValueExperiment
 
     private static void FairAyaCoins()
     {
+        string[] deck = ["JAIL_504", .. Enumerable.Repeat("CS2_182", 29)];
+        var ordinary = Enumerable.Repeat("CS2_182", 30).ToArray();
+        foreach (bool firstAya in new[] { false, true })
+        foreach (bool secondAya in new[] { false, true })
+        {
+            var opening = FairFixture(CardClass.ROGUE, firstAya ? deck : ordinary, secondAya ? deck : ordinary,
+                mulligan: true);
+            int first = firstAya && !secondAya ? 2 : 1;
+            Require(FairTrace(opening).FirstSeat == first && Seat(opening, first)[GameTag.FIRST_PLAYER] == 1 &&
+                Seat(opening, 3 - first)[GameTag.FIRST_PLAYER] == 0, "Missing or duplicated starting seat.");
+            Require(Seat(opening, first).HandZone.Count == 3 && Seat(opening, 3 - first).HandZone.Count == 5 &&
+                Seat(opening, 3 - first).HandZone.Count(c => c.Card.Id == "GAME_005") == 1,
+                "Aya must preserve the opening hand and second player's Coin.");
+            opening.FirstPlayer = Seat(opening, 3 - first);
+            Require(opening.FirstPlayer.PlayerId == 3 - first && Seat(opening, first)[GameTag.FIRST_PLAYER] == 0,
+                "Installing a live first player must replace the placeholder opening.");
+        }
         string baseline = null;
         foreach (string coin in new[] { "JAIL_504t", "JAIL_504t2", "JAIL_504t3" })
         {

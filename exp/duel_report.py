@@ -123,7 +123,8 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_se
         counts[name] = dict(training_decks=len(known[name]), training_pairs=pairs, pool=len(set(keys.values())))
 
     total, cells, costs = Cell(), defaultdict(Cell), {}
-    hands = {}
+    hands, first_seats = {}, {}
+    has_first = None
     scheduled = None
     timed, timeouts, turns, decisions = Cell(), Counter(), defaultdict(list), defaultdict(Counter)
     timed_cells = defaultdict(Cell)
@@ -145,6 +146,14 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_se
                     or (record["Primary"], record["Opponent"]) != plan[seed]):
                 raise ValueError(f"Invalid or duplicate duel {role} {seed}/{seat}")
             seen.add((seed, seat))
+            if has_first is None:
+                has_first = "FirstSeat" in record
+            if has_first != ("FirstSeat" in record):
+                raise ValueError("Incomplete first-player records")
+            if has_first:
+                first = record["FirstSeat"]
+                if type(first) is not int or first not in (1, 2) or first_seats.setdefault((seed, seat), first) != first:
+                    raise ValueError("Inconsistent first player after swapping models")
             # 原始日志仅记录第一副牌持有者的决策时间。换牌后它对应基线。
             n, avg = record["Steps"], record["AvgDecisionMs"]
             if type(n) is not int or n < 0 or (n and (avg is None or avg < 0 or not math.isfinite(avg))):
@@ -174,6 +183,13 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_se
                 scored = seed, 3 - late if late else winner, candidate
                 timed.add(*scored)
             cells["seat", str(candidate)].add(*result)
+            if has_first:
+                cells["initiative", "first" if first == candidate else "second"].add(*result)
+                # 只有一方携带艾雅时，该牌组按规则固定后手，交换座位也不改变。
+                forced = ("JAIL_504" in decks[a].main) != ("JAIL_504" in decks[b].main)
+                if forced and (first == candidate) == ("JAIL_504" in decks[a].main):
+                    raise ValueError("Unexpected starting player with Aya")
+                cells["order_rule", "aya" if forced else "ordinary"].add(*result)
             cells["round", role].add(*result)
             for name, classify in novelty.items():
                 kind = classify(a, b)

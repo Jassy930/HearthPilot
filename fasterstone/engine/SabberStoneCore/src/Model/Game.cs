@@ -1096,10 +1096,11 @@ namespace SabberStoneCore.Model
 				PowerHistory.Add(opening = PowerHistoryBuilder.BlockStart(BlockType.TRIGGER, Id, "", -1, 0, effectIndex: -1));
 
 			// getting first player
-			FirstPlayer = _gameConfig.StartPlayer < 0
+			var ordinary = _gameConfig.StartPlayer < 0
 				? _players[Random.Next(0, 2)]
 				: _players[_gameConfig.StartPlayer - 1];
-			FirstPlayer = CardSets.Client.Sets.AyaLotusKingpin.FirstPlayer(this, FirstPlayer);
+			// 先处理开局规则，避免在历史中短暂记录错误的先手方。
+			FirstPlayer = CardSets.Client.Sets.AyaLotusKingpin.FirstPlayer(this, ordinary);
 			CurrentPlayer = FirstPlayer;
 
 			Log(LogLevel.INFO, BlockType.PLAY, "Game", !Logging ? "" : $"Starting Player is {CurrentPlayer.Name}.");
@@ -2508,7 +2509,11 @@ namespace SabberStoneCore.Model
 		public Controller FirstPlayer
 		{
 			get => Player1[GameTag.FIRST_PLAYER] == 1 ? Player1 : Player2[GameTag.FIRST_PLAYER] == 1 ? Player2 : null;
-			set => value[GameTag.FIRST_PLAYER] = 1;
+			set
+			{
+				if (value.Opponent[GameTag.FIRST_PLAYER] != 0) value.Opponent[GameTag.FIRST_PLAYER] = 0;
+				value[GameTag.FIRST_PLAYER] = 1;
+			}
 		}
 
 		/// <summary>

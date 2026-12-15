@@ -98,6 +98,25 @@ class DuelReportTests(unittest.TestCase):
         self.assertEqual(report["class_matrix"]["MAGE"]["DRUID"]["draws"], 0)
         self.assertEqual(report["exact"]["seen_pair"], report["total"])
 
+    def test_aya_keeps_deck_second_after_swapping_seats(self):
+        self.assertNotIn("initiative", self.run_report())
+        self.decks["A #1"].main["JAIL_504"] = 1
+        for row in self.primary + self.swapped:
+            row["FirstSeat"] = 3 - row["Seat"]
+        report = self.run_report()
+        self.assertEqual(report["initiative"]["first"], report["round"]["baseline"])
+        self.assertEqual(report["initiative"]["second"], report["round"]["candidate"])
+        self.assertEqual(report["order_rule"]["aya"], report["total"])
+        self.swapped[-1]["FirstSeat"] = 2
+        with self.assertRaisesRegex(ValueError, "Inconsistent first"):
+            self.run_report()
+        self.primary[-1]["FirstSeat"] = 2
+        with self.assertRaisesRegex(ValueError, "starting player with Aya"):
+            self.run_report()
+        del self.primary[1]["FirstSeat"]
+        with self.assertRaisesRegex(ValueError, "Incomplete first"):
+            self.run_report()
+
     def test_paired_difference_rechecks_both_rounds_and_matches_by_seed(self):
         current = {}
         analyze(self.plan, self.train, self.decks, self.primary, self.swapped, by_seed=current)

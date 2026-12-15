@@ -1361,6 +1361,7 @@ internal static partial class TurnValueExperiment
         public IReadOnlyList<AutoSiblingGroup> SiblingGroups => siblingGroups is null ? Array.Empty<AutoSiblingGroup>() : siblingGroups;
         public int TurnsSeat1 { get; private set; }
         public int TurnsSeat2 { get; private set; }
+        public int FirstSeat { get; private set; }
         public int MissedFreeDamageSeat1 { get; private set; }
         public int MissedFreeDamageSeat2 { get; private set; }
         public void AddSiblingGroup(AutoSiblingGroup group) => (siblingGroups ??= []).Add(group);
@@ -1414,7 +1415,8 @@ internal static partial class TurnValueExperiment
         {
             var copy = new AutoMatchTrace(seed, decks[1], decks[2], brain, false, false)
             {
-                opened = opened, capturedStartOfGame = capturedStartOfGame, startOfGameTriggers = startOfGameTriggers
+                opened = opened, capturedStartOfGame = capturedStartOfGame, startOfGameTriggers = startOfGameTriggers,
+                FirstSeat = FirstSeat
             };
             for (int seat = 1; seat <= 2; seat++) copy.logs[seat] = logs[seat].Clone();
             ledgers.CopyTo(copy.ledgers, 0);
@@ -1426,6 +1428,7 @@ internal static partial class TurnValueExperiment
 
         public void BeforeDecision(Game game)
         {
+            if (FirstSeat == 0) FirstSeat = game.FirstPlayer.PlayerId;
             if (game.Step == Step.BEGIN_MULLIGAN)
             {
                 if (!capturedStartOfGame)
@@ -2849,7 +2852,7 @@ internal static partial class TurnValueExperiment
         [property: JsonIgnore] long DecisionTicks, double? MaxDecisionMs = null, double? MaxTurnMs = null,
         double? AvgTurnMs = null, int? TimedTurns = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string Error = null,
-        int TurnsSeat1 = 0, int TurnsSeat2 = 0, int MissedFreeDamageSeat1 = 0, int MissedFreeDamageSeat2 = 0,
+        int TurnsSeat1 = 0, int TurnsSeat2 = 0, int MissedFreeDamageSeat1 = 0, int MissedFreeDamageSeat2 = 0, int FirstSeat = 0,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<AutoDecisionTime> DecisionTimes = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int ScheduledTurnMs = 0,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AutoMulliganTrial MulliganTrial = null);
@@ -2957,7 +2960,7 @@ internal static partial class TurnValueExperiment
                 AutoLatency(learner.MaxDecisionTicks, learner.DecisionCount > 0 ? 1 : 0),
                 AutoLatency(learner.MaxTurnTicks, learner.TimedTurns > 0 ? 1 : 0),
                 AutoLatency(learner.DecisionTicks, learner.TimedTurns), learner.TimedTurns, errorMessage,
-                trace.TurnsSeat1, trace.TurnsSeat2, trace.MissedFreeDamageSeat1, trace.MissedFreeDamageSeat2);
+                trace.TurnsSeat1, trace.TurnsSeat2, trace.MissedFreeDamageSeat1, trace.MissedFreeDamageSeat2, trace.FirstSeat);
             results[index] = result;
             if (!mineHpProbe) AutoWrite(output, result with
                 { DecisionTimes = times, ScheduledTurnMs = duelTurnMs, MulliganTrial = opening });
