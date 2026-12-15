@@ -334,10 +334,12 @@ class PowerLogTracker:
             side = target_kind
             if side in (1, 3) and target_pid != own:
                 side += 1
-            if not is_own and kind in (5, 8):
+            if not is_own and kind in (5, 8, 10):
                 src, dst, side = "", "", 0
             elif not is_own and secret:
-                src = "UNKNOWN_SECRET"
+                src, dst, side = "UNKNOWN_SECRET", "", 0
+            elif not is_own and side == 5:
+                dst = ""
             self.history_events.append(dict(turn=turn, turnStep=step, eventType=kind, isOwn=is_own,
                                             sourceCardId=src, targetCardId=dst, targetSide=side, delta6=delta))
             if is_own and kind == 1 and turn == self.event_turn:
@@ -548,6 +550,8 @@ class PowerLogTracker:
                 return
         else:
             return
+        if kind == 1 and self.block_depth > 1:
+            return
         if kind != 12 and self.event_turn >= 1:
             self.event_turn_step += 1
         self._active_action_block = _ActionBlock(
@@ -660,6 +664,7 @@ class PowerLogTracker:
                   (src.tag("ZONE") == "SECRET" and src.itag("QUEST") != 1 and not src.itag("QUEST_PROGRESS_TOTAL")))
         if kind == 1 and action.from_hand and source_type != "HERO_POWER":
             played_card = action.played_card
+            card = _event_card_id(played_card, source_type)
             if (played_card and played_card not in ("UNKNOWN", "UNKNOWN_SECRET", "INVALID")
                     and (not secret or pid == self.local_player_id or src.tag("ZONE") != "SECRET")):
                 self.played_cards_by_turn.setdefault((pid, action.turn), []).append((src.id, played_card))
@@ -1771,7 +1776,10 @@ class PowerLogTracker:
         enemy_hand_count = 0
         enemy_deck_count = 0
         own_deck_count = 0
-        opp_played = []
+        # 出牌按当时可见的完整前缀计次，回手和变形不能改写先前的证据。
+        opp_played = [e["sourceCardId"] for e in self.history_events
+                      if not e["isOwn"] and e["eventType"] == 1 and e["sourceCardId"] not in
+                      ("", "UNKNOWN", "UNKNOWN_SECRET", "INVALID", "JAIL_EVENT_100t")]
         own_seen_from_deck = Counter()
         own_deck_generated = []
         own_deck_known = []
@@ -1858,8 +1866,6 @@ class PowerLogTracker:
                         })
                     else:
                         enemy_secret_count += 1
-                if zone in ("PLAY", "GRAVEYARD", "SECRET") and e.card_id and creator == 0 and ct not in ("HERO", "HERO_POWER", "ENCHANTMENT"):
-                    opp_played.append(e.card_id)
 
         own_hand.sort(key=lambda t: t[0])
         own_active_enchantments.sort(key=lambda e: e["entityId"])
