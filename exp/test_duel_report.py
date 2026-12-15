@@ -49,8 +49,8 @@ class DuelReportTests(unittest.TestCase):
         self.assertEqual(similar_groups(decks), dict(a="a", b="a", c="a", d="d", e="a", f="f", g="a"))
         self.assertNotEqual(decks["a"].key(), decks["e"].key())
         self.assertEqual(decks["a"].key(), decks["g"].key())
-        classify, n, k = exposure({1: ("a", "d"), 2: ("b", "d")}, {x: d.key() for x, d in decks.items()})
-        self.assertEqual((n, k), (3, 2))
+        classify, known, k = exposure({1: ("a", "d"), 2: ("b", "d")}, {x: d.key() for x, d in decks.items()})
+        self.assertEqual((len(known), k), (3, 2))
         self.assertEqual(classify("d", "g"), "seen_pair")
         self.assertEqual(classify("a", "b"), "new_pair")
         self.assertEqual(classify("a", "e"), "unseen_deck")
@@ -100,6 +100,19 @@ class DuelReportTests(unittest.TestCase):
         self.assertNotIn("archetype", report["exposure"])
         self.assertNotIn("archetype_matrix", report)
         self.assertIn("class_matrix", report)
+
+    def test_new_deck_side_follows_holder_across_rounds(self):
+        self.train = {5: ("B #2", "B #2")}
+        report = self.run_report()
+        for kind in ("exact", "similar", "archetype"):
+            self.assertEqual(report[kind]["unseen_deck"], report["total"])
+            sides = report[kind + "_unseen_side"]
+            self.assertEqual(sides["candidate"], report["round"]["candidate"])
+            self.assertEqual(sides["opponent"], report["round"]["baseline"])
+        self.decks["C #3"] = deck("xyz", "PRIEST")
+        self.train = {5: ("C #3", "C #3")}
+        report = self.run_report()
+        self.assertEqual(report["similar_unseen_side"], {"both": report["total"]})
 
     def test_incomplete_or_invalid_round_is_rejected(self):
         for field, value in (("Seat", 2), ("Error", "bad"), ("Winner", -1), ("Primary", "B #2"),

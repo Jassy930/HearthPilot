@@ -30,7 +30,7 @@ def exposure(train, keys):
             return "unseen_deck"
         return "seen_pair" if frozenset((keys[a], keys[b])) in pairs else "new_pair"
 
-    return classify, len(individual), len(pairs)
+    return classify, individual, len(pairs)
 
 
 class Cell:
@@ -67,10 +67,10 @@ def analyze(plan, train, decks, primary, opponent):
     if "unclassified" not in archetypes.values():
         definitions["archetype"] = archetypes
         matrices["archetype_matrix"] = archetypes
-    counts, novelty = {}, {}
+    counts, novelty, known = {}, {}, {}
     for name, keys in definitions.items():
-        novelty[name], distinct, pairs = exposure(train, keys)
-        counts[name] = dict(training_decks=distinct, training_pairs=pairs, pool=len(set(keys.values())))
+        novelty[name], known[name], pairs = exposure(train, keys)
+        counts[name] = dict(training_decks=len(known[name]), training_pairs=pairs, pool=len(set(keys.values())))
 
     total, cells, costs = Cell(), defaultdict(Cell), {}
     for swapped, (role, rows) in enumerate((("candidate", primary), ("baseline", opponent))):
@@ -100,7 +100,17 @@ def analyze(plan, train, decks, primary, opponent):
             cells["seat", str(candidate)].add(*result)
             cells["round", role].add(*result)
             for name, classify in novelty.items():
-                cells[name, classify(a, b)].add(*result)
+                kind = classify(a, b)
+                cells[name, kind].add(*result)
+                if kind == "unseen_deck":
+                    keys = definitions[name]
+                    if keys[a] in known[name]:
+                        side = "opponent"
+                    elif keys[b] in known[name]:
+                        side = "candidate"
+                    else:
+                        side = "both"
+                    cells[name + "_unseen_side", side].add(*result)
             for name, keys in matrices.items():
                 cells[name, keys[a], keys[b]].add(*result)
         if len(seen) != 2 * len(plan):

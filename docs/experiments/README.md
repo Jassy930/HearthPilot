@@ -84,6 +84,8 @@ uv run --active python exp/deck_holdout.py --training "${plans[@]}" \
 
 给 `train_autostone.py exit`、`distill_data.py`、`train_distill.py` 和 `duel_report.py` 传入同一份 `--holdout-seeds "$out/held.json"`。随机学生用更新集建立归一化统计，A′ 沿用 R12a 统计。A′ 的最佳检查点仍只按普通验证集选择。全量训练过的学生不可续接到留出试验。R12a 的历史训练覆盖未知，因此此处的“未见”仅指本次学生更新。对战另用不重复的新种子，按双方持牌方向分别统计。
 
+报告中的 `exact_unseen_side`、`similar_unseen_side` 和 `archetype_unseen_side` 将对应的 `unseen_deck` 划成三个互斥子集。`candidate` 表示只有候选模型拿到留出牌组，`opponent` 表示只有对手拿到，`both` 表示两副牌均未见。每项均报告候选胜率。单侧留出时，每个种子在两个方向各贡献两局，分别保留先后手。
+
 另一份同版本测试使用仓库原有的 `exp/standard-decks-v3722.json`。把其中 52 套牌和整个 Top100 一起分组，排除与 Top100 直接或间接相连的牌表，每个剩余组取原文件顺序的第一套。得到 38 组、38 套，联合池共 80 组。生成 TSV 时用本地序号和相等权重，两个抽样分支均为均匀分布。未核实中文牌组名对应的 HSGuru 流派，统一标为 `unclassified`，只报告具体牌表、近似组、职业和总胜率。此测试不能证明流派或跨版本泛化。
 
 ```bash
