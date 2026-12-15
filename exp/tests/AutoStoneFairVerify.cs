@@ -20,6 +20,7 @@ internal static partial class TurnValueExperiment
         VerifyDeckOffers();
         VerifyCultistMap();
         VerifyDirectDeckOffers();
+        VerifyOwnDeckProxies();
         VerifySavedOffers();
         VerifyUnderbellySlots();
         VerifyOddMap();
