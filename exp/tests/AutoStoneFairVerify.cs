@@ -28,6 +28,7 @@ internal static partial class TurnValueExperiment
         FairRewind();
         VerifyRewindBurn(() => FairFixture(CardClass.DEMONHUNTER, seed: 1));
         VerifyAutonomousBurn();
+        VerifyAnonymousBurn();
         FairDeckChanges();
         FairCopySpells();
         FairNabSource();
