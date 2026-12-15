@@ -1,4 +1,5 @@
 using SabberStoneCore.Actions;
+using SabberStoneCore.CardSets.Client.Sets;
 using SabberStoneCore.Enums;
 using SabberStoneCore.Model;
 using SabberStoneCore.Model.Entities;
@@ -14,6 +15,10 @@ internal static class FairAugurProof
         foreach (int seat in new[] { 1, 2 })
         foreach (int size in new[] { 0, 1, 2, 3, 5 })
             BeforePlay(seat, size);
+
+        foreach (int seat in new[] { 1, 2 })
+        foreach (string mode in new[] { "live", "swap", "next", "return", "other", "legacy" })
+            Reproject(seat, mode);
 
         foreach (int seat in new[] { 1, 2 })
         foreach (bool priorEntry in new[] { false, true })
@@ -93,6 +98,41 @@ internal static class FairAugurProof
     {
         owner.SetasideZone.Add(owner.HandZone.Remove(card));
         Generic.AddHandPhase(owner, owner.SetasideZone.Remove(card));
+    }
+
+    private static void Reproject(int seat, string mode)
+    {
+        var game = HistoryFactsProof.Fixture();
+        if (seat == 2) End(game);
+        var owner = game.CurrentPlayer;
+        var enemy = owner.Opponent;
+        var shown = Add(enemy, "CS2_182");
+        shown[GameTag.REVEALED] = 1;
+        var other = Add(enemy, "CS2_182");
+        var target = Add(enemy, "CS2_029");
+        var source = Play(game, owner, "JAIL_303");
+        Answer(game, Offers(game).Single(c => Bound(c) == target.Id).Id);
+        if (mode == "swap") enemy.HandZone.Swap(target, other);
+        if (mode == "next") { End(game); End(game); }
+        if (mode == "return") Return(enemy, target);
+        if (mode == "other") Return(enemy, other);
+        if (mode == "legacy") Watch(source).NativeTags.Remove(DiscoverRealRules.Residence);
+        var saved = Game.LoadSnapshot(game.SaveSnapshot());
+        var world = Root(saved, seat).FingerprintGame;
+        var player = world.CurrentPlayer;
+        AncientAugur.Project(player);
+        var watch = Watch(world.IdEntityDic[source.Id]);
+        Assert(watch[DiscoverRealRules.WatchedTurn] == 0 && player.Opponent.HandZone.First().Card.Id == "CS2_182",
+            "Augur retained a private counter or replaced a revealed hand card.");
+        var slot = player.Opponent.HandZone.First(c => c is Unknown);
+        bool active = mode is "live" or "swap" or "next";
+        Assert(Bound(watch) == (active ? slot.Id : 0) && (watch[DiscoverRealRules.Residence] != 0) == active,
+            "Augur used a real hidden position or followed an ambiguous departure: " + mode);
+        Kill(saved, (Minion)saved.IdEntityDic[source.Id]);
+        Assert(saved.CurrentPlayer.Opponent.DiscardedEntities.Contains(target.Id) == (mode != "return"),
+            "Projection changed the authoritative discard: " + mode);
+
+        static Enchantment Watch(IPlayable minion) => minion.AppliedEnchantments.Single(c => c.Card.Id == "JAIL_303e");
     }
 
     private static void Resolve(Game game, int source, int target, string mode)
