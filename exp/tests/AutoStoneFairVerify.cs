@@ -18,6 +18,7 @@ internal static partial class TurnValueExperiment
         FairMapBinding();
         VerifyBoundActions();
         FairCapturedSpell();
+        FairRiteReplay();
         VerifyHandOffers();
         VerifyDeckOffers();
         VerifyCultistMap();
@@ -283,6 +284,38 @@ internal static partial class TurnValueExperiment
                 $"{id}: expected only the selected hand position.");
             Require(SrbEncode(game, trace, 2).State.Tokens.All(t => t.CardId != id + "e"),
                 $"{id}: private choice exposed to opponent.");
+        }
+    }
+
+    private static void FairRiteReplay()
+    {
+        foreach (int seat in new[] { 1, 2 })
+        {
+            var game = FairFixture(CardClass.ROGUE, seed: 41);
+            var trace = FairTrace(game);
+            if (seat == 2) FairMove(game, trace, t => t is EndTurnTask);
+            var owner = game.CurrentPlayer;
+            owner.BaseMana = 10;
+            var rite = Add(owner, "CATA_785", Zone.HAND);
+            var paid = Add(owner, "CATA_785", Zone.HAND);
+            var replay = Add(owner, "JAIL_500", Zone.HAND);
+            FairMove(game, trace, t => t.Source == rite);
+            var root = FairChoiceTemplate(Game.LoadSnapshot(game.SaveSnapshot()), seat, trace).Instantiate(3);
+            foreach (var spell in new[] { paid, replay })
+            {
+                bool Match(PlayerTask t) => t is PlayCardTask && t.Source.Id == spell.Id &&
+                    (spell == replay || t.Target?.Id == owner.Opponent.Hero.Id);
+                var live = game.CloneExact();
+                Apply(live, live.CurrentPlayer.Options().First(Match));
+                var branch = root.ApplyLegal(BotAction.From(AutoSearchTasks(root).First(Match))).FingerprintGame;
+                foreach (var result in new[] { live, branch })
+                {
+                    var player = Seat(result, seat);
+                    Require(HeraldRules.Count(player) == 2 && player.Opponent.Hero.Damage == (spell == paid ? 3 : 0) &&
+                        result.Turn == game.Turn + (spell == replay ? 1 : 0),
+                        "Rite must Herald once on replay and only deal Combo damage when played from hand.");
+                }
+            }
         }
     }
 

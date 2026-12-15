@@ -1472,6 +1472,12 @@ public sealed class FairBotState
                         if (id != 0 && copy.IdEntityDic.TryGetValue(id, out var offer) && offer.Zone == copyChooser.SetasideZone &&
                             offer[GameTag.DISPLAYED_CREATOR] == effect.Creator.Id) visibleOffboard.Add(id);
                 if (exact || effect.Card.Id is not ("TLC_515e" or "TLC_464e")) continue;
+                // 只同步本人手里仍被地图追踪的变体。离手、换定义及失效记录仍交给原驻留检查。
+                if (copyChooser.HandZone.FirstOrDefault(c => c.Id == effect[DiscoverRealRules.WatchedEntity])
+                        is { Card.Id: DiscoverRealRules.WatfinAnswer } selected &&
+                    effect[DiscoverRealRules.WatchedDefinition] == selected.Card.AssetId &&
+                    DiscoverRealRules.VisibleBase(selected.Card) is { } visible)
+                    effect[DiscoverRealRules.WatchedDefinition] = visible.AssetId;
                 var rejected = new[] { effect[DiscoverRealRules.RetainedFirst], effect[DiscoverRealRules.RetainedSecond] };
                 if (effect.Card.Id == "TLC_515e" && rejected.All(id => id > 0 && copy.IdEntityDic.TryGetValue(id, out var saved)
                     && saved.Zone == copyChooser.SetasideZone && saved[GameTag.DISPLAYED_CREATOR] == effect.Creator.Id))
@@ -2080,6 +2086,7 @@ public sealed class FairBotState
         }
 
         static bool SameDisplay(IPlayable a, IPlayable b) => a.Card.Id == b.Card.Id && a.Cost == b.Cost &&
+            a.Card.Name == b.Card.Name && a.Card.Races.SequenceEqual(b.Card.Races) &&
             (a is not EngineMinion x || b is not EngineMinion y ||
                 x.AttackDamage == y.AttackDamage && x.BaseHealth == y.BaseHealth && x.HasTaunt == y.HasTaunt);
     }

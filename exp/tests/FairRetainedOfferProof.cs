@@ -9,6 +9,7 @@ internal static partial class TurnValueExperiment
 {
     private static void VerifyRetainedMaps()
     {
+        VerifyWatfinMaps();
         foreach (int seat in new[] { 1, 2 })
         foreach (string map in new[] { "TLC_824", "TLC_464" })
         {
@@ -68,6 +69,67 @@ internal static partial class TurnValueExperiment
 
         static IEnumerable<string> Offers(Game game) =>
             game.CurrentPlayer.Choice?.Choices.Select(id => game.IdEntityDic[id].Card.Id) ?? Array.Empty<string>();
+    }
+
+    private static void VerifyWatfinMaps()
+    {
+        foreach (int seat in new[] { 1, 2 })
+        foreach (bool sameCost in new[] { false, true })
+        {
+            var (start, prefix, variant) = WatfinPrefix(seat, sameCost ? ["CS2_231"] : ["CS2_231", "CORE_EX1_082"]);
+            ShuffleBack(start, prefix, variant);
+            if (sameCost) ShuffleBack(start, prefix, Add(start.CurrentPlayer, "CORE_EX1_082", Zone.HAND).Id);
+            Require(Run(false).SequenceEqual(Run(true)), $"TLC_515/{seat}: the first map choice retained hidden deck order.");
+
+            List<string> Run(bool reverse)
+            {
+                var game = start.CloneExact(history: true);
+                var trace = prefix.ForkReplay();
+                var owner = game.CurrentPlayer;
+                var deck = owner.DeckZone;
+                var plain = deck.Single(c => c.Card.Id == "CORE_EX1_082");
+                var wisp = deck.Single(c => c.Card.Id == "CS2_231");
+                deck.SetEntity(reverse ? 1 : 0, game.IdEntityDic[variant]);
+                deck.SetEntity(reverse ? 0 : 1, plain);
+                deck.SetEntity(2, wisp);
+                Require((plain.Cost == game.IdEntityDic[variant].Cost) == sameCost, "Map discount fixture changed.");
+                var map = Add(owner, "TLC_515", Zone.HAND);
+                FairMove(game, trace, t => t.Source == map);
+                var rows = new List<string>();
+                var first = FairChoiceTemplate(game, seat, trace).Instantiate(3);
+                foreach (int chosen in new[] { wisp.Id, variant })
+                {
+                    var live = game.CloneExact(history: true);
+                    var log = trace.ForkReplay();
+                    int pick = owner.Choice.Choices.Single(i => game.IdEntityDic[i][DiscoverRealRules.BoundEntity] == chosen);
+                    FairMove(live, log, t => t is ChooseTask c && c.Choices.Contains(pick));
+                    var held = live.CurrentPlayer.HandZone.Last();
+                    var saved = FairChoiceTemplate(Game.LoadSnapshot(live.SaveSnapshot()), seat, log).Instantiate(3);
+                    var branch = first.ApplyLegal(BotAction.From(ChooseTask.Pick(owner, pick)));
+                    if (chosen == wisp.Id) RecordChoiceSearch(live, log.ForkReplay(), Legal(live, 0), rows, prefer: "CS2_231");
+                    FairMove(live, log, t => t.Source?.Id == held.Id);
+                    var expected = AutoChoiceTasks(Legal(live, 0)).Cast<ChooseTask>()
+                        .Select(t => Show(live.IdEntityDic[t.Choices.Single()])).ToArray();
+                    Require(expected.Distinct().Count() == 2, "The live map needs two distinguishable follow-up cards.");
+                    rows.AddRange(expected);
+                    foreach (var root in new[] { branch, saved })
+                    {
+                        var play = AutoSearchTasks(root).First(t => t.Source?.Id == root.FingerprintGame.CurrentPlayer.HandZone.Last().Id);
+                        Check(root.ApplyLegal(BotAction.From(play)));
+                    }
+                    Check(FairChoiceTemplate(Game.LoadSnapshot(live.SaveSnapshot()), seat, log).Instantiate(3));
+
+                    void Check(FairBotState pending)
+                    {
+                        var tasks = AutoSearchTasks(pending).OfType<ChooseTask>().ToArray();
+                        var drawn = tasks.Select(t => Show(pending.ApplyLegal(BotAction.From(t)).FingerprintGame.CurrentPlayer.HandZone.Last())).ToArray();
+                        Require(drawn.SequenceEqual(expected), $"Map {seat}/{reverse}/{sameCost}/{chosen}: expected {string.Join(",", expected)}, drew {string.Join(",", drawn)}.");
+                    }
+                }
+                return rows;
+            }
+        }
+        static string Show(IPlayable card) => card.Card.Name + "/" + card.Cost;
     }
 
     private static void VerifyUnderbellySlots()

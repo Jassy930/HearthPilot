@@ -185,7 +185,8 @@ namespace SabberStoneCore.Actions
         public static void PrepareRetained(IEntity watch, IPlayable offer)
         {
             offer[Generic.PrivateDecisionOfferTag] = watch.Controller.PlayerId;
-            var old = Retained(watch).First(p => p.Card.Id == offer.Card.Id);
+            // 新代理直接沿用 RetainedOffers 的定义。投影后的不同变体可以共用卡号。
+            var old = Retained(watch).First(p => p.Card == offer.Card);
             offer[BoundEntity] = old[BoundEntity];
             CopyDisplay(offer, old[BoundEntity] == 0 ? old : watch.Game.IdEntityDic[old[BoundEntity]]);
         }
