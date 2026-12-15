@@ -11,7 +11,7 @@ internal static class FairChoiceOrder
 {
     // 继承攻击后效果时来源实体可能已变，挂起的配方仍然标识探底。
     internal static bool IsDredge(Controller player) => player.Choice is { } choice &&
-        (player.Game.Resolution.SuspendedEffect is { RecipeKey: "engine/after-attack/71984/v1" } frame &&
+        (player.Game.Resolution.SuspendedEffect is { RecipeKey: DredgeRules.RecipeKey } frame &&
             frame.ControllerId == player.Id && frame.SourceId == choice.SourceId ||
          player.Game.IdEntityDic.TryGetValue(choice.SourceId, out var source) && source.Card.Id == "TSC_030");
 

@@ -234,6 +234,7 @@ internal static partial class TurnValueExperiment
             foreach (int id in ids) known.IdEntityDic[id].NativeTags.Remove(DiscoverRealRules.BoundEntity);
             FairBotState.BindDeckOffers(known.CurrentPlayer, ids.Select(id => (id, false)).ToList(),
                 new(), new(), new(), new Random(5));
+            var otherSeat = new HashSet<string>();
             for (int i = 0; i < ids.Length; i++)
             {
                 var slot = (Minion)world.CurrentPlayer.DeckZone[i];
@@ -256,10 +257,107 @@ internal static partial class TurnValueExperiment
                     var last = AutoSearchTasks(again).OfType<ChooseTask>().Single().Choices.Single();
                     Require(again.FingerprintGame.IdEntityDic[last].Card.Id == expected && expected != slot.Card.Id,
                         "Dredge changed which original map residence survived.");
+                    Reopen(ids[i], expected);
                 }
                 var attack = AutoSearchTasks(next).First(t => t.Source?.Card.Id == "TSC_030t2" && t.Target?.Id == target.Id);
                 var drawn = next.ApplyLegal(BotAction.From(attack)).FingerprintGame.CurrentPlayer.HandZone.Last();
                 Require(drawn.Id == slot.Id && drawn.Cost == i, "The claw drew the wrong duplicate.");
+                if (!retained && size == 4)
+                {
+                    var live = game.CloneExact(history: false);
+                    Apply(live, ChooseTask.Pick(live.CurrentPlayer, ids[i]));
+                    var loaded = Game.LoadSnapshot(live.SaveSnapshot());
+                    var fresh = FairChoiceTemplate(loaded, seat, FairTrace(loaded)).Instantiate(5);
+                    var top = fresh.FingerprintGame.CurrentPlayer.DeckZone.TopCard;
+                    Require(top is Minion m && m.Cost == i && m.AttackDamage == 10 + i && m.BaseHealth == 12 + i &&
+                        m.HasTaunt == (i == 1), "Dredge lost a displayed duplicate without a map or event log.");
+                }
+            }
+            if (retained) Require(otherSeat.Count == 1, "A private Dredge pick changed the other seat's input.");
+
+            void Reopen(int selected, string survivor)
+            {
+                var live = game.CloneExact(history: true);
+                var log = trace.ForkReplay();
+                var shown = (Minion)game.IdEntityDic[selected];
+                FairMove(live, log, t => t is ChooseTask c && c.Choices.Contains(selected));
+                var saved = live.SaveSnapshot();
+                var restored = Game.LoadSnapshot(saved);
+                var (input, events) = SrbEncode(restored, log, 3 - seat);
+                otherSeat.Add(JsonSerializer.Serialize(new { input, events }, AutoJson));
+                var other = FairChoiceTemplate(restored, 3 - seat, log).Instantiate(3).FingerprintGame;
+                Require(other.CurrentPlayer.DeckZone.All(c => c is Unknown) &&
+                    live.HistoryFacts.Query.Discoveries().Count() == game.HistoryFacts.Query.Discoveries().Count(),
+                    "Dredge revealed the deck or triggered a Discover.");
+                // 冷克隆只扰动暗区，展示和历史不变。搜索不能跟随实物、原先绑定或暗序。
+                var cold = live.CloneExact(history: false);
+                var deck = cold.CurrentPlayer.DeckZone;
+                var bottom = deck[0];
+                deck.SetEntity(0, deck[1]);
+                deck.SetEntity(1, bottom);
+                ((Minion)deck[0]).AttackDamage = 20;
+                foreach (var root in new[] { live, cold, restored })
+                {
+                    var template = FairChoiceTemplate(root, seat, log);
+                    foreach (int seed in new[] { 3, 5, 7, 11 })
+                    {
+                        var fresh = template.Instantiate(seed);
+                        CheckMap(fresh);
+                        Require(ids.All(id => !fresh.FingerprintGame.IdEntityDic.TryGetValue(id, out var previous) ||
+                            previous[DiscoverRealRules.BoundEntity] == 0), "A retired Dredge proxy kept its original binding.");
+                        var attack = AutoSearchTasks(fresh).First(t => t.Source?.Card.Id == "TSC_030t2" && t.Target?.Id == target.Id);
+                        var drawn = fresh.ApplyLegal(BotAction.From(attack)).FingerprintGame.CurrentPlayer.HandZone.Last();
+                        Require(drawn is Minion card && card.Card.Id == shown.Card.Id && card.Cost == shown.Cost &&
+                            card.AttackDamage == shown.AttackDamage && card.BaseHealth == shown.BaseHealth && card.HasTaunt == shown.HasTaunt,
+                            "A new root lost the owner's observed Dredge draw.");
+                    }
+                }
+                Require(saved.SequenceEqual(live.SaveSnapshot()), "Dredge reconstruction mutated the live game.");
+                var shuffled = live.CloneExact();
+                shuffled.CurrentPlayer.DeckZone.Shuffle();
+                CheckShuffled(shuffled);
+                FairMove(live, log, t => t.Source?.Card.Id == "TSC_030t2" && t.Target?.Id == target.Id);
+                var player = live.CurrentPlayer;
+                var top = player.HandZone.Last();
+                Require(top.Card.Id == shown.Card.Id, "The live claw missed the selected card.");
+                CheckMap(FairChoiceTemplate(live, seat, log).Instantiate(3));
+                var remaining = Generic.Draw(player);
+                Require(remaining.Card.Id == survivor && Generic.ShuffleIntoDeck(player, player.Hero, player.HandZone.Remove(remaining)),
+                    "Failed to draw and shuffle back the last surviving offer.");
+                CheckExpired(Game.LoadSnapshot(live.SaveSnapshot()));
+
+                var automatic = game.CloneExact();
+                Require(automatic.AnswerAutonomous(new(automatic.CurrentPlayer.Choice.DecisionId,
+                    automatic.CurrentPlayer.Id, new[] { selected }), out _), "Automatic Dredge answer failed.");
+                CheckExpired(automatic);
+
+                void CheckExpired(Game current)
+                {
+                    var fresh = FairChoiceTemplate(current, seat, FairTrace(current)).Instantiate(3);
+                    var play = AutoSearchTasks(fresh).First(t => t.Source?.Id == held);
+                    Require(fresh.ApplyLegal(BotAction.From(play)).FingerprintGame.CurrentPlayer.Choice == null,
+                        "An expired or unobserved Dredge restored a private map choice.");
+                }
+
+                void CheckShuffled(Game current)
+                {
+                    var template = FairChoiceTemplate(current, seat, log);
+                    var worlds = new[] { 3, 5, 7, 11, 13, 17 }.Select(template.Instantiate).ToArray();
+                    Require(worlds.Any(w => w.FingerprintGame.CurrentPlayer.DeckZone.TopCard.Card.Id == survivor),
+                        "Dredge pinned a card after shuffling.");
+                    foreach (var fresh in worlds) CheckMap(fresh);
+                }
+
+                void CheckMap(FairBotState fresh)
+                {
+                    var play = AutoSearchTasks(fresh).First(t => t.Source?.Id == held);
+                    var follow = fresh.ApplyLegal(BotAction.From(play));
+                    var picks = AutoSearchTasks(follow).OfType<ChooseTask>().ToArray();
+                    Require(picks.Length == 1 && follow.FingerprintGame.IdEntityDic[picks[0].Choices.Single()].Card.Id == survivor,
+                        "A fresh Dredge root lost the surviving map offer or restored an expired residence.");
+                    var delivered = follow.ApplyLegal(BotAction.From(picks[0])).FingerprintGame.CurrentPlayer;
+                    Require(delivered.HandZone.Last().Card.Id == survivor, "The surviving map offer drew another card.");
+                }
             }
         }
 

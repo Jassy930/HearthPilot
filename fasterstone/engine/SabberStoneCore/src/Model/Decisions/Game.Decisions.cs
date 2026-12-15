@@ -147,6 +147,9 @@ namespace SabberStoneCore.Model
                         // 挂起的选择直接续接效果，绕过了 Process 的外部动作边界。
                         ReplayedFromHistoryCount = null;
                         PowerHistory?.Last.Clear();
+                        // 只记玩家确认的探底。自动结算没有把这些候选展示给玩家。
+                        if (frame.RecipeKey == Actions.DredgeRules.RecipeKey && !HistoryFacts.IsProjected)
+                            foreach (int id in choice.Choices) IdEntityDic[id].NativeTags[Actions.DredgeRules.PickedAt] = 0;
                     }
                     owner.NumOptionsPlayedThisTurn++;
                     if (SpellCompletion != null)

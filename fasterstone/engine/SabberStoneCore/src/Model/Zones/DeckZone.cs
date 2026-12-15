@@ -191,6 +191,7 @@ namespace SabberStoneCore.Model.Zones
 
 		public void Shuffle()
 		{
+			Actions.DredgeRules.ForgetTop(Controller);
 			OwnSlots();
 			Game.NoteMutation();
 			int n = _count;

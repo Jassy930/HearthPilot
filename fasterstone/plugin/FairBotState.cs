@@ -19,6 +19,7 @@ using SabberStoneCore.Model.Entities;
 using SabberStoneCore.Tasks.PlayerTasks;
 #if ENGINE_SOURCE
 using DiscoverRealRules = SabberStoneCore.Actions.DiscoverRealRules;
+using DredgeRules = SabberStoneCore.Actions.DredgeRules;
 using PayloadRules = SabberStoneCore.Actions.PayloadRules;
 using PayloadPolicy = SabberStoneCore.Actions.PayloadPolicy;
 using SabberStoneCore.Model.Rewind;
@@ -1472,6 +1473,30 @@ public sealed class FairBotState
                     foreach (var branch in kept.ChooseOnePlayables ?? Array.Empty<IPlayable>())
                         if (branch != null) visibleOffboard.Add(branch.Id);
                 }
+        // 探底属于本人选择，不产生发现事实。只用展示代理解释对应的匿名离库，不回查原件。
+        Dictionary<long, string> dredged = null;
+        int knownTop = 0;
+        if (!exact)
+            foreach (var offer in copyChooser.SetasideZone)
+            {
+                if (!offer.NativeTags.TryGetValue(DredgeRules.PickedAt, out int at)) continue;
+                offer.NativeTags.Remove(DredgeRules.PickedAt);
+                offer.NativeTags.Remove(DiscoverRealRules.BoundEntity);
+                if (at == 0 || options?.MaterializeOwnDeckTriggers != true ||
+                    offer[SabberStoneCore.Actions.Generic.PrivateDecisionOfferTag] != owner ||
+                    DiscoverRealRules.VisibleBase(offer.Card) is not { } shown) continue;
+                (dredged ??= new Dictionary<long, string>())[Math.Abs(at)] = shown.Id;
+                if (at < 0 || directDeckChoice || ownDeckOffers != null || copyChooser.DeckZone.DrawWithRandom) continue;
+                var history = copy.HistoryFacts.Query;
+                var last = history.Events<ResidenceChangedFact>(history.ThisTurn)
+                    .LastOrDefault(m => m.ControllerId == copyChooser.Id && m.Zone == EngineZone.DECK);
+                // 无出入记录的改序也可能由打出或施放触发，不能检查实物顶牌来猜是否还有效。
+                if (last is not { Entered: true } || last.Sequence != at + 1L ||
+                    history.Events<HistoryCardFact>(history.ThisTurn).Any(f => f.Sequence > last.Sequence && f is CardPlayedFact or SpellCastFact)) continue;
+                knownTop = offer.Id;
+                visibleOffboard.Add(knownTop);
+                ownDeckOffers = new List<(int, bool)> { (knownTop, false) };
+            }
         // 选图时本人已经看过另外两张，打出所选手牌后仍要用原候选结算。
         if (copyChooser.AppliedEnchantments != null)
             foreach (var effect in copyChooser.AppliedEnchantments)
@@ -1504,7 +1529,7 @@ public sealed class FairBotState
                     offer.NativeTags.Remove(DiscoverRealRules.BoundEntity);
                     offer.NativeTags.Remove(DiscoverRealRules.Residence);
                     offer.NativeTags.Remove(DiscoverRealRules.WatchedDefinition);
-                    if (options?.MaterializeOwnDeckTriggers == true && StillInDeck(copyChooser, effect, offer))
+                    if (options?.MaterializeOwnDeckTriggers == true && StillInDeck(copyChooser, effect, offer, dredged))
                         (ownDeckOffers ??= new List<(int, bool)>()).Add((id, true));
                 }
             }
@@ -1905,7 +1930,7 @@ public sealed class FairBotState
                 var random = new Random(seed);
 #if ENGINE_SOURCE
                 if (ownDeckOffers != null)
-                    BindDeckOffers(bot, ownDeckOffers, slots, samples, sampledOrigins, random);
+                    BindDeckOffers(bot, ownDeckOffers, slots, samples, sampledOrigins, random, knownTop);
 #endif
                 while (samples.Count < slots.Count) samples.Add(default);
                 for (int i = samples.Count - 1; i > 0; i--) {
@@ -2000,7 +2025,7 @@ public sealed class FairBotState
         }
     }
 #if ENGINE_SOURCE
-    private static bool StillInDeck(EngineController player, Enchantment map, IPlayable offer)
+    private static bool StillInDeck(EngineController player, Enchantment map, IPlayable offer, Dictionary<long, string> dredged)
     {
         // 只看选择后已投影的离库记录。匿名离库或同名抽取后无法保证原候选还在。
         var history = player.Game.HistoryFacts.Query;
@@ -2008,6 +2033,11 @@ public sealed class FairBotState
         {
             if (move.ControllerId != player.Id || move.Zone != EngineZone.DECK || move.Entered ||
                 move.Sequence <= map[DiscoverRealRules.Residence]) continue;
+            if (dredged != null && dredged.TryGetValue(move.Sequence, out string selected))
+            {
+                if (DiscoverRealRules.VisibleBase(offer.Card) is not { } displayed || selected == displayed.Id) return false;
+                continue;
+            }
             if (move.EntityId == 0 || !player.Game.IdEntityDic.TryGetValue(move.EntityId, out var shown) ||
                 shown.Zone != player.HandZone && shown.Zone != player.GraveyardZone && shown.Zone != player.BoardZone ||
                 shown.Card.Id == offer.Card.Id) return false;
@@ -2017,7 +2047,7 @@ public sealed class FairBotState
 
     internal static void BindDeckOffers(EngineController player, List<(int Id, bool Retained)> offers,
         List<(int Id, int Position)> slots, List<(string Definition, bool Original)> samples,
-        Dictionary<int, bool> origins, Random random)
+        Dictionary<int, bool> origins, Random random, int knownTop = 0)
     {
         var game = player.Game;
         var deck = player.DeckZone;
@@ -2049,14 +2079,15 @@ public sealed class FairBotState
             {
                 // 探底按展示次序对应底部三格，其余候选在模拟牌库中无放回分配。
                 int index;
-                if (dredge && !retained)
+                if (id == knownTop || dredge && !retained)
                 {
-                    index = slots.FindIndex(s => s.Position == i);
+                    int position = id == knownTop ? deck.Count - 1 : i;
+                    index = slots.FindIndex(s => s.Position == position);
                     if (index < 0)
                     {
                         // 已展示的牌不在匿名槽中，只能复用对应位置的同一牌面。
-                        if (i < deck.Count && SameDisplay(deck.ReadSlot(i), offer))
-                            offer[DiscoverRealRules.BoundEntity] = deck.ReadSlot(i).Id;
+                        if (id != knownTop && position < deck.Count && SameDisplay(deck.ReadSlot(position), offer))
+                            offer[DiscoverRealRules.BoundEntity] = deck.ReadSlot(position).Id;
                         continue;
                     }
                 }
@@ -2074,6 +2105,7 @@ public sealed class FairBotState
                 bound = slot.Id;
                 DiscoverRealRules.CopyDisplay(game.IdEntityDic[bound], offer);
             }
+            if (id == knownTop) continue;
             offer[DiscoverRealRules.BoundEntity] = bound;
             if (!retained) continue;
             offer[DiscoverRealRules.WatchedDefinition] = offer.Card.AssetId;
