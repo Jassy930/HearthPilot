@@ -228,7 +228,7 @@ def model_metadata(policy, actual):
 def bench(args, label, policy, pools, env):
     expected = info = None
     if args.reference:
-        with server(args.reference, policy, env) as (_, port, rpc):
+        with server(args.reference, policy, env | {"HEARTHPILOT_DECK_GRAPHS": "0"}) as (_, port, rpc):
             info = control_rpc(port, "vocab", slot=0)
             cases = prepare(pools, args.rollout, info)
             expected = reference(cases, rpc)
@@ -253,7 +253,7 @@ def bench(args, label, policy, pools, env):
         readings = [int(line.split(",")[1]) for line in log if line.startswith(f"{pid},")]
     if not readings:
         raise RuntimeError("未采集到本次推理服务的进程显存")
-    return dict(model=label, metadata=metadata,
+    return dict(model=label, metadata=metadata, requested_deck_graphs=env.get("HEARTHPILOT_DECK_GRAPHS") == "1",
                 reference="external" if args.reference else "self", sampled_peak_mib=max(readings),
                 samples=len(readings), startup_ms=startup, cases=results)
 

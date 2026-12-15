@@ -153,3 +153,18 @@ def test_public_preprocess(tmp_path):
                 bench.model_metadata(policy, info)
         else:
             assert bench.model_metadata(policy, info)["public_history"] == "turns"
+
+
+def test_reference_disables_deck_graphs(monkeypatch):
+    from types import SimpleNamespace
+
+    env = {"HEARTHPILOT_DECK_GRAPHS": "1", "CUDA_VISIBLE_DEVICES": "0"}
+
+    def reference(binary, policy, child):
+        assert binary == "baseline" and child == env | {"HEARTHPILOT_DECK_GRAPHS": "0"}
+        raise RuntimeError("checked")
+
+    monkeypatch.setattr(bench, "server", reference)
+    with pytest.raises(RuntimeError, match="checked"):
+        bench.bench(SimpleNamespace(reference="baseline"), "C", None, {}, env)
+    assert env["HEARTHPILOT_DECK_GRAPHS"] == "1"

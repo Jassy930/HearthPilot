@@ -6,8 +6,10 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include <condition_variable>
+#include <cstdlib>
 #include <deque>
 #include <iostream>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -146,7 +148,7 @@ static string control(string command, const string& vocab, const Engine& engine)
     if (command == R"({"op":"stats"})") {
         ostringstream out;
         out << R"({"rows":)" << engine.rows << R"(,"batches":)" << engine.batches
-            << R"(,"graphs":)" << engine.cache.size() << R"(,"ties":)" << engine.ties
+            << R"(,"graphs":)" << engine.cache.size() + engine.graph_count << R"(,"ties":)" << engine.ties
             << R"(,"fallback":)" << engine.fallback << '}';
         return out.str();
     }
@@ -163,6 +165,8 @@ int main(int argc, char** argv) try {
     model.eval();
     wire::Masks masks(meta.at("preprocess").empty() ? "3 none " + meta.at("eot_v3") : meta.at("preprocess"));
     Engine engine{std::move(model), masks, {}};
+    if (auto* value = getenv("HEARTHPILOT_DECK_GRAPHS"))
+        engine.enable_deck_graphs = string_view(value) == "1";
     if (meta.at("vocab.json").empty() || !engine.model.find_method("values"))
         throw runtime_error("Missing model metadata or values method, re-export policy.pt");
     if (masks.deck_context != bool(engine.model.find_method("encode_decks")))

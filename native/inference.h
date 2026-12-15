@@ -4,8 +4,12 @@
 #include <ATen/cuda/CUDAGraph.h>
 #include <c10/cuda/CUDAGuard.h>
 #include <torch/script.h>
+#include <atomic>
+#include <deque>
 #include <map>
 #include <mutex>
+#include <optional>
+#include <tuple>
 
 namespace inference {
 using wire::Row;
@@ -53,7 +57,7 @@ struct Batch {
     at::Tensor host, device, result;
     at::cuda::CUDAGraph graph;
 
-    Batch(torch::jit::Module& model, Shape s, bool capture)
+    Batch(torch::jit::Module& model, Shape s, bool capture, bool context = false)
         : shape(s), forward(model.get_method(s.actions ? "forward" : "values")) {
         auto fields = [&](auto add) {
             add("dense", at::kFloat, {128});
@@ -68,6 +72,10 @@ struct Batch {
             add("tok_comp_ids", at::kLong, {s.tokens, 6});
             add("tok_comp_roles", at::kLong, {s.tokens, 6});
             add("tok_mask", at::kBool, {s.tokens});
+            if (context) {
+                add("start_rows", at::kLong, {});
+                add("event_counts", at::kFloat, {32});
+            }
             if (s.history >= 0) {
                 add("ev_src", at::kLong, {s.history});
                 add("ev_tgt", at::kLong, {s.history});
@@ -108,8 +116,9 @@ struct Batch {
         graph.capture_end();
     }
 
-    void run() {
+    void run(bool packed_counts = false) {
         device.copy_(host, true);
+        if (packed_counts) gpu.at("event_counts").log1p_();
         result.copy_(forward({gpu}).toTensor(), true);
     }
 
@@ -170,6 +179,10 @@ struct Batch {
         pack(rows);
         if (replay) graph.replay();
         else run();
+        read(rows);
+    }
+
+    void read(Rows rows) {
         c10::cuda::getCurrentCUDAStream().synchronize();
         auto out = result.data_ptr<float>();
         for (Row* row : rows) {
@@ -205,7 +218,8 @@ struct Engine {
     torch::jit::Module model;
     const wire::Masks& masks;
     std::map<Shape, Batch> cache;
-    int64_t batches = 0, rows = 0, ties = 0, fallback = 0;
+    int64_t batches = 0, rows = 0, ties = 0;
+    std::atomic<int64_t> fallback{0};
     std::mutex capture{};
 
     using Deck = std::vector<int32_t>;
@@ -248,29 +262,93 @@ struct Engine {
         return {at::stack(memory), at::stack(masks)};
     }
 
+    bool enable_deck_graphs = false;
+    using DeckShape = std::tuple<Shape, int64_t, int64_t>;
+    std::map<DeckShape, Batch> deck_graphs{};
+    std::deque<DeckShape> recent{};
+    int graph_slots = 0;
+    std::atomic<size_t> graph_count{0};
+
+    auto deck_graph(const Shape& s, size_t count, int64_t width) {
+        DeckShape key{s, count, width};
+        auto it = deck_graphs.find(key);
+        bool replay = it != deck_graphs.end();
+        // 仅对反复出现的原尺寸录图。此前的普通请求已预热，不额外跑模型。
+        if (!replay && deck_graphs.size() < 24 && s.tokens <= 64 && s.actions <= 64 &&
+            s.deck <= 64 && s.played <= 64 && width <= 64) {
+            int slots = s.rows * std::max({s.tokens, s.actions, s.deck, s.played, int(width)});
+            if (graph_slots + slots <= 65536 && std::count(recent.begin(), recent.end(), key) >= 4) {
+                it = deck_graphs.try_emplace(key, model, s, false, true).first;
+                graph_slots += slots;
+            }
+        }
+        recent.push_back(key);
+        if (recent.size() > 8) recent.pop_front();
+        return std::pair{it == deck_graphs.end() ? nullptr : &it->second, replay};
+    }
+
     void predict_exact(Rows batch) {
         // CUDA 全局录图期间，另一条流不能分配内存或同步。
         std::lock_guard lock(capture);
-        Batch input(model, Shape(batch, masks.history), false);
-        if (masks.deck_context) {
-            // 与训练保持相同的去重顺序和填充长度。批内索引仅用于取回本人牌表的表示。
-            std::map<Deck, int64_t> decks;
-            int64_t width = 0, n = batch.size();
-            auto indices = at::empty({n}, at::kLong);
-            auto events = at::empty({n, 32}, at::kFloat);
-            for (int64_t i = 0; i < n; ++i) {
-                auto& row = *batch[i];
-                indices.data_ptr<int64_t>()[i] = decks.try_emplace(row.starting, decks.size()).first->second;
-                width = std::max(width, int64_t(row.starting.size() / 4));
-                std::copy_n(row.event_counts.begin(), 32, events.data_ptr<float>() + 32 * i);
-            }
-            auto [memory, mask] = encode_decks(decks, width);
+        Shape s(batch, masks.history);
+        if (!masks.deck_context) return Batch(model, s, false).predict(batch, false);
+
+        // 起始牌表按照首次出现的顺序去重。BF16 归约和动作头保留实际形状。
+        std::map<Deck, int64_t> decks;
+        int64_t width = 0;
+        auto indices = at::empty({s.rows}, at::kLong);
+        auto* index = indices.data_ptr<int64_t>();
+        for (auto* row : batch) {
+            *index++ = decks.try_emplace(row->starting, decks.size()).first->second;
+            width = std::max(width, int64_t(row->starting.size() / 4));
+        }
+        auto [memory, mask] = encode_decks(decks, width);
+        auto fill_counts = [&](at::Tensor events) {
+            auto* dst = events.data_ptr<float>();
+            for (auto* row : batch) dst = std::copy_n(row->event_counts.begin(), 32, dst);
+        };
+        if (!enable_deck_graphs || masks.history) {
+            fallback += batch.size();
+            Batch input(model, s, false);
+            auto events = at::empty({s.rows, 32}, at::kFloat);
+            fill_counts(events);
             input.gpu.insert("start_memory", memory);
             input.gpu.insert("start_mask", mask);
             input.gpu.insert("start_rows", indices.to(at::kCUDA));
             input.gpu.insert("event_counts", events.to(at::kCUDA).log1p());
+            return input.predict(batch, false);
         }
-        input.predict(batch, false);
+
+        auto [cached, replay] = deck_graph(s, decks.size(), width);
+        std::optional<Batch> cold;
+        Batch& input = cached ? *cached : cold.emplace(model, s, false, true);
+        input.pack(batch);
+        input.cpu.at("start_rows").copy_(indices);
+        fill_counts(input.cpu.at("event_counts"));
+        // 牌表内容和行号每批都可能变化，图不得引用已被淘汰的静态编码。
+        auto bind = [&](const char* name, const at::Tensor& src) {
+            if (!cached) input.gpu.insert(name, src);
+            else {
+                if (!replay) input.gpu.insert(name, at::empty_like(src));
+                input.gpu.at(name).copy_(src, true);
+            }
+        };
+        bind("start_memory", memory);
+        bind("start_mask", mask);
+        if (!replay) {
+            if (cached) {
+                c10::cuda::getCurrentCUDAStream().synchronize();
+                input.graph.capture_begin();
+            }
+            input.run(true);
+            if (cached) {
+                input.graph.capture_end();
+                ++graph_count;
+            }
+        }
+        if (cached) input.graph.replay();
+        input.read(batch);
+        if (!cached) fallback += batch.size();
     }
 
     // 同批先放所有根，再按请求顺序放候选。每个候选只与自己的根做交叉注意力。
@@ -339,7 +417,8 @@ struct Engine {
             rows += batch.size();
             Shape s(batch, masks.history);
             if (masks.deck_context || masks.previous || !s.bucket(policy)) {
-                fallback += batch.size();
+                // 多牌组要等异步合批结束后才知道是否有对应的图。
+                if (!masks.deck_context) fallback += batch.size();
                 exact(batch);
                 continue;
             }
