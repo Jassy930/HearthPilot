@@ -95,8 +95,7 @@ namespace SabberStoneCore.Actions
         public static int Amount(IPlayable source, int amount, Controller modifiers = null)
         {
             var owner = modifiers ?? source.Controller;
-            int doubles = owner.ControllerAuraEffects[GameTag.SPELL_HEALING_DOUBLE];
-            if (source is HeroPower && owner.Hero.Weapon?.Card.Id == "TIME_890t") doubles--;
+            int doubles = owner.ControllerAuraEffects[source is HeroPower ? GameTag.HERO_POWER_DOUBLE : GameTag.SPELL_HEALING_DOUBLE];
             int value = DamageArithmetic.Add(amount, Bonus(owner));
             if ((source is Spell || source is HeroPower) && doubles > 0) value = DamageArithmetic.Double(value, doubles);
             if (owner.ControllerAuraEffects[GameTag.ALL_HEALING_DOUBLE] > 0)
