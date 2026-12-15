@@ -85,6 +85,12 @@ namespace SabberStoneCore.Actions
         {
             var c = card.Controller; var game = c.Game;
             if (game.State == State.COMPLETE) return false;
+            if (card is Unknown && game.HistoryFacts.IsProjected && card.Zone == c.DeckZone)
+            {
+                // 匿名牌也占一次牌库尝试。只移出该槽，不能猜测它的类型、效果或结算区域。
+                c.SetasideZone.Add(c.DeckZone.Remove(card));
+                return false;
+            }
             if ((card is Minion || card is BoardObject) && c.BoardZone.IsFull)
             {
                 if (drawWhenFull && card.Zone == c.DeckZone) Generic.Draw(c, card);
