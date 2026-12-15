@@ -921,12 +921,16 @@ internal static partial class TurnValueExperiment
         Check("TIME_707", countered: true);
         Check("TIME_707");
         Check("EDR_873");
+        Check("EDR_873", watfinSeat: 1);
+        Check("EDR_873", watfinSeat: 2);
 
-        static void Check(string id, bool countered = false)
+        static void Check(string id, bool countered = false, int watfinSeat = 0)
         {
             var deck = Enumerable.Repeat("CS2_182", 12).Concat(Enumerable.Repeat("CS2_029", 5))
                 .Concat(Enumerable.Repeat("CS2_004", 6)).ToArray();
             var game = FairFixture(CardClass.DRUID, deck);
+            var trace = watfinSeat == 2 ? FairTrace(game) : null;
+            if (watfinSeat == 2) FairMove(game, trace, t => t is EndTurnTask);
             var p = game.CurrentPlayer;
             p.BaseMana = 10;
             if (countered)
@@ -934,30 +938,41 @@ internal static partial class TurnValueExperiment
                 var secret = Entity.FromCard(p.Opponent, Cards.FromId("EX1_287"), zone: p.Opponent.SecretZone);
                 secret.Card.Power.Trigger.Activate(secret);
             }
-            var source = Add(p, id, Zone.HAND);
-            var trace = FairTrace(game);
-            var root = SrbFair(game, 1, 37, trace.Ledger(1));
-            var consume = SrbFair(game, 1, 37, trace.Ledger(1));
+            IPlayable source = Add(p, watfinSeat == 0 ? id : "JAIL_EVENT_100", Zone.HAND);
+            trace ??= FairTrace(game);
+            if (watfinSeat != 0)
+            {
+                game.SetRandomSeed(73);
+                FairMove(game, trace, t => t.Source == source);
+                source = p.Choice.Choices.Select(i => game.IdEntityDic[i]).Single(x => x.Card.Id == WatfinAnswer);
+                Require(AutoCardId(source) == id, "Expected Watfin to offer Envoy of the Glade.");
+                FairMove(game, trace, t => t is ChooseTask pick && pick.Choices.Contains(source.Id));
+            }
+            int seat = p.PlayerId, count = p.DeckZone.Count;
+            var root = SrbFair(game, seat, 37, trace.Ledger(seat));
+            var consume = SrbFair(game, seat, 37, trace.Ledger(seat));
             var move = BotAction.From(Legal(game, 0).First(t => t.Source == source));
             FairMove(game, trace, t => t.Source == source);
             var expected = AutoCounts(deck.Skip(countered ? 4 : id == "TIME_707" ? deck.Length : 12));
-            Require(p.DeckZone.Count == 19 && p.DeckZone.Count(c => c.Card.Id == "CS2_182") == (countered ? 8 : 0),
+            Require(count == (seat == 1 ? 19 : 18) && p.DeckZone.Count == count &&
+                p.DeckZone.Count(c => c.Card.Id == "CS2_182") == (countered ? 8 : 0),
                 $"{id}: replacement precondition.");
-            Require(SrbEncode(game, trace, 1).State.OwnDeck.SequenceEqual(expected), $"{id}: live replacement.");
-            var template = FairBotState.CreateTemplate(game, 1, DeckStyle.Control,
+            Require(SrbEncode(game, trace, seat).State.OwnDeck.SequenceEqual(expected), $"{id}: live replacement.");
+            var template = FairBotState.CreateTemplate(game, seat, DeckStyle.Control,
                 new FairOptions { TrackOwnDeck = true, RemoveOpponentSecrets = true,
-                    MaterializeOwnDeckTriggers = true, Observations = trace.Ledger(1) });
-            foreach (var view in new[] { template.Instantiate(37), template.Instantiate(53), SrbFair(game, 1, 53, trace.Ledger(1)) })
+                    MaterializeOwnDeckTriggers = true, Observations = trace.Ledger(seat) });
+            foreach (var view in new[] { template.Instantiate(37), template.Instantiate(53), SrbFair(game, seat, 53, trace.Ledger(seat)) })
             {
                 Require(EncodeOwnDeck(view.Facts.OwnDeckKnowledge, true).SequenceEqual(expected), $"{id}: sampled replacement.");
                 if (id == "EDR_873")
-                    Require(view.FingerprintGame.Player1.DeckZone.Count(c => c.Card.Class == CardClass.DRUID) == 8,
+                    Require(Seat(view.FingerprintGame, seat).DeckZone.Count(c => c.Card.Class == CardClass.DRUID) ==
+                        count - expected.Sum(c => c.Count),
                         "EDR_873: failed to materialize the sampled world.");
             }
             if (countered) return; // 公开视角的搜索移除了未知奥秘。
             foreach (var view in new[] { root.ApplyLegal(move), consume.ApplyConsumable(move, true) })
                 Require(EncodeOwnDeck(view.Facts.OwnDeckKnowledge, true).SequenceEqual(expected), $"{id}: simulated replacement.");
-            Require(root.Facts.OwnDeckKnowledge.Values.Sum() == 19, $"{id}: changed root.");
+            Require(root.Facts.OwnDeckKnowledge.Values.Sum() == count, $"{id}: changed root.");
             if (id == "TIME_707")
             {
                 SabberStoneCore.Actions.Generic.Draw(p);
