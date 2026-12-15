@@ -126,10 +126,38 @@ class ProbeTests(unittest.TestCase):
         g.update(Winner=2, Turns=7)
         groups = next(select(g, Counter(), sequences=True))[2]
         self.assertEqual(groups["played_next_turn"], {2})
+        self.assertEqual(groups["observed_hold"], {4})
         self.assertNotIn("observed_combo_setup", groups)
         self.assertNotIn("observed_win_chain", groups)
         g["Steps"].insert(0, dict(step, ChosenIdx=2))
-        self.assertFalse(any("played_next_turn" in row[2] for row in select(g, Counter(), sequences=True)))
+        self.assertFalse(any({"played_next_turn", "observed_hold"} & row[2].keys()
+                             for row in select(g, Counter(), sequences=True)))
+
+    def test_paired_decisions_weight_rows_and_cluster_both_seats_by_seed(self):
+        def model():
+            config = auto.AutoConfig(sem_dim=8, emb_dim=8, d_model=16, n_heads=2, ffn_dim=32, history_layers=1,
+                                     state_layers=1, policy_hidden=16, value_hidden=16, history_mode="none",
+                                     mask_eot_dead_features=True, eot_mask_version=3)
+            return auto.AutoStoneNet(3, config), {}, {}
+
+        models = {"base": model(), "student": model()}
+        with self.assertRaisesRegex(ValueError, "reference"):
+            Probe(models, reference="missing")
+        probe = Probe(models, reference="base")
+        self.assertTrue(all(m.config.mask_hand_age and not m.training for m, _, _ in models.values()))
+        group = "observed_clear"
+        probe.examples[group] = {}
+        for seed, hit in ((10, True), (10, True), (20, False)):
+            probe.results[group].append((seed, True, False, dict(base=(False, .25, None),
+                                                              student=(hit, .75 if hit else .25, None))))
+        result = probe.report()["segments"][group]
+        self.assertEqual((result["rows"], result["seeds"]), (3, 2))
+        diff = result["paired"]["student"]
+        self.assertAlmostEqual(diff["top_rate"]["mean"], 2 / 3)
+        self.assertAlmostEqual(diff["top_rate"]["ci95"][0], 2 / 3 - 1.96 * 4 / 9)
+        self.assertAlmostEqual(diff["mass"]["mean"], 1 / 3)
+        probe.results[group].pop()
+        self.assertIsNone(probe.report()["segments"][group]["paired"]["student"]["top_rate"]["ci95"])
 
     @torch.inference_mode()
     def test_training_equivalence_and_prefix_only(self):

@@ -14,13 +14,14 @@ import torch
 from check_matchups import offline_rollout_shards, read_shard
 from deck_pool import read_holdout, read_plan
 from distill_data import data_files
+from eval_opponent import paired_gain
 from multideck import add_context, deck_tokens, public_kind
 import train_autostone as auto
 
 
 SEGMENTS = ("face_attack", "observed_finish", "search_cap", "pass_with_mana", "coin", "search_gap",
             "observed_clear", "observed_win_chain", "observed_combo_setup", "observed_three_cards",
-            "played_next_turn")
+            "played_next_turn", "observed_hold")
 
 
 @cache
@@ -72,6 +73,9 @@ def sequence_sets(game):
             later = following.get(seat, set()) - cards
             labels[i]["played_next_turn"] = {j for j, a in enumerate(actions)
                                             if a["ActionType"] == 0 and a.get("SourceCardId") in later}
+            # 同一个状态也记录实选结束回合的概率，区别于立即打出那张牌或改做其他行动。
+            if labels[i]["played_next_turn"]:
+                labels[i]["observed_hold"] = {steps[i]["ChosenIdx"]}
         following[seat] = cards
     return labels
 
@@ -203,11 +207,17 @@ def predict(model, inputs):
 
 
 class Probe:
-    def __init__(self, models, device="cpu"):
+    def __init__(self, models, device="cpu", *, reference=None):
         self.models = models
         self.device = device
-        for model, _, _ in models.values():
-            model.to(device)
+        self.reference = reference
+        if reference is not None:
+            if reference not in models or len(models) < 2:
+                raise ValueError("Expected a named reference and at least one other model")
+            prepare_public_models(models, device)
+        else:
+            for model, _, _ in models.values():
+                model.to(device)
         self.seeds = set()
         self.coverage = Counter(games=0, forced=0, multi=0, no_search=0, zero_visits=0, one_visited=0,
                                 two_or_more_visited=0, post_mulligan=0, opening_draw=0, missing_openings=0)
@@ -279,8 +289,21 @@ class Probe:
                 result["models"][name] = dict(top_in_set=sum(hits), mean_mass=float(np.mean(mass)),
                                               top_visited=len(visited),
                                               visited_gap=float(np.mean(visited)) if visited else None)
+            if self.reference is not None:
+                _, cluster = np.unique([r[0] for r in rows], return_inverse=True)
+                result["paired"] = {}
+                for name in self.models:
+                    if name == self.reference:
+                        continue
+                    diff = np.array([[float(pred[name][i]) - pred[self.reference][i] for i in (0, 1)]
+                                     for _, _, _, pred in rows])
+                    result["paired"][name] = dict(top_rate=paired_gain(diff[:, 0], cluster),
+                                                  mass=paired_gain(diff[:, 1], cluster))
             segments[group] = result
-        return dict(seeds=len(self.seeds), coverage=dict(self.coverage), opening=opening, segments=segments)
+        report = dict(seeds=len(self.seeds), coverage=dict(self.coverage), opening=opening, segments=segments)
+        if self.reference is not None:
+            report.update(reference=self.reference, mask_hand_age=True)
+        return report
 
 
 def load_models(specs, decks):
@@ -365,7 +388,9 @@ def run(args, probe_type=None):
     offsets = validation_offsets(args.data_index, args.offline_dirs, held) if getattr(args, "data_index", None) else None
     models = load_models(args.model, decks)
     def create():
-        return Probe(models, getattr(args, "device", "cpu")) if probe_type is None else probe_type(models, decks)
+        if probe_type is not None:
+            return probe_type(models, decks)
+        return Probe(models, getattr(args, "device", "cpu"), reference=getattr(args, "reference", None))
 
     probes = dict(validation=create())
     if held and not defer:
@@ -390,6 +415,7 @@ if __name__ == "__main__":
     add_holdout_options(parser)
     parser.add_argument("--per-dir", type=int, help="已校验分片，每目录每个集合取前 N 个种子的两座位")
     parser.add_argument("--model", action="append", default=[], help="NAME=CHECKPOINT，可重复。省略时只统计轨迹")
+    parser.add_argument("--reference", help="以指定模型为参照，统一屏蔽手牌年龄，按种子配对比较专项首选和概率")
     args = parser.parse_args()
     if args.per_dir is not None and args.per_dir < 1:
         parser.error("Expected positive --per-dir")
