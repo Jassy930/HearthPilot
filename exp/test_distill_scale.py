@@ -57,12 +57,9 @@ def test_single_collector_reuses_only_equivalent_public_inputs(case):
     torch.testing.assert_close(target(actual), target(expected), rtol=0, atol=0)
 
 
-@pytest.mark.parametrize("mode", ["exit", "distill"])
-def test_deferred_games_do_not_reach_training_or_validation(tmp_path, mode, capsys):
-    ckpt, index, held = (tmp_path / f for f in ("teacher.pt", "data.pt", "held.json"))
-    model = tiny(5, 43, mask_hand_age=True)
-    model.dense_mean.fill_(.75)
-    auto.save_checkpoint(ckpt, model, VOCAB)
+@pytest.fixture
+def held(tmp_path):
+    held = tmp_path / "held.json"
     held.write_text("[2, 20]")
     with (tmp_path / "rollout-0.jsonl").open("w") as stream:
         for seed in (1, 2, 3, 5, 10, 20):
@@ -70,6 +67,15 @@ def test_deferred_games_do_not_reach_training_or_validation(tmp_path, mode, caps
                 g = dict(sample(1.), Seed=seed, Seat=seat)
                 g["Steps"][0]["State"]["Dense128"][0] = seed
                 print(json.dumps(g), file=stream)
+    return held
+
+
+@pytest.mark.parametrize("mode", ["exit", "distill"])
+def test_deferred_games_do_not_reach_training_or_validation(tmp_path, held, mode, capsys):
+    ckpt, index = tmp_path / "teacher.pt", tmp_path / "data.pt"
+    model = tiny(5, 43, mask_hand_age=True)
+    model.dense_mean.fill_(.75)
+    auto.save_checkpoint(ckpt, model, VOCAB)
     data = SimpleNamespace(offline_dirs=[tmp_path], data_index=index, holdout_seeds=held, evaluate=None)
     train, val, test, _ = prepare_data(data, model)
     assert [[e.seed for e in part] for part in (train, val, test)] == [[1, 1, 3, 3, 5, 5], [10, 10], [2, 2, 20, 20]]
@@ -142,3 +148,27 @@ def test_resume_repairs_last_metrics_without_repeating_update(tmp_path):
             distill.main()
     assert (out / "final.pt").is_file()
     assert list(map(json.loads, metrics.read_text().splitlines())) == history
+
+
+def test_value_ft_excludes_both_seats_from_updates_and_selection(tmp_path, held):
+    init, out = tmp_path / "teacher.pt", tmp_path / "value"
+    auto.save_checkpoint(init, tiny(5, 43), VOCAB)
+    argv = ["train", "value-ft", "--device", "cpu", "--init", str(init), "--data-dirs", str(tmp_path), "--out", str(out),
+            "--epochs", "1", "--freeze-trunk", "--no-omniscient-critic", "--mask-hand-age",
+            "--holdout-seeds", str(held)]
+    read = auto.load_indexed_games
+    seen = []
+
+    def record(entries):
+        seen.extend(e.seed for e in entries)
+        return read(entries)
+
+    with patch.object(sys, "argv", argv), patch.object(auto, "load_indexed_games", record):
+        auto.main()
+    assert sorted(seen) == [1, 1, 3, 3, 5, 5, 10, 10, 10, 10]
+    row = json.loads((out / "value-ft-log.jsonl").read_text())
+    assert [row[k] for k in ("train_games", "val_games", "holdout_games")] == [6, 2, 4]
+    assert row["post_val_policy_kl"] == 0
+    held.write_text("[10,20]")
+    with patch.object(sys, "argv", argv), pytest.raises(ValueError, match="after holdout"):
+        auto.main()
