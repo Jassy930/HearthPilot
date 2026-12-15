@@ -1470,6 +1470,10 @@ public sealed class FairBotState
                     continue;
                 }
                 if (!own || card.Card.AssetId == 0) continue;
+                // 奇数地图用一个槽记录所选手牌，另两个槽记录本人见过的拒选项。
+                if (host is Enchantment map && map.Card.Id == "TLC_824e" && card[PayloadRules.Key] is 1 or 2
+                    && copyChooser.AppliedEnchantments?.Contains(map) == true)
+                    displayedPayloads.Add(id);
                 if ((host.Zone?.Type == EngineZone.HAND || host.Zone?.Type == EngineZone.PLAY
                     || host is Spell aura && SabberStoneCore.Actions.AuraSpellRules.IsActive(aura) && PayloadRules.SharedWith(card, owner)
                     || host is EngineWeapon && ReferenceEquals(host.Controller.Hero.Weapon, host))
