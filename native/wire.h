@@ -25,10 +25,10 @@ struct Masks {
         std::istringstream in(metadata);
         std::string mode;
         if (!(in >> version >> mode >> vocab >> events) || version < 0 || version > 3 || vocab <= 0 || events <= 0 ||
-                (mode != "none" && mode != "full" && mode != "prev_turns" && mode != "deck_v1"))
+                (mode != "none" && mode != "full" && mode != "prev_turns" && mode != "deck_v1" && mode != "deck_v2"))
             throw std::runtime_error("Export the V3 model with exp/export_native_policy.py");
-        deck_context = mode == "deck_v1";
-        history = mode == "full" || mode == "prev_turns";
+        deck_context = mode == "deck_v1" || mode == "deck_v2";
+        history = mode == "full" || mode == "prev_turns" || mode == "deck_v2";
         previous = mode == "prev_turns";
         for (auto* mask : {&global, &eot}) {
             mask->resize(vocab + 1);
@@ -86,6 +86,29 @@ struct Reader {
         }
     }
 
+    static void check_public_history(const Row& r, int n) {
+        constexpr std::array<int, 9> kinds{1, 2, 3, 4, 6, 7, 9, 12, 13};
+        auto visible = [&](int kind) { return std::ranges::find(kinds, kind) != kinds.end(); };
+        auto nonzero = [](auto value) { return std::bit_cast<uint32_t>(value) != 0; };
+        if (std::ranges::any_of(r.ev_src, nonzero) || std::ranges::any_of(r.ev_tgt, nonzero) ||
+            std::ranges::any_of(r.ev_delta, nonzero))
+            throw std::invalid_argument("Unexpected card or delta in public history");
+        int64_t total = 0;
+        for (int i = 0; i < 32; ++i) {
+            if (r.event_counts[i] && !visible(i % 16)) throw std::invalid_argument("Unexpected public event count");
+            total += r.event_counts[i];
+        }
+        // 计数覆盖整个可见前缀。超过窗口后只能逐类核对下界。
+        if (n != std::min<int64_t>(total, 256)) throw std::invalid_argument("Incomplete public history");
+        std::array<int, 32> seen{};
+        for (int i = 0; i < n; ++i) {
+            const auto* e = r.ev_meta.data() + 5 * i;
+            if (!visible(e[0]) || e[2] || e[3]) throw std::invalid_argument("Unexpected public event metadata");
+            int index = e[0] + 16 * e[1];
+            if (++seen[index] > r.event_counts[index]) throw std::invalid_argument("Inconsistent public event count");
+        }
+    }
+
     bool history(Row& r, Input input) {
         int n = count(256);
         if (masks.history) {
@@ -117,6 +140,7 @@ struct Reader {
         }
         if (masks.history) {
             read(r.ev_delta, n * 6);
+            if (masks.deck_context) check_public_history(r, n);
             if (masks.previous) {
                 while (n && r.ev_meta[n * 5 - 1] > last_opp) --n;
                 r.ev_src.resize(n);
@@ -270,7 +294,8 @@ public:
         int tag = reader.get<uint8_t>();
         op = tag & 0x7f;
         if (bool(tag & 0x80) != masks.deck_context || (masks.deck_context && op > 3))
-            throw std::invalid_argument("Policy and deck_v1 request do not match");
+            throw std::invalid_argument(masks.deck_context && masks.history ? "Policy and deck_v2 request do not match"
+                                                                            : "Policy and deck_v1 request do not match");
         if (reader.get<uint8_t>() != 0) throw std::invalid_argument("Only slot 0 is available");
         int n = reader.get<uint16_t>();
         if (op < 1 || op > 5 || (op == 1) != (n == 0))

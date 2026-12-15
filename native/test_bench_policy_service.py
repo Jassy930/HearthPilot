@@ -8,6 +8,7 @@ import pytest
 import torch
 
 import bench_policy_service as bench
+from autostone_gpu_server import FrameReader
 from check_multideck_policy import request
 
 
@@ -64,6 +65,44 @@ def test_branch_and_value():
         value.validate(out)
 
 
+def test_public_history(monkeypatch, tmp_path):
+    game = sample()
+    step = game["Steps"][0]
+    a, b = game["EventsSeat2"][:2]
+    a = a | dict(EventType=1, SourceCardId="secret", TargetCardId="secret", TargetSide=2, Delta6=[1.] * 6)
+    hidden = [a | {"EventType": k} for k in (0, 5, 8, 10, 11, 14, 15)]
+    prefix = [a] * 255 + hidden
+    rows = [(step, "O", prefix + [b, a]), (step, "O", prefix + [a, b])]
+    decks = {"O": ((1, 1, 0, 1),)}
+    monkeypatch.setattr(bench, "SIZES", (2,))
+    monkeypatch.setattr(bench, "load_decks", lambda *_: decks)
+    info = dict(vocab={"secret": 1}, history_mode="none", arch_version=3, use_deck_context=True, static_weights=True)
+    pools = {"Steps": rows}
+    legacy = bench.prepare(pools, tmp_path, info)["Steps", 2]
+    assert legacy[0].payload == legacy[1].payload and legacy[0].states == 1
+    info["history_mode"] = "public"
+    with pytest.raises(ValueError, match="public_history"):
+        bench.prepare(pools, tmp_path, info)
+    for mode in ("recent", "turns", "decay"):
+        info["public_history"] = mode
+        x, y = bench.prepare(pools, tmp_path, info)["Steps", 2]
+        assert x.payload[4:8] == b"\x83\0\x02\0"
+        assert x.payload != y.payload and x.states == y.states == 2
+        assert len(x.payload) - len(legacy[0].payload) == 2 * 256 * 37
+        reader = FrameReader(x.payload, 8)
+        for tail in ([6, 1], [1, 6]):
+            assert reader.count(200) == 1
+            reader.array("<i4", 4)
+            counts = reader.array("<i4", 32)
+            assert counts[17] == 256 and counts[22] == 1 and counts.sum() == 257
+            row = reader.state(128, 44, 6)
+            assert row["ev_meta"][:, 0].tolist() == [1] * 254 + tail
+            assert not any(row[k].any() for k in ("ev_src", "ev_tgt", "ev_delta"))
+            assert not row["ev_meta"][:, 2:4].any() and (row["ev_meta"][:, 4] == 3).all()
+            reader.actions(row)
+        assert reader.offset == len(x.payload)
+
+
 def test_measure(monkeypatch):
     pair = [bench.Query(bytes([k]), [0], 0, 1, 1) for k in (1, 2)]
     cases = {("EotSamples", 1): pair}
@@ -100,3 +139,17 @@ def test_model_metadata(tmp_path):
             assert meta[key] == variants.get(key)
         with pytest.raises(ValueError, match="与导出包不符"):
             bench.model_metadata(policy, info | {"token_init": "positions"})
+
+
+def test_public_preprocess(tmp_path):
+    policy = tmp_path / "policy.pt"
+    info = dict(history_mode="public", public_history="turns", use_deck_context=True)
+    for mode in ("deck_v1", "deck_v2"):
+        with ZipFile(policy, "w") as package:
+            package.writestr("policy/extra/vocab.json", json.dumps(info))
+            package.writestr("policy/extra/preprocess", f"3 {mode} 32 16 0 0")
+        if mode == "deck_v1":
+            with pytest.raises(ValueError, match="deck_v2"):
+                bench.model_metadata(policy, info)
+        else:
+            assert bench.model_metadata(policy, info)["public_history"] == "turns"
