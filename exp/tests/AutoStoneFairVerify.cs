@@ -13,6 +13,7 @@ internal static partial class TurnValueExperiment
         FairHiddenShuffle();
         FairOpponentPlays();
         FairImportedHistory();
+        FairDeckChanges();
         FairSearchHistory();
         Console.WriteLine("PASS AutoStone fair view: mulligan, hidden deck, opponent plays and branch history");
         return 0;
@@ -158,6 +159,53 @@ internal static partial class TurnValueExperiment
         Require(prefix.Length == 3 && imported.TurnStep == 3 && prefix[0].TargetCardId == "CS2_029" &&
             prefix[1].TargetCardId == "" && prefix[1].SourceCardId == "TLC_446t1" &&
             prefix[2].TargetCardId == "CS2_182", "Future history displaced the prefix or target masking crossed seats.");
+    }
+
+    private static void FairDeckChanges()
+    {
+        foreach (string id in new[] { "CORE_EX1_002", "BE_566", "TLC_514", "JAIL_225", "CATA_136" })
+            Check(id);
+        Check("JAIL_225", survives: true);
+
+        static void Check(string id, bool survives = false)
+        {
+            var game = FairFixture(CardClass.DRUID);
+            var p = game.CurrentPlayer;
+            p.BaseMana = 10;
+            var target = Add(p.Opponent, survives ? "CS2_182" : "CS2_231", Zone.PLAY);
+            var source = Add(p, id, Zone.HAND);
+            var trace = FairTrace(game);
+            var root = SrbFair(game, 1, 37, trace.Ledger(1));
+            var consume = SrbFair(game, 1, 37, trace.Ledger(1));
+            var kind = id == "CORE_EX1_002" ? PlayerTaskType.TRADE_CARD : PlayerTaskType.PLAY_CARD;
+            bool Select(PlayerTask t) => t.Source == source && t.PlayerTaskType == kind &&
+                (id != "JAIL_225" || t.ActionTarget == target);
+            var move = BotAction.From(Legal(game, 0).First(Select));
+            var branch = root.ApplyLegal(move);
+            consume = consume.ApplyConsumable(move, true);
+            FairMove(game, trace, Select);
+            var expected = Enumerable.Repeat("CS2_182", kind == PlayerTaskType.TRADE_CARD ? 25 : 26).ToList();
+            if (kind == PlayerTaskType.TRADE_CARD) expected.Add(id);
+            if (id == "JAIL_225" && !survives) expected.Add("CS2_231");
+            if (id is "BE_566" or "TLC_514")
+            {
+                int pick = p.Choice.Choices[0];
+                foreach (int offer in p.Choice.Choices)
+                    if ((offer == pick) == (id == "BE_566")) expected.Add(game.IdEntityDic[offer].Card.Id);
+                var answer = BotAction.From(ChooseTask.Pick(p, pick));
+                branch = branch.ApplyLegal(answer);
+                consume = consume.ApplyConsumable(answer, true);
+                FairMove(game, trace, t => t is ChooseTask choice && choice.Choices.Contains(pick));
+            }
+            var known = AutoCounts(expected);
+            Require(SrbEncode(game, trace, 1).State.OwnDeck.SequenceEqual(known), $"{id}: real deck observation.");
+            foreach (var view in new[] { branch, consume })
+                Require(EncodeOwnDeck(view.Facts.OwnDeckKnowledge, true).SequenceEqual(known) &&
+                    view.OwnDeckEncoding.SequenceEqual(known.SelectMany(c => new[] { Card.InternCardId(c.Id), c.Count })),
+                    $"{id}: simulated deck or endpoint encoding.");
+            Require(root.Facts.OwnDeckKnowledge.Single() is { Key: "CS2_182", Value: 26 },
+                $"{id}: a branch changed the root ledger.");
+        }
     }
 
     private static void FairSearchHistory()
