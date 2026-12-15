@@ -57,6 +57,13 @@ class ResumeTests(unittest.TestCase):
             with (patch.object(sys, "argv", argv + ["--collector", str(wrong)]),
                   self.assertRaisesRegex(ValueError, "saved with this round")):
                 distill.main()
+            # V3 自博弈输出只有 random.pt，不能拿另一个 C 的权重还原其搜索先验。
+            v3 = root / "v3"
+            v3.mkdir()
+            auto.save_checkpoint(v3 / "random.pt", tiny(5, 33), VOCAB)
+            with (patch.object(sys, "argv", argv + ["--offline-dirs", str(v3)]),
+                  self.assertRaisesRegex(ValueError, "saved with this round")):
+                distill.main()
             updated, _ = auto.load_checkpoint(out / "final.pt", "cpu")
             self.assertFalse(torch.equal(updated.pol_head2.weight, start.pol_head2.weight))
             self.assertTrue(torch.equal(updated.dense_mean, start.dense_mean))

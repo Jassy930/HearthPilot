@@ -2,7 +2,7 @@
 
 ## 2026-12-15 · 数据与口径
 
-采样基线为 `69465e8`，牌码解析为 `7f11da6`，训练与离线评估为 `719b5e6`，独立随机采样为 `d257146`。模型实验在 Linux x86-64、Ryzen 9 9950X3D、RTX 5090、Python 3.12.3、PyTorch 2.11.0+cu128 和 NumPy 2.5.4 上运行。以下时间为北京时间。运行限 1 至 2 个 CPU 核，低优先级。本线只执行离线训练、推理对照与随机自博弈，候选对战由主会话负责。
+采样基线为 `69465e8`，牌码解析为 `7f11da6`，训练与离线评估为 `719b5e6`，独立随机采样为 `d257146`。模型实验在 Linux x86-64、Ryzen 9 9950X3D、RTX 5090、Python 3.12.3、PyTorch 2.11.0+cu128 和 NumPy 2.5.4 上运行。以下时间为北京时间。除注明 6 核的 512 局实验外，运行限 1 至 2 个 CPU 核，低优先级。本线只执行离线训练、推理对照与随机自博弈，候选对战由主会话负责。
 
 使用 [HSGuru 37.2.2 前 100 套](../../native/hsguru-37.2.2-20261214.tsv)，共 11 职业、25 流派、336 种主牌。91 套 30 张、6 套 40 张、3 套 20 张。22 套含同伴，1 套单列备牌。双方均为 R12a BF16，Gumbel K16，可能当回合获胜时 K64，`group_k=1`。只取下表两批的 20 份 `rollout-*.jsonl`，排除预热和重复测速。每个种子的两局互换先后手，同属一个集合。按 `Seed % 10 == 0` 验证。
 
@@ -148,3 +148,65 @@ uv run --active python exp/train_distill.py "${cold[@]}" --evaluate data/native-
 ## 后续验证
 
 种子切分允许同牌表跨集合。另用主线相似组整体留出，只要任一方属于留出组，就将这个种子的两局从更新和归一化统计中排除。分别报告已见构筑新种子和留出构筑的结果，并区分持牌方向。B/C 在相同学习率、批量、更新次数和样本顺序下复测，再分别去掉起始牌表或事件摘要。固定候选后按新种子、换座与互换持牌对原始 R12a 做配对比较。无教师路线则扩大搜索预算和样本，在独立随机采样策略之间轮换并留出种子。
+
+## 512 局独立随机采样与搜索蒸馏 · 13:00:09–13:03:28
+
+**双方采样用随机初始 V3，另一个随机 C 学生拟合 V3 的搜索结果。** 这一轮没有用 C 产生训练轨迹。代码 `222bc68`，采集和训练使用同一台 RTX 5090，进程绑定 6 核，nice 15。牌池仍为前 100 套。种子 9357000–9357255 每个交换座次，共 512 局。随机策略种子 42，词表来自前述 11126 个公开词号。CPU 预热两局 K2，仅用于导出。正式原生服务 BF16，客户端缓存开启，单进程 12 路，Gumbel K16、斩杀 K64、lethal_ms=0、mull_draws=4、group_k=1，关闭私有字段。
+
+```bash
+native/build/matchups native/hsguru-37.2.2-20261214.tsv 100 9357000 256 > data/cold512-plan.json
+AUTOSTONE_BENCH_CLIENT_CACHE=1 uv run --active python exp/random_selfplay.py \
+    --worker native/build/cpp/Experiment --native-server native/build/policy_server \
+    --plan data/cold512-plan.json --full-search --workers 12 --seed 42 --out data/cold512
+native/build/check_matchups data/cold512/plan.json data/cold512/rollout-0.jsonl
+cold=(--offline-dirs data/cold512 --collector data/cold512/random.pt --device cuda --bf16 --batch-games 4 --seed 43)
+uv run --active python exp/train_distill.py "${cold[@]}" --student multideck --lr 3e-4 --epochs 1 --out data/cold512-student
+uv run --active python exp/train_distill.py "${cold[@]}" --evaluate data/cold512-student/final.pt
+```
+
+实际 392288971 字节，44006 步、40070 个有效多动作目标、983870 次访问，另有 61 个零访问多动作。共 87 套牌、25 个流派，含 12 局镜像。C++ 和 Python 校验均通过，所有步骤均无对手私有字段，零对局错误。采集墙钟 162.98 秒，包含预热、导出、服务启动与校验，不计作采样基准。
+
+C 种子 43，学习率 3e-4、批量 4、BF16 一轮。按种子规则训练 460 局，36113 个搜索目标，验证 52 局。验证 KL 0.030694 → 0.029524，回合末 AUC 0.407320 → 0.756240，开局 AUC 0.423817 → 0.648484。训练 21.47 秒，最大 RSS 2238644 KiB，PyTorch 最大分配 2308610048 字节。重载 6.30 秒，五项验证结果均精确复现。训练段和采集段合计观察到的整卡峰值为 12169 MiB，采样间隔 1 秒。随机策略的目标分布与 R12a 不同，不能用两批 KL 的绝对大小排出棋力。
+
+## 同预算训练与恢复 · 13:01–13:03，索引复核 13:10:43–13:10:54
+
+`2a16160` 为 5 万局方案加入[共享数据索引](../../exp/distill_data.py)、按种子留出和恢复训练。5 万局训练尚未执行。示例中 `data` 为包含压缩轨迹和排表的单个目录，`out` 为新的输出根目录。外部用统一的牌表相似分组生成 `held` 指向的非空 JSON 整数数组。命中任意一方时按整个种子留出，两座位均不参与常规切分。其余按既有种子规则处理。留出指标覆盖这类对局中的双方决策，未按持牌方向再拆分。
+
+```bash
+dataset=(--offline-dirs "$data" --holdout-seeds "$held" --data-index "$out/shared.pt")
+uv run --active python exp/distill_data.py "${dataset[@]}"
+budget=(--collector "$r12a" --device cuda --bf16 --seed 42 --batch-games 4 --epochs 1 --lr 3e-4 --save-every 500)
+for student in base multideck; do
+    uv run --active python exp/train_distill.py "${dataset[@]}" "${budget[@]}" \
+        --student "$student" --out "$out/$student"
+    uv run --active python exp/export_native_policy.py "$out/$student/final.pt" "$data/rollout-0.jsonl.zst" \
+        "$out/export-$student" --expect-student "$student"
+done
+```
+
+- 预处理在 CPU 上完成。带 `indexed_games` 的集成训练器只需顺序解压一次，同时收集物理偏移、检查重复对局并计算训练集统计。下次启动复用索引，训练每轮仍需读取各局。索引按路径、文件大小和修改时间核对只读分片及排表，断点恢复时还会核对采样器，不能检测保持大小及修改时间不变的内容替换。
+- 索引成本单独取上文 512 局，逐局 zstd 压缩为 16866835 字节。用 `bc4f2ab` 的分片读取器、`2ea8e26` 的 `prepare_data`，单核 CPU、nice 19，不指定额外留出。先不传索引路径，扫描并重读训练局计算统计耗时 7.358 秒。传入新路径，单遍建索引耗时 3.963 秒，保存 11829 字节，复用耗时 1.805 毫秒。三次均为 460 训、52 验，逐项核对切分、物理偏移、均值和标准差，完全一致。计时不含压缩和训练。同一进程依次各测一次，受文件缓存和并发负载影响，不外推至 5 万局。
+- `--max-updates` 限制单次运行步数，保留总轮数和学习率计划。中断后仍使用原输出目录和预算，追加 `--resume`。保存 `resume.pt` 中的模型、AdamW 状态、随机数状态、累计训练指标及步号。按训练种子重建各轮顺序。改变学生类型、离线分片、采样器、留出、批量、总轮数或学习率时拒绝恢复。
+- `metrics.jsonl` 记录累计更新数和学习率。中间点用验证集前 128 局计算 `probe_*`，仅跟踪走势。启动和每轮完成时分别报告完整的 `val_*` 与 `holdout_*`。总预算完成后才输出 `final.pt`。导出时用 `--expect-student` 明确核对 B 或 C。
+- 单核 CPU FP32，取 cpp114 种子 8000000–8000003 的 8 局，逐局 zstd。仅为验证切分，单独留出种子 8000003，4 训、2 验、2 留出。共享索引耗时 0.80 秒。两种学生均为种子 42、批量 2、学习率 3e-4、一轮 2 步、每步保存，共 345 个训练目标。B 的验证 KL 为 1.174543 → 1.126578 → 1.120674，末轮留出 KL 0.941103。C 的验证 KL 为 1.154496 → 1.106754 → 1.100988，末轮留出 KL 0.927643。验证集只有两局，因此本次中途抽查覆盖整份验证集。B、C 各耗时 10.65、11.80 秒。
+- C 在一步后退出，再恢复完成，分别耗时 7.84、5.65 秒。首次对照工具无法对字符串使用张量比较，改为张量逐位比较、其余元数据直接比较。最终 129 个模型状态和所有元数据与连续训练相同。另有两轮跨批次恢复、拒绝变更留出和模型混用的合成测试。尚未验证 CUDA 中断后逐位复现。
+
+## C 自采与原模型接续更新 · 13:07–13:08，防混用复核 13:13
+
+`2ea8e26` 支持直接从随机 C 开始，双方由同一份 C 策略控制。需要支持 deck_v1 的原生客户端和服务。首轮指定的 `--multideck-example` 只为导出提供真实公开输入，读取其旁边的排表。不会把这批数据的动作目标、胜负或 V3 权重用于初始化或更新。示例命令计划采用新的两个种子，尚未在新客户端执行。
+
+```bash
+native/build/matchups native/hsguru-37.2.2-20261214.tsv 100 9358000 2 > data/c-plan.json
+uv run --active python exp/random_selfplay.py --worker native/build/cpp/Experiment \
+    --native-server native/build/policy_server --full-search --workers 2 --seed 42 \
+    --multideck-example data/cold512/rollout-0.jsonl --plan data/c-plan.json --out data/c-round
+uv run --active python exp/train_distill.py --collector data/c-round/collector.pt --offline-dirs data/c-round \
+    --student multideck --from-collector --device cuda --bf16 --batch-games 2 --lr 3e-4 --seed 42 \
+    --epochs 1 --out data/c-update
+```
+
+`--from-collector` 将同轮采样检查点复制为学生，原采样器冻结以还原搜索目标。学生保留全部参数和归一化统计，启动新的 AdamW。下一轮可在采样命令追加 `--init data/c-update/final.pt`，使用新的排表和输出目录。此路线使用独立公开词表，拒绝错用 R12a 词表的检查点。服务未声明牌表上下文时拒绝启动对局。
+
+`9e629dc` 修正了只有 V3 的 `random.pt` 时跳过同轮检查的问题。自更新要求每个输入目录的 `collector.pt` 都存在且与命令指定的是同一文件。仅有 V3 轨迹和权重时仍按上文 512 局的方式蒸馏，不加 `--from-collector`。
+
+在同一台训练机上用 CPU BF16 对照公开词表的新随机 C（种子 42），129 个状态与重新初始化的模型逐位一致，导出 1 至 512 行的六种批量和 73 行重载检查通过。集成读取器和本分支读取器各通过 8 项蒸馏和恢复测试，覆盖更新前参数完全一致、冻结采样器、学生更新、保留统计及拒绝旧服务、错误轮次和缺失采样权重。本分支首次测试副本缺少两个协议测试依赖，补齐后单独重跑受影响的测试通过。更新测试使用合成轨迹，实际 C 原生采样、接续更新和对战均待验证。

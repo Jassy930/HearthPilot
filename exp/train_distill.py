@@ -58,7 +58,7 @@ def run(args):
             raise ValueError("Self-update requires a public multi-deck collector")
         for directory in args.offline_dirs:
             recorded = directory / "collector.pt"
-            if recorded.is_file() and not recorded.samefile(args.collector):
+            if not recorded.is_file() or not recorded.samefile(args.collector):
                 raise ValueError("Self-update must use the collector saved with this round")
         torch.manual_seed(args.seed)
         model = deepcopy(collector)
