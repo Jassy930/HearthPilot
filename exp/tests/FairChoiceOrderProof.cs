@@ -33,6 +33,7 @@ internal static partial class TurnValueExperiment
                     "A real change of the displayed gifts went undetected.");
         }
         Require(failures.Count == 0, "Hidden offer order changed " + string.Join(", ", failures));
+        VerifyOfferTies();
 
         static (string[] Raw, string[] Pairs, Dictionary<string, string> Rows) Run(int seat, string scenario,
             bool reverse, bool changeGifts = false)
@@ -199,5 +200,93 @@ internal static partial class TurnValueExperiment
         }
 
         static string Display(IPlayable card) => card.Card.Id + "/" + card.Cost;
+    }
+
+    private static void VerifyOfferTies()
+    {
+        var opening = FairFixture(mulligan: true);
+        var masks = Legal(opening, 0);
+        Require(masks.OfType<ChooseTask>().Any(t => t.Choices.Count == 0) &&
+            masks.OfType<ChooseTask>().Any(t => t.Choices.Count > 1) && AutoChoiceTasks(masks).SequenceEqual(masks),
+            "Mulligan subsets must stay in engine order.");
+        foreach (int seat in new[] { 1, 2 })
+        foreach (string source in new[] { "TLC_521", "JAIL_303", "JAIL_851" })
+        foreach (string change in new[] { "private", "rush", "potion" })
+        {
+            var a = Run(seat, source, change, false);
+            var b = Run(seat, source, change, true);
+            Require(a.SequenceEqual(b), $"{source}/{seat}/{change}: tied offers inherited a private order.");
+        }
+
+        static List<string> Run(int seat, string source, string change, bool reverse)
+        {
+            var game = FairFixture(CardClass.ROGUE, seed: 41);
+            var trace = FairTrace(game);
+            if (seat == 2) FairMove(game, trace, t => t is EndTurnTask);
+            var owner = game.CurrentPlayer;
+            var enemy = owner.Opponent;
+            SabberStoneCore.Model.Zones.LimitedZone<IPlayable> zone = source == "TLC_521" ? enemy.DeckZone : enemy.HandZone;
+            while (zone.Count > 0) enemy.SetasideZone.Add(zone.Remove(0));
+            IPlayable Make(string ingredient) => Entity.FromCard(enemy, change == "potion"
+                ? GeneratedDefinitionRules.Potion(Cards.FromId("CFM_621t3"), Cards.FromId(ingredient)) : Cards.FromId("CS2_182"), zone: zone);
+            var first = Make("CFM_621t4");
+            var last = Make("CFM_621t5");
+            if (change == "private") Generic.AddEnchantmentBlock(game, Cards.FromId("EDR_100t5e"), enemy.Hero, first);
+            if (change == "rush") first[GameTag.RUSH] = 1;
+            if (reverse && source == "TLC_521")
+            {
+                enemy.DeckZone.SetEntity(0, last);
+                enemy.DeckZone.SetEntity(1, first);
+            }
+            else if (reverse) enemy.HandZone.Swap(first, last);
+            owner.BaseMana = 10;
+            var card = Add(owner, source, Zone.HAND);
+            FairMove(game, trace, t => t.Source == card);
+            var original = owner.Choice.Choices;
+            Require(original.Count == 2 && game.IdEntityDic[original[0]][DiscoverRealRules.BoundEntity] == (reverse ? last : first).Id,
+                $"{source}: hidden objects were not exchanged.");
+            var legal = Legal(game, trace.Steps.Count);
+            var tasks = AutoChoiceTasks(legal).Cast<ChooseTask>().ToArray();
+            var (root, events) = SrbEncode(game, trace, seat);
+            var shown = root.Tokens.Where(t => t.Zone == 8).ToArray();
+            Require(shown.Length == 2 && shown[0].CardId == shown[1].CardId && shown[0].Attrs[0] == shown[1].Attrs[0],
+                "Expected two equal-name, equal-cost offers.");
+            if (change == "private")
+                Require(shown.All(t => t.CompIds == null) && shown[0].Attrs.SequenceEqual(shown[1].Attrs) &&
+                    tasks.Select(t => t.Choices.Single()).SequenceEqual(original), "A private gift broke a visible tie.");
+            if (change == "rush") Require(shown.Sum(t => t.Attrs[12]) == 1, "Missing visible Rush.");
+            if (change == "potion") Require(shown.All(t => t.CompIds?.Length == 2) &&
+                shown[0].CompIds[1] != shown[1].CompIds[1], "Missing visible ingredients.");
+            var rows = new List<string> { JsonSerializer.Serialize(root, AutoJson), JsonSerializer.Serialize(events, AutoJson) };
+            var template = FairChoiceTemplate(Game.LoadSnapshot(game.SaveSnapshot()), seat, trace);
+            foreach (int seed in new[] { 3, 5 })
+            {
+                var state = template.Instantiate(seed);
+                var world = state.FingerprintGame;
+                var picks = AutoSearchTasks(state).OfType<ChooseTask>().ToArray();
+                Require(picks.Length == 2, "Tied choices collapsed.");
+                for (int i = 0; i < 2; i++)
+                {
+                    int id = tasks[i].Choices.Single();
+                    int real = game.IdEntityDic[id][DiscoverRealRules.BoundEntity];
+                    int sample = world.IdEntityDic[id][DiscoverRealRules.BoundEntity];
+                    Require(picks[i].Choices.Single() == id && !DarkGifts.Has(world.IdEntityDic[sample]),
+                        "Task changed or a private effect survived.");
+                    var copy = game.CloneExact();
+                    Apply(copy, ChooseTask.Pick(copy.CurrentPlayer, id));
+                    var branch = state.ApplyLegal(BotAction.From(tasks[i])).FingerprintGame;
+                    Require(DarkGifts.Has(copy.IdEntityDic[real]) == (change == "private" && first.Id == real),
+                        "An actual hidden gift moved to a different card.");
+                    if (source != "JAIL_851")
+                        Require(Bound(copy) == real && Bound(branch) == sample, "A tied action targeted the wrong card.");
+                    rows.Add($"{sample}/{world.IdEntityDic[sample][GameTag.RUSH]}/{world.IdEntityDic[sample].Card[GameTag.MODULAR_ENTITY_PART_2]}");
+                }
+            }
+            return rows;
+
+            int Bound(Game g) => source == "TLC_521" ? g.CurrentPlayer.Opponent.DeckZone.TopCard.Id :
+                g.CurrentPlayer.BoardZone.Single(m => m.Card.Id == source).AppliedEnchantments
+                    .Single(e => e.Card.Id == "JAIL_303e")[DiscoverRealRules.BoundEntity];
+        }
     }
 }
