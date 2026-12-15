@@ -8,6 +8,41 @@ internal static class FairScriptProof
 {
     private const string Pair = "BE_EVENT_103e";
 
+    [GroupProof("fair-creators")]
+    internal static void Creators()
+    {
+        var g = LocationProofs.Game(41);
+        var p = g.Player1;
+        Add(p, "CS2_005");
+        var ursol = (Minion)Play(g, p, "EDR_259");
+        var aura = p.SecretZone.Auras.Single();
+        var hidden = PayloadRules.Entries(aura, 1).Single();
+        var other = Add(p, "BE_146");
+        other[GameTag.CREATOR] = other[GameTag.DISPLAYED_CREATOR] = hidden.Id;
+        PlayEntity(g, p, other);
+        Core2026Proof.Check(!PayloadRules.SharedWith(hidden, p.Opponent.PlayerId) && hidden.Zone == p.SetasideZone,
+            "Ursol stores a private spell");
+        foreach (var branch in new[] { Root(g, p.Opponent), Reply(Root(g, p)) })
+        {
+            var entities = branch.FingerprintGame.IdEntityDic;
+            Core2026Proof.Check(entities[aura.Id][GameTag.DISPLAYED_CREATOR] == ursol.Id,
+                "the public creator survives projection");
+            Core2026Proof.Check(entities[other.Id][GameTag.CREATOR] == 0 && entities[other.Id][GameTag.DISPLAYED_CREATOR] == 0,
+                "both creator tags must forget a private spell in roots and replies");
+        }
+        Core2026Proof.Check(other[GameTag.CREATOR] == hidden.Id && other[GameTag.DISPLAYED_CREATOR] == hidden.Id,
+            "the original creator links remain intact");
+
+        Play(g, p, "EX1_144", ursol);
+        Play(g, p, "TIME_EVENT_998");
+        Core2026Proof.Check(ursol.Zone == p.SetasideZone && aura[GameTag.DISPLAYED_CREATOR] == ursol.Id,
+            "Runi holds the returned creator offboard");
+        var view = Root(g, p.Opponent).FingerprintGame;
+        Core2026Proof.Check(view.IdEntityDic[aura.Id][GameTag.DISPLAYED_CREATOR] == 0,
+            "the public aura must not point into a renumbered escrow slot");
+        Console.WriteLine("PASS fair creators");
+    }
+
     [GroupProof("fair-effect-keys")]
     internal static void EffectKeys()
     {

@@ -1531,10 +1531,17 @@ public sealed class FairBotState
             MaskInBatch(entry.Controller, entry);
         maskBatch.RebindBranches();
         SabberStoneCore.Actions.NativeTailRules.RedactIllusions(copy);
+        // 换边回复保留现有编号，不经过下方的 CanonicalizePrivateActors。
+        var creatorTags = exact ? new[] { GameTag.CREATOR, GameTag.DISPLAYED_CREATOR } : null;
         for (int id = 0; id < copy.IdEntityDic.Capacity; id++)
         {
             var actor = copy.IdEntityDic.At(id);
             if (actor == null) continue;
+            if (exact)
+                foreach (var tag in creatorTags)
+                    if (actor.NativeTags.TryGetValue(tag, out int creator) &&
+                        copy.IdEntityDic.TryGetValue(creator, out var sourceCard) && sourceCard is EngineUnknown)
+                        actor.NativeTags.Remove(tag);
             if (actor is Enchantment && actor.Card.Id == "TLC_603e" && actor.Controller.PlayerId != owner)
                 actor.NativeTags.Remove(GameTag.TAG_SCRIPT_DATA_NUM_1);
             // 隐藏的存储项随后会重新编号，原宿主不能继续指向该号码。
@@ -2025,7 +2032,7 @@ public sealed class FairBotState
             .OrderBy(c => c.Controller.PlayerId).ThenBy(c => (int)c.Zone.Type).ThenBy(c => c.ZonePosition).ThenBy(c => c.Id).ToArray();
         kept.UnionWith(slots.Select(c => c.Id));
         foreach (var actor in visible.Cast<IEntity>().Concat(new IEntity[] { game, game.Player1, game.Player2 }))
-            foreach (var tag in new[] { GameTag.CREATOR, GameTag.PARENT_CARD, GameTag.LAST_CARD_PLAYED, GameTag.LAST_CARD_DRAWN })
+            foreach (var tag in new[] { GameTag.CREATOR, GameTag.DISPLAYED_CREATOR, GameTag.PARENT_CARD, GameTag.LAST_CARD_PLAYED, GameTag.LAST_CARD_DRAWN })
                 if (privateIds.Contains(actor[tag])) actor.NativeTags.Remove(tag);
         foreach (var enchantment in visible.OfType<Enchantment>())
             if (privateIds.Contains(enchantment.Creator.Id)) enchantmentCreator.SetValue(enchantment, enchantment.Controller.Hero, null);
