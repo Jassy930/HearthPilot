@@ -1,4 +1,4 @@
-"""只在训练局拟合伤害读出，在独立种子上比较公开面板和冻结学生的回合末表示。"""
+"""只在训练局拟合伤害或空场风险读出，在独立种子上比较公开面板和冻结学生的回合末表示。"""
 
 import argparse
 from collections import defaultdict
@@ -29,6 +29,7 @@ def training_subset(entries, per_directory):
 
 @torch.no_grad()
 def collect(model, vocab, args, entries):
+    label_fn = distill_aux.board_clear_labels if args.task == "board-clear" else distill_aux.damage_labels
     dense, states, targets, turns, seeds = [], [], [], [], []
     for entry in entries:
         game, = auto.load_indexed_games([entry])
@@ -43,7 +44,7 @@ def collect(model, vocab, args, entries):
         inputs, _ = auto.pack_trajectories([(history, rows)], "cpu", config=model.config)
         dense.append(model.normalized_dense(inputs[0]["dense"]))
         states.append(model(inputs[0], return_rep=True)["state_rep"])
-        targets.append(torch.from_numpy(distill_aux.damage_labels(game, rows)))
+        targets.append(torch.from_numpy(label_fn(game, rows)))
         turns.extend(row[7] for row in rows)
         seeds.extend([entry.seed] * len(rows))
     if not targets or not any((y >= 0).any() for y in targets):
@@ -51,8 +52,8 @@ def collect(model, vocab, args, entries):
     return torch.cat(dense), torch.cat(states), torch.cat(targets), torch.tensor(turns), np.array(seeds)
 
 
-def fit(x, y, test):
-    config = SimpleNamespace(d_model=x.size(1) // 2, aux_task="damage")
+def fit(x, y, test, task):
+    config = SimpleNamespace(d_model=x.size(1) // 2, aux_task=task)
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(42 ^ 0xE2)
         head = distill_aux.make_head(config)
@@ -65,13 +66,13 @@ def fit(x, y, test):
                 continue
             optimizer.zero_grad(set_to_none=True)
             logits = distill_aux.logits(probe, {"state_rep": x[batch]}, None)
-            distill_aux.loss(logits, y[batch], "damage").backward()
+            distill_aux.loss(logits, y[batch], task).backward()
             optimizer.step()
     with torch.no_grad():
         return distill_aux.logits(probe, {"state_rep": test}, None)
 
 
-def compare(train, test):
+def compare(train, test, task="damage"):
     d, x, y, t, seeds = train
     dv, xv, yv, tv, ids = test
     if np.intersect1d(seeds, ids).size:
@@ -83,11 +84,11 @@ def compare(train, test):
         return bins[tv.clamp_max(22)]
 
     prior = torch.logit((counts(y == 1) + 1) / (counts(y >= 0) + 2))
-    scores = dict(turn=prior, dense=fit(d, y, dv), full=fit(x, y, xv))
+    scores = dict(turn=prior, dense=fit(d, y, dv, task), full=fit(x, y, xv, task))
     for name, part, held in zip(("cls", "deck_history"), x.chunk(2, 1), xv.chunk(2, 1), strict=True):
-        scores[name] = fit(part, y, held)
+        scores[name] = fit(part, y, held, task)
     results = {}
-    for i, key in enumerate(distill_aux.SCALARS["damage"]):
+    for i, key in enumerate(distill_aux.SCALARS[task]):
         valid = yv[:, i] >= 0
         target = yv[valid, i].double().numpy()
         unique, group = np.unique(ids[valid.numpy()], return_inverse=True)
@@ -124,8 +125,8 @@ def run(args):
     test = val if args.split == "val" else held
     if not test:
         raise ValueError("Requested split is empty")
-    result = compare(collect(model, vocab, args, train), collect(model, vocab, args, test))
-    return dict(**c.variants(), seed=settings["seed"], split=args.split, train_games=len(train),
+    result = compare(collect(model, vocab, args, train), collect(model, vocab, args, test), args.task)
+    return dict(**c.variants(), task=args.task, seed=settings["seed"], split=args.split, train_games=len(train),
                 test_games=len(test), **result)
 
 
@@ -136,5 +137,6 @@ if __name__ == "__main__":
     parser.add_argument("--data-index", type=Path, required=True)
     parser.add_argument("--holdout-seeds", type=Path)
     parser.add_argument("--split", choices=("val", "holdout"), default="val")
+    parser.add_argument("--task", choices=("damage", "board-clear"), default="damage")
     parser.set_defaults(evaluate=True, in_turn_vf_weight=.25, turn0_weight=1.5)
     print(json.dumps(run(parser.parse_args()), allow_nan=False))

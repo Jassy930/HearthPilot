@@ -16,6 +16,7 @@ DAMAGE_BOUNDS = (1, 5, 10)
 SCALARS = {
     "horizon": ("win_1", "win_2", "win_3", "survival_1", "survival_2", "survival_3"),
     "damage": tuple(f"damage_{turn}_ge_{n}" for turn in range(1, 4) for n in DAMAGE_BOUNDS),
+    "board-clear": ("empty_from_2",),
 }
 TASKS = ("opponent-public", "opponent-privileged", *SCALARS, "resources")
 
@@ -90,6 +91,39 @@ def damage_labels(game, rows):
     return targets.reshape(len(rows), len(SCALARS["damage"]))
 
 
+def board_clear_labels(game, rows):
+    """仅在我方结束时已有至少两个战场占位，预测紧接的对手回合结算后是否空场。"""
+    first = {}
+    for step in game["Steps"]:
+        first.setdefault(step["Turn"], step)
+    targets = np.full((len(rows), 1), -1, dtype=np.int8)
+    for i, row in enumerate(rows):
+        if row[9] != 1:
+            continue
+        seat, begin, turn = row[1], row[2], row[7]
+        start = game["EotSamples"][row[10]]
+        # 本座 Zone 4 含地标。只按公开占位计，回手、转移和消灭都会影响结果。
+        if sum(t["Zone"] == 4 for t in start["State"]["Tokens"]) < 2:
+            continue
+        reply, after = first.get(turn), first.get(turn + 1)
+        if (not reply or not after or reply["Seat"] == seat or after["Seat"] != seat
+                or reply["EventCursor"] != begin):
+            continue
+        end = after["EventCursor"]
+        history = game[f"EventsSeat{seat}"]
+        if not 0 <= begin < end <= len(history):
+            continue
+        # 结算爆牌占用游标，不改变结束动作。缺失结束或额外回合均不外推。
+        while end > begin and history[end - 1]["EventType"] == 13:
+            end -= 1
+        if end == begin:
+            continue
+        last = history[end - 1]
+        if last["EventType"] == 6 and not last["IsOwn"] and last["Turn"] == turn:
+            targets[i, 0] = int(not any(t["Zone"] == 4 for t in after["State"]["Tokens"]))
+    return targets
+
+
 def playable_cards(state):
     """采样候选中有可打来源的起始牌，含来源上明确挂载的模块和组装部件。"""
     available, attached = set(), set()
@@ -138,6 +172,8 @@ def labels(game, rows, args):
         return horizon_labels(game, rows)
     if args.training_aux == "damage":
         return damage_labels(game, rows)
+    if args.training_aux == "board-clear":
+        return board_clear_labels(game, rows)
     if args.training_aux == "resources":
         return resource_labels(rows)
     columns = args.columns
@@ -175,7 +211,8 @@ def labels(game, rows, args):
 
 def make_head(config):
     if config.aux_task in SCALARS:
-        width = 7 if config.aux_task == "horizon" else 3 * (len(DAMAGE_BOUNDS) + 1)
+        width = {"horizon": 7, "damage": 3 * (len(DAMAGE_BOUNDS) + 1)}.get(
+            config.aux_task, len(SCALARS[config.aux_task]))
         return nn.Sequential(nn.LayerNorm(2 * config.d_model), nn.Linear(2 * config.d_model, width))
     resources = config.aux_task == "resources"
     width = config.d_model if resources else config.emb_dim
@@ -199,6 +236,8 @@ def horizon_logits(scores):
 
 def logits(model, output, args):
     query = model.aux_head(output["state_rep"])
+    if model.config.aux_task == "board-clear":
+        return query.float()
     if model.config.aux_task == "horizon":
         return horizon_logits(query)
     if model.config.aux_task == "damage":

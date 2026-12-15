@@ -8,7 +8,7 @@ import pytest
 import torch
 
 import decision_probe_damage as probe
-from test_distill_aux import DECKS, damage_game
+from test_distill_aux import DECKS, damage_game, clear_game
 from test_distill_resume import tiny
 from test_train_distill import VOCAB
 import train_autostone as auto
@@ -36,7 +36,7 @@ def test_probe_requires_completed_training_and_original_split(tmp_path):
 
 def test_frozen_eot_predictions_do_not_see_future_labels():
     model = tiny(5, 42, True, mask_hand_age=True, public_history="recent").eval()
-    args = SimpleNamespace(decks=DECKS, in_turn_vf_weight=.25, turn0_weight=1.5)
+    args = SimpleNamespace(decks=DECKS, in_turn_vf_weight=.25, turn0_weight=1.5, task="damage")
     game = damage_game()
     before = deepcopy(model.state_dict())
 
@@ -56,6 +56,21 @@ def test_frozen_eot_predictions_do_not_see_future_labels():
     game["EotSamples"][2]["EventCursor"] -= 1
     with pytest.raises(ValueError, match="Misaligned EOT"):
         collect()
+
+
+def test_clear_reads_public_followup_only_for_labels():
+    model = tiny(5, 42, True, mask_hand_age=True, public_history="public_counts").eval()
+    args = SimpleNamespace(decks=DECKS, in_turn_vf_weight=.25, turn0_weight=1.5, task="board-clear")
+    g = clear_game()
+    with patch.object(auto, "load_indexed_games", return_value=[g]):
+        train = probe.collect(model, VOCAB, args, [SimpleNamespace(seed=g["Seed"])])
+        g["Seed"] += 1
+        g["Steps"][5]["State"]["Tokens"][-1]["Zone"] = 4
+        test = probe.collect(model, VOCAB, args, [SimpleNamespace(seed=g["Seed"])])
+    torch.testing.assert_close(train[:2], test[:2], rtol=0, atol=0)
+    assert not torch.equal(train[2], test[2])
+    scores = probe.compare(train, test, "board-clear")["metrics"]
+    assert scores["empty_from_2"]["count"] == 2 and scores["empty_from_2"]["positives"] == 0
 
 
 def test_readout_scores_only_observed_labels_and_rejects_seed_overlap():
