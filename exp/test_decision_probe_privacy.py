@@ -117,7 +117,7 @@ def test_short_offers_check_pointers_slots_and_visible_ties_without_treating_han
         step["Actions"].append(dict(ActionType=4, SourceCardId="JAIL_303", TargetCardId="same",
                                     TargetTokenIdx=len(tokens)))
     assert not run(g)["violations"] and not run(g)["review"]
-    for field in (10, 0, 11, 4, 17):
+    for field in (10, 0, 11, 2, 3, 4, 17):
         tokens[-2]["Attrs"][field] += 1
         assert run(g)["violations"] == {"offer_order/JAIL_303": 1}
         tokens[-2]["Attrs"][field] = tokens[-1]["Attrs"][field]
@@ -130,6 +130,20 @@ def test_short_offers_check_pointers_slots_and_visible_ties_without_treating_han
     step["Actions"].reverse()
     tokens[-1]["Slot"] = 0
     assert run(g)["violations"] == {"offer_pointer/JAIL_303": 1}
+
+
+def test_offer_definition_breaks_current_stat_ties_before_keywords():
+    left = dict(CardId="CORE_GVG_114", Attrs=[0.] * 44)
+    a = left["Attrs"]
+    a[0], a[2], a[3], a[10], a[11] = .6, .5, .7, .7, .7
+    right = deepcopy(left)
+    right["Attrs"][2] = .6
+    a[4] = 1.
+    assert not probe.inverted_offer(left, right)
+    assert probe.inverted_offer(right, left)
+    # 同一截断值不能排除原始攻击差异，后续字段不再决定顺序。
+    a[2] = right["Attrs"][2] = 10.
+    assert not probe.inverted_offer(left, right)
 
 
 @pytest.mark.parametrize("key", ["Turn0Samples", "Steps", "EotSamples"])

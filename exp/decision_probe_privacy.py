@@ -50,7 +50,7 @@ def offer_source(steps, index):
 def inverted_offer(left, right):
     # 对照 FairChoiceOrder。输入中的身材和费用已经截断，碰到相同边界值不能再凭下一列判断。
     a, b = left["Attrs"], right["Attrs"]
-    for i, low, high in ((10, 0, 3), (0, -10, 10), (11, 0, 3)):
+    for i, low, high in ((10, 0, 3), (0, -10, 10), (11, 0, 3), (2, -10, 10), (3, -10, 10)):
         if a[i] != b[i]:
             return a[i] > b[i]
         if a[i] in (low, high):
