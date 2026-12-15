@@ -43,7 +43,9 @@ internal static class FairAugurProof
 
             foreach (var offer in offers)
             {
+                // 同一展示选项在模拟里绑定匿名槽，实局的死亡弃牌仍须命中原始手牌。
                 int target = Bound(offer);
+                int realTarget = Bound(game.IdEntityDic[offer.Id]);
                 bool denied = false;
                 try { _ = world.HistoryFacts.Query.Residences(target, Zone.HAND); }
                 catch (NotSupportedException e) when (HistoryFacts.IsPrivateRefusal(e)) { denied = true; }
@@ -56,7 +58,7 @@ internal static class FairAugurProof
                 foreach (string mode in new[] { "death", "left", "returned", "other", "bounce", "silence" })
                 {
                     Resolve(branch.CloneExact(), source.Id, target, mode);
-                    Resolve(restored.CloneExact(), source.Id, target, mode);
+                    Resolve(restored.CloneExact(), source.Id, realTarget, mode);
                 }
             }
             Assert(Offers(world).Length == 3 && game.SaveSnapshot().SequenceEqual(pending),
