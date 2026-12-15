@@ -7,6 +7,55 @@ using SabberStoneCore.Tasks.PlayerTasks;
 
 internal static partial class TurnValueExperiment
 {
+    private static void VerifyOddMap()
+    {
+        foreach (int seat in new[] { 1, 2 })
+        {
+            var game = FairFixture(CardClass.HUNTER, seed: 41);
+            var trace = FairTrace(game);
+            if (seat == 2) FairMove(game, trace, t => t is EndTurnTask);
+            var owner = game.CurrentPlayer;
+            owner.BaseMana = 10;
+            var source = Add(owner, "TLC_824", Zone.HAND);
+            FairMove(game, trace, t => t.Source == source);
+            var offers = owner.Choice.Choices.Select(id => game.IdEntityDic[id]).ToArray();
+            var chosen = offers.OrderBy(c => c.Cost).First();
+            var rejected = offers.Where(c => c != chosen).Select(c => c.Card.Id).ToArray();
+            FairMove(game, trace, t => t is ChooseTask task && task.Choices.Contains(chosen.Id));
+            var duplicate = Add(owner, chosen.Card.Id, Zone.HAND);
+            var marker = owner.AppliedEnchantments.Single(e => e.Card.Id == "TLC_824e");
+            var other = FairChoiceTemplate(game, 3 - seat, trace).Instantiate(3).FingerprintGame;
+            Require(!PayloadRules.Entries(other.IdEntityDic[marker.Id]).Any(),
+                "The opposite seat received private choices from Odd Map.");
+            var state = FairChoiceTemplate(Game.LoadSnapshot(game.SaveSnapshot()), seat, trace).Instantiate(3);
+            foreach (var card in new[] { duplicate, chosen })
+            {
+                var live = game.CloneExact();
+                Apply(live, live.CurrentPlayer.Options().First(t => t.Source?.Id == card.Id));
+                var branch = state.ApplyLegal(BotAction.From(AutoSearchTasks(state).First(t => t.Source?.Id == card.Id)));
+                var result = branch.FingerprintGame;
+                Require(Offers(live).SequenceEqual(card == chosen ? rejected : Array.Empty<string>()) &&
+                    Offers(result).SequenceEqual(Offers(live)) &&
+                    (result.CurrentPlayer.AppliedEnchantments?.Any(e => e.Id == marker.Id) == true) == (card == duplicate),
+                    "Odd Map must retain only the rejected offers and watch the exact card.");
+                if (card == duplicate) continue;
+                var choices = AutoSearchTasks(branch).OfType<ChooseTask>().ToArray();
+                Require(choices.Length == 2, "Missing Odd Map follow-up actions.");
+                foreach (var task in choices)
+                {
+                    var bonus = branch.ApplyLegal(BotAction.From(task)).FingerprintGame.CurrentPlayer;
+                    Require(bonus.HandZone.Last().Card.Id == result.IdEntityDic[task.Choices.Single()].Card.Id &&
+                        bonus.Choice == null, "Odd Map did not deliver the selected bonus.");
+                }
+            }
+            Require(PayloadRules.Entries(marker).Length == 3 && chosen.Zone == owner.HandZone,
+                "A branch consumed a live Odd Map offer.");
+        }
+
+        static IEnumerable<string> Offers(Game game) =>
+            game.CurrentPlayer.Choice?.Choices.Select(id => game.IdEntityDic[id].Card.Id) ?? Array.Empty<string>();
+    }
+
     private static void VerifyUnderbellySlots()
     {
         const string source = DeckbuildingRules.Underbelly;
