@@ -571,6 +571,16 @@ dt、.NET 10.0.402 Release、nice 18、单核 2 GiB，无模型。19:55:20–19:
 - 20:00:42–20:00:45 由原 `FairMove → Legal → AutoFilterActions` 确认同时有保留和回溯选项，定向选择回溯。实际 `SrbEncode` 原局及回溯后合计 11/16 正确。20:10 的软链接探针仍加载原目录的核心。20:11:18–20:11:24 用独立文件副本且核对运行时实际加载的修订核心后，原四种布局 16/16 正确，旧卡号 3→0，`autostone-fair-verify` 通过。`rewind achievement-history` 通过。
 - `--snapshot-only --full` 在 `4a0e965` 原包和本次修订版均于既有指纹检查退出 134，实际 `LwNvrRuyXmtloo+dOMxyV9aS6TyeaWafgvseVJI7sdw=`，期望 `NArTsdGWoRqkeE7KfrWabgLfeXwlrThSMy9lhfYBUrs=`。此项单独追查。标准 Top100 主牌无 `EDR_232`，有 9 套自带回溯标记。定向选择不能推断采集中的发生率，未重建原生整包。
 
+## 2026-12-15 · 开局触发与原快照布局
+
+**来源。** 20:11–20:23，dt，.NET 10.0.402 Release，nice 18，每项单核、2 GiB 上限，最多两项并行。只用引擎和公开牌池，未加载模型或轨迹。原始 `4a0e965` 及其叠加 `d2b277b` 的核心在 `--snapshot-only --full` 均以 134 退出。按原字段顺序复算得到 `LwNvrRuyXmtloo+dOMxyV9aS6TyeaWafgvseVJI7sdw=`。只去掉 `PowerHistoryBlockStart.OpeningCardId` 的后备字段便精确恢复原值 `NArTsdGWoRqkeE7KfrWabgLfeXwlrThSMy9lhfYBUrs=`。
+
+**对照。** 双方法师，Wild，种子 37，一号先手、无洗牌、固定抽取、开启历史。基础牌为四张 `CS2_182`、各一张 `CS2_029` 和 `CS2_004`、两张 `CS2_231`。六种布局组合莱恩、布洛克斯加、破碎的巨龙之魂和双方霍格。用原 Experiment 的 `OwnDeckLedger.Observe` 与 `Known` 比较跳过换牌的两个座位。原版六组均能读回。20:19–20:20 实编只加 `[field: NonSerialized]` 的版本，旧快照和类型编号验证通过，六组中有十个座位的确定余牌与现场不同，包含对方漏记莱恩与己方漏记六张碎片。
+
+**修正和范围。** 普通读档按开局阶段内同一触发来源的换边后洗入、移出或置于一旁恢复账本用的三种身份。不读真实牌库、隐藏实体牌名或顺序。回溯原地恢复沿用现场历史。其他开局触发不推断名字，缺少展示前缀时不补猜。原格式版本、类型编号、模块标识与指纹检查均保留，不承诺跨构建读档。
+
+**实测。** 20:21–20:23，`4a0e965` 核心叠加 `d2b277b` 和本项，原探针六组十二座均恢复。新增 `--opening-returns-only` 交叉跳过换牌与双方保留，十二局逐项对齐触发来源、读写字节与双方余牌，首回合相同区位变化不误认。原 `--snapshot-only --full` 在种子 1、17 的 20 局 Classic/modern 覆盖 2,252 个决策断点，含其他用例共 2,296 次稳定往返、2,316 次一致续步、15 项拒绝证明，独立进程续打通过。原 `events`、`snapshot-schema-ids`、`board-returns`、`rewind` 各单项与 `autostone-fair-verify` 均通过。此处只验证托管版，集成原生包另验。
+
 ## 2026-12-15 · 新种子、跨版本重放与克隆续打
 
 本节两版都是修复前的 `69465e8`，分别为 .NET 10 Release 和独立 C++20 包，在同一台 dt 上以 nice 15 运行，最多两个逻辑核。使用 HsSim 随机策略，无神经网络或对战日志输入。牌池为内置 `offline-standard/2`，匹配随机池 `match-random/1`。结果独立于原有 2,250 局与 339 组验收。

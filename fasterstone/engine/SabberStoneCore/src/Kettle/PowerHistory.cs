@@ -947,6 +947,51 @@ namespace SabberStoneCore.Kettle
         {
             if (!_suppressPackets) _publicHandReveals = reveals;
         }
+
+        // 只还原余牌账本用到的三种开局动作。手动换牌后宿主直接调用 MainBegin，不写 MAIN_BEGIN。
+        internal void RestoreOpeningSources(int gameId)
+        {
+            bool opening = false;
+            PowerHistoryBlockStart block = null;
+            bool transferred = false;
+            Zone zone = Zone.INVALID;
+            foreach (var entry in Full)
+            {
+                if (entry is PowerHistoryTagChange step && step.EntityId == gameId && step.Tag == GameTag.STEP)
+                {
+                    if (step.Value >= (int)Step.MAIN_READY) break;
+                    opening = step.Value == (int)Step.MAIN_BEGIN;
+                }
+                if (entry is PowerHistoryTagChange { Tag: GameTag.MULLIGAN_STATE, Value: (int)Mulligan.DONE }) opening = true;
+                if (!opening) continue;
+                if (entry is PowerHistoryBlockStart start)
+                {
+                    block = start.BlockType == BlockType.TRIGGER && start.Index == -1 && start.EffectIndex == -1
+                        && start.Target == 0 && start.Source != gameId ? start : null;
+                    transferred = false;
+                    zone = Zone.INVALID;
+                }
+                else if (block != null)
+                {
+                    if (entry is PowerHistoryTagChange change && change.EntityId == block.Source)
+                    {
+                        if (change.Tag == GameTag.CONTROLLER) transferred = true;
+                        if (change.Tag == GameTag.ZONE) zone = (Zone)change.Value;
+                    }
+                    else if (entry is PowerHistoryHideEntity hide && hide.EntityID == block.Source)
+                    {
+                        if (transferred && hide.Zone == Zone.DECK) block.OpeningCardId = "TIME_875t";
+                        if (zone == Zone.REMOVEDFROMGAME && hide.Zone == zone) block.OpeningCardId = "CATA_EVENT_110";
+                    }
+                    else if (entry is PowerHistoryBlockEnd)
+                    {
+                        if (zone == Zone.SETASIDE) block.OpeningCardId = "TIME_020";
+                        block = null;
+                    }
+                }
+            }
+        }
+
         private void ObservePublicHand(IPowerHistoryEntry entry)
         {
             if (entry is PowerHistoryTagChange move && move.Tag == GameTag.ZONE && move.Value != (int)Zone.HAND)
@@ -1467,7 +1512,7 @@ namespace SabberStoneCore.Kettle
 		public int Target { get; set; }
 		public string EffectCardId { get; set; } = "";
         // 只保存已公开的开局触发来源，之后可能换边、变形或移出牌库。
-        internal string OpeningCardId { get; set; }
+        [field: NonSerialized] internal string OpeningCardId { get; set; }
         // History only, never published: the block this block's queued continuations join (itself until one could not;
         // JoinQueuedContinuation).
         internal PowerHistoryBlockStart ContinuationHome;
