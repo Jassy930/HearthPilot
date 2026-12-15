@@ -1641,6 +1641,7 @@ public sealed class FairBotState
         {
             var enemy = copyChooser.Opponent;
             var hand = enemy.HandZone;
+            if (publicHand?.Count > 0) BindObservedHandOffers(enemy, handOffers, publicHand);
             foreach (var offer in handOffers)
             {
                 if (offer is EngineUnknown) continue;
@@ -1654,6 +1655,12 @@ public sealed class FairBotState
                         hand.Swap(first, slot);
                         first[GameTag.ZONE_POSITION] = first.ZonePosition + 1;
                     }
+                    ReplaceUnknown(copy, enemy, slot, offer.Card);
+                }
+                else if (slot.Card.Id != offer.Card.Id)
+                {
+                    // 所有匿名位已用完，旧观察与新展示冲突，不能沿用旧牌的附件。
+                    publicHand.Remove(slot.Id);
                     ReplaceUnknown(copy, enemy, slot, offer.Card);
                 }
                 DiscoverRealRules.CopyDisplay(copy.IdEntityDic[slot.Id], offer);
@@ -1893,6 +1900,34 @@ public sealed class FairBotState
         }
     }
 #if ENGINE_SOURCE
+    private static void BindObservedHandOffers(EngineController enemy, List<IPlayable> offers,
+        Dictionary<int, PublicHandKnowledge.Card> publicHand)
+    {
+        // 同名同费的展示不能证明还有第二张。只按公开观察匹配，不读取代理和原件的对应关系。
+        var slots = enemy.HandZone.ToList();
+        var pending = offers.ToList();
+        int hidden = slots.Count - publicHand.Count;
+        foreach (bool matchCost in new[] { true, false })
+        {
+            foreach (var slot in enemy.HandZone)
+            {
+                if (!matchCost && pending.Count <= hidden) break;
+                if (!publicHand.TryGetValue(slot.Id, out var known) || !slots.Contains(slot)) continue;
+                var offer = pending.FirstOrDefault(c => c.Card.Id == known.Id && (!matchCost || c.Cost == known.Cost));
+                if (offer == null) continue;
+                offer[DiscoverRealRules.BoundEntity] = slot.Id;
+                slots.Remove(slot);
+                pending.Remove(offer);
+            }
+        }
+        foreach (var offer in pending)
+        {
+            var slot = slots.FirstOrDefault(c => c is EngineUnknown) ?? slots[0];
+            offer[DiscoverRealRules.BoundEntity] = slot.Id;
+            slots.Remove(slot);
+        }
+    }
+
     private static void RestoreHandPreviews(EngineController chooser)
     {
         var game = chooser.Game;
