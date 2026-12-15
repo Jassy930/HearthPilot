@@ -16,11 +16,12 @@ from distill_data import file_stamp, prepare_data, training_batches
 import train_autostone as auto
 
 
-def random_model(vocab_size, seed, multideck=False, *, action_head="v3"):
+def random_model(vocab_size, seed, multideck=False, *, action_head="v3", resource_encoder="mean"):
     torch.manual_seed(seed)
     config = auto.AutoConfig(history_mode="none", mask_eot_dead_features=True, eot_mask_version=3,
                              use_omniscient_critic=False, use_deck_context=multideck,
-                             history_layers=1 if multideck else 3, action_head=action_head)
+                             history_layers=1 if multideck else 3, action_head=action_head,
+                             resource_encoder=resource_encoder)
     model = auto.AutoStoneNet(vocab_size, config)
     # V3 默认把语义表和可学习残差都置零。独立随机码使不同卡牌从第一步就可区分。
     model.sem_emb[1:].normal_(std=config.sem_dim ** -0.5)
@@ -63,7 +64,7 @@ def run(args):
         torch.manual_seed(args.seed)
         model = deepcopy(collector)
     else:
-        options = {"action_head": args.action_head} if args.action_head else {}
+        options = {k: getattr(args, k) for k in ("action_head", "resource_encoder") if getattr(args, k)}
         model = random_model(len(vocab) + 1, args.seed, args.student == "multideck", **options).to(args.device)
         if args.token_init:
             model.config = replace(model.config, token_init=args.token_init)
@@ -204,6 +205,7 @@ def main():
     parser.add_argument("--token-init", choices=("attributes", "positions", "both"),
                         help="仅随机学生初始化。属性投影权重乘 4、位置向量乘 0.25，或两者同时使用。默认保持原样。")
     parser.add_argument("--action-head", choices=auto.ACTION_HEADS, help="随机多牌组学生的动作头，默认 v3")
+    parser.add_argument("--resource-encoder", choices=auto.RESOURCE_ENCODERS, help="本人剩余牌库编码，默认 mean")
     parser.add_argument("--data-index", type=Path, help="两种学生共用的分片偏移、切分与训练集归一化统计")
     parser.add_argument("--holdout-seeds", type=Path, help="近似牌组留出种子 JSON 数组，两座位均隔离")
     parser.add_argument("--resume", action="store_true", help="从输出目录的 resume.pt 继续相同训练")
@@ -230,8 +232,8 @@ def main():
         parser.error("Evaluation does not update or resume training")
     if args.token_init and (args.from_collector or args.evaluate):
         parser.error("--token-init requires a randomly initialized student")
-    if args.action_head and (args.from_collector or args.student != "multideck"):
-        parser.error("--action-head requires a randomly initialized multideck student")
+    if (args.action_head or args.resource_encoder) and (args.from_collector or args.student != "multideck"):
+        parser.error("--action-head and --resource-encoder require a randomly initialized multideck student")
     if args.save_every < 1 or (args.max_updates is not None and args.max_updates < 1):
         parser.error("Expected positive update limits")
     if args.batch_games < 1 or args.epochs < 1 or not math.isfinite(args.lr) or args.lr <= 0:

@@ -42,6 +42,7 @@ HAND_AGE = slice(84, 89)
 ACTION_FLAGS = ("HasTarget", "TargetIsOwnHero", "TargetIsEnemyHero", "IsMinionPlayWithBoard")
 HISTORY_MODES = ("full", "prev_turns", "none")
 ACTION_HEADS = ("v3", "flat", "hierarchical")
+RESOURCE_ENCODERS = ("mean", "set", "cross")
 GLOBAL_DEAD_COUNTER_TAGS = ("TAG_394", "TAG_418")
 GLOBAL_DEAD_COUNTER_TAGS_V3 = (*GLOBAL_DEAD_COUNTER_TAGS, "GLOBAL_SPELLS_PLAYED", "GLOBAL_SPELL_SCHOOLS")
 EOT_DEAD_TURN_TAGS = ("TAG_406", "TAG_417", "TAG_368", "TAG_398", "TAG_821")
@@ -78,11 +79,14 @@ class AutoConfig:
     use_deck_context: bool = False
     mask_hand_age: bool = False
     action_head: str = "v3"
+    resource_encoder: str = "mean"
     token_init: str | None = None
 
     def __post_init__(self):
         if self.action_head not in ACTION_HEADS or (self.action_head != "v3" and not self.use_deck_context):
             raise ValueError("Expected a supported action head and deck context for V4")
+        if self.resource_encoder not in RESOURCE_ENCODERS or (self.resource_encoder != "mean" and not self.use_deck_context):
+            raise ValueError("Expected a supported resource encoder and deck context for V4")
         if self.eot_mask_version not in (1, 2, 3):
             raise ValueError(f"Unsupported eot_mask_version: {self.eot_mask_version}")
         if self.eot_mask_version in (2, 3) and not self.mask_eot_dead_features:
@@ -109,6 +113,8 @@ class AutoConfig:
         fields = {}
         if self.action_head != "v3":
             fields["action_head"] = self.action_head
+        if self.resource_encoder != "mean":
+            fields["resource_encoder"] = self.resource_encoder
         if self.token_init:
             fields["token_init"] = self.token_init
         return fields
@@ -134,7 +140,7 @@ def warn_legacy_search():
 
 
 class Attention(nn.Module):
-    def __init__(self, config, cross=False):
+    def __init__(self, config, cross=False, memory_width=None):
         super().__init__()
         d = config.d_model
         self.heads = config.n_heads
@@ -142,7 +148,7 @@ class Attention(nn.Module):
         self.cross = cross
         self.qkv = nn.Linear(d, (1 if cross else 3) * d)
         if cross:
-            self.kv = nn.Linear(d, 2 * d)
+            self.kv = nn.Linear(memory_width or d, 2 * d)
         self.out = nn.Linear(d, d)
 
     def forward(self, x, memory=None, mask=None, causal=False):
@@ -182,6 +188,32 @@ class PreLNBlock(nn.Module):
         if self.cross is not None and memory is not None:
             x = x + self.dropout(self.cross(self.cross_norm(x), memory, hist_mask))
         return x + self.dropout(self.ffn(self.ffn_norm(x)))
+
+
+class ResourceSet(nn.Module):
+    """本人已知的每种剩余牌占一行。数量同时进入集合注意力和最终汇总。"""
+
+    def __init__(self, config):
+        super().__init__()
+        width = config.d_model // 2 if config.d_model % (2 * config.n_heads) == 0 else config.d_model
+        # 新分支不消耗共享主干的 dropout 随机流。
+        small = replace(config, d_model=width, ffn_dim=2 * width, dropout=0.)
+        self.input = nn.Linear(config.emb_dim + 1, width)
+        self.block = PreLNBlock(small)
+        self.output = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, config.emb_dim, bias=False))
+        self.cross = None
+        if config.resource_encoder == "cross":
+            self.cross_norm = nn.LayerNorm(width)
+            self.cross = Attention(small, cross=True, memory_width=config.d_model)
+
+    def forward(self, cards, counts, memory, mask):
+        x = self.input(torch.cat((cards, counts.log1p().unsqueeze(-1)), -1))
+        # 全空牌库也保留一个有效键，汇总只给有数量的卡分配权重。
+        x = self.block(F.pad(x, (0, 0, 1, 0)), mask=F.pad(counts > 0, (1, 0), value=True))
+        if self.cross is not None:
+            x = x + self.cross(self.cross_norm(x), memory, mask)
+        enriched = cards + self.output(x[:, 1:])
+        return (enriched * counts.unsqueeze(-1)).sum(1) / counts.sum(1, keepdim=True).clamp_min(1)
 
 
 class DeltaTokenCrossAttn(nn.Module):
@@ -345,6 +377,10 @@ class AutoStoneNet(nn.Module):
                     self.pol_interaction = nn.Linear(3 * d, c.policy_hidden, bias=False)
                 else:
                     self.pol_hierarchy = HierarchicalPolicy(d)
+        if c.resource_encoder != "mean":
+            with torch.random.fork_rng(devices=[]):
+                torch.random.default_generator.manual_seed(torch.initial_seed() ^ 0xD3)
+                self.resources = ResourceSet(c)
 
     def predict_clock(self, state_rep):
         if self.clock_head is None:
@@ -460,7 +496,12 @@ class AutoStoneNet(nn.Module):
             index = batch["start_rows"]
             memory, hist_mask = decks[index], mask[index]
             hist_last = memory[:, 0] + self.event_counts(batch["event_counts"])
-        own = self.mean_cards(batch["deck"], batch["deck_counts"])
+        if self.config.resource_encoder == "mean":
+            own = self.mean_cards(batch["deck"], batch["deck_counts"])
+        else:
+            ids = self._map_unknown_card_ids(batch["deck"])
+            counts = batch["deck_counts"].masked_fill(ids.eq(0), 0).clamp_min(0)
+            own = self.resources(self.embed_card(ids), counts, memory, hist_mask)
         if hist_last is None:
             hist_last = own.new_zeros((own.shape[0], self.config.d_model))
         played = self.mean_cards(batch["played"], batch["played_counts"])
@@ -679,6 +720,8 @@ def save_checkpoint(path, model, vocab, **extra):
         del config["mask_hand_age"]
     if model.config.action_head == "v3":
         del config["action_head"]
+    if model.config.resource_encoder == "mean":
+        del config["resource_encoder"]
     if model.config.token_init is None:
         del config["token_init"]
     if model.config.history_mode == "full":
