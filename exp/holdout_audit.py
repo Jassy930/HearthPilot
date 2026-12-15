@@ -8,6 +8,21 @@ from types import SimpleNamespace
 
 from deck_holdout import held_seeds, public_population
 from deck_pool import read_holdout, read_plans, similar_groups
+from duel_report import exposure
+
+
+def validation_pairs(pairs, train, val, keys, similar):
+    """先按确切牌表判断。两套都已见、配对未见时，再核对组间是否见过。"""
+    previous = {s: pairs[s] for s in train}
+    by_list = exposure(previous, keys)[0]
+    by_group = exposure(previous, similar)[0]
+    kinds = {}
+    for s in val:
+        kind = by_list(*pairs[s])
+        if kind == "new_pair":
+            kind = "new_pair_seen_groups" if by_group(*pairs[s]) == "seen_pair" else "new_group_pair"
+        kinds[s] = kind
+    return kinds
 
 
 def partition(pairs, decks, exact, groups, archetypes):
@@ -46,6 +61,7 @@ def partition(pairs, decks, exact, groups, archetypes):
                   training={key: len(names) for key, names in levels.items()},
                   held_decks=Counter({keys[d]: level for d, level in sides.items()}.values()),
                   held_pairs=Counter("+".join(sorted(sides[d] for d in pairs[s])) for s in held),
+                  val_pairs=Counter(validation_pairs(pairs, train, val, keys, similar).values()),
                   val_unseen_seeds=sum(any(exposure(d) != "seen" for d in pairs[s]) for s in val))
     return held, report
 
