@@ -401,7 +401,7 @@ class AutoStoneNet(nn.Module):
         features = (self.embed_card(ids) + self.deck_role(roles) + self.deck_count(counts.float().unsqueeze(-1))
                     + self.comp_proj(self.embed_card(owners)) * owners.ne(0).unsqueeze(-1))
         x = self.hist_proj(features)
-        x = torch.cat((self.hist_bos.to(x.dtype).expand(len(x), -1, -1), x), dim=1)
+        x = torch.cat((self.hist_bos.to(x.dtype).expand(x.size(0), -1, -1), x), dim=1)
         mask = F.pad(ids.ne(0), (1, 0), value=True)
         for block in self.history_blocks:
             x = block(x, mask=mask)
@@ -409,9 +409,12 @@ class AutoStoneNet(nn.Module):
 
     def score_states(self, batch, memory, hist_last, hist_mask, privileged=False, return_aux=False, return_rep=False):
         if self.config.use_deck_context:
-            if "start_cards" not in batch:
+            if "start_memory" in batch:
+                decks, mask = batch["start_memory"], batch["start_mask"]
+            elif "start_cards" in batch:
+                decks, mask = self.encode_starting_decks(batch["start_cards"])
+            else:
                 raise ValueError("Multi-deck inference requires the acting player's starting deck and event counts")
-            decks, mask = self.encode_starting_decks(batch["start_cards"])
             index = batch["start_rows"]
             memory, hist_mask = decks[index], mask[index]
             hist_last = memory[:, 0] + self.event_counts(batch["event_counts"])

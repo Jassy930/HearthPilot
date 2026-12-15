@@ -41,6 +41,8 @@ _CUDA_LOCK = Lock()
 
 def pack_eager_batch(rows, histories, device, config):
     """Pack an exact-shape eager batch, with histories already sliced by the caller."""
+    if config.use_deck_context:
+        raise ValueError("Legacy eager packing cannot encode starting decks or event counts")
     groups = ((rows, state_fields(config, False)), (histories, EVENT_FIELDS))
     layout = {}
     size = 0
@@ -211,7 +213,7 @@ def _serving_model(model, device):
         return None, 0
     # Keep the lookup in the original output dtype, including the FP32 residual.
     ids = torch.arange(count, device=device)
-    with torch.autocast("cuda", dtype=torch.bfloat16):
+    with torch.autocast(ids.device.type, dtype=torch.bfloat16):
         table = model.embed_card(ids)
     serving = copy(model)
     serving.embed_card = partial(_embed_card, table, model.unknown_card_id_start)
@@ -481,6 +483,8 @@ class _ModelCache:
 
 
 def _graph_device(model, vocab_size, cfg, opcode, rows, device, bf16):
+    if cfg.use_deck_context:
+        raise ValueError("Legacy graph packing cannot encode starting decks or event counts")
     device = torch.device(device)
     if (device.type != "cuda" or not bf16 or opcode not in (1, 2, 3) or not rows
             or cfg.history_mode not in ("none", "full") or cfg.arch_version != 3

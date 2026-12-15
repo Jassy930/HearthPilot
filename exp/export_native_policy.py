@@ -9,6 +9,7 @@ import torch
 
 from autostone_fast_inference import _serving_model, prepare_policy_rows
 from autostone_gpu_server import prev_turns_prefix_length
+from multideck import add_context, load_decks
 from train_autostone import (
     clock_metrics_from_logits, encode_events, encode_state, eot_mask_tag_ids, load_checkpoint, pack_history, pack_states,
 )
@@ -25,6 +26,9 @@ class Policy(torch.nn.Module):
 
     def values(self, batch):
         return self.model(batch)["value_logit"][:, None]
+
+    def encode_decks(self, start_cards):
+        return self.model.encode_starting_decks(start_cards)
 
     def _group(self, batch, clock):
         out = self.model(batch, return_rep=True)
@@ -58,29 +62,44 @@ class Policy(torch.nn.Module):
 
 
 @torch.no_grad()
-def export(checkpoint, rollout, out):
-    model, vocab = load_checkpoint(checkpoint, "cuda")
+def export(checkpoint, rollout, out, *, device="cuda"):
+    model, vocab = load_checkpoint(checkpoint, device)
     model.eval().requires_grad_(False)
     cfg = model.config
     if (cfg.arch_version != 3 or cfg.max_events != 256
             or (cfg.dense_dim, cfg.tok_attr_dim, cfg.max_comp, cfg.event_delta_dim) != (128, 44, 6, 6)):
         raise ValueError("Expected V3 with V8.2 wire dimensions and a 256-event window")
+
+    def autocast():
+        return torch.autocast(device, dtype=torch.bfloat16, cache_enabled=False)
+
     # 只取当前视角公开的模型输入，不导出训练用的全知特征。
     sizes = (1, 8, 32, 128, 256, 512)
     rows = []
+    if cfg.use_deck_context:
+        decks = load_decks([rollout.parent], vocab)
+        histories, history_rows, cursors = [], [], []
     with rollout.open(encoding="utf-8-sig") as f:
         for line in f:
             game = json.loads(line)
-            if cfg.history_mode != "none":
+            if cfg.history_mode != "none" or cfg.use_deck_context:
                 events = {seat: encode_events(game[f"EventsSeat{seat}"], vocab) for seat in (1, 2)}
+            if cfg.use_deck_context:
+                base = len(histories)
+                histories.extend(events.values())
             for step in game["Steps"]:
                 if len(step["Actions"]) > 1:
                     row = encode_state(step, vocab, config=cfg)
-                    if cfg.history_mode != "none":
+                    if cfg.history_mode != "none" or cfg.use_deck_context:
                         cursor = step["EventCursor"]
                         history = events[step["Seat"]]
                         if not 0 <= cursor <= len(history["ev_src"]):
                             raise ValueError("Invalid event cursor in rollout")
+                    if cfg.use_deck_context:
+                        row["start_cards"] = decks[game["Primary" if step["Seat"] == game["Seat"] else "Opponent"]]
+                        history_rows.append(base + step["Seat"] - 1)
+                        cursors.append(cursor)
+                    elif cfg.history_mode != "none":
                         start = max(0, cursor - cfg.max_events)
                         if cfg.history_mode == "prev_turns":
                             cursor = start + prev_turns_prefix_length(np.asarray(history["ev_meta"][start:cursor]))
@@ -94,7 +113,7 @@ def export(checkpoint, rollout, out):
         raise ValueError("Need at least eight decisions with multiple actions")
     global_ids, eot_ids = eot_mask_tag_ids(vocab, cfg)
     rows = prepare_policy_rows(rows, cfg, global_ids)
-    serving, _ = _serving_model(model, "cuda")
+    serving, _ = _serving_model(model, device)
     if serving is None:
         raise ValueError("Embedding table exceeds the fast serving limit")
     if cfg.history_mode == "prev_turns":
@@ -102,25 +121,32 @@ def export(checkpoint, rollout, out):
         serving.config = replace(cfg, history_mode="full")
 
     def pack(size):
-        batch = pack_states(rows[:size], "cuda", config=cfg)
-        if cfg.history_mode != "none":
-            batch.update(pack_history(rows[:size], "cuda"))
+        batch = pack_states(rows[:size], device, config=cfg)
+        if cfg.use_deck_context:
+            add_context((batch, pack_history(histories, device), torch.tensor(history_rows[:size], device=device),
+                         torch.tensor(cursors[:size], device=device)), rows[:size])
+        elif cfg.history_mode != "none":
+            batch.update(pack_history(rows[:size], device))
         return batch
 
     # 固定权重下，组件只依赖卡号和角色，动作未指向实体时的向量只依赖卡号。
-    with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
-        ids = torch.arange(model.card_delta.num_embeddings, device="cuda")
-        roles = torch.arange(model.comp_role_emb.num_embeddings, device="cuda")
+    with autocast():
+        ids = torch.arange(model.card_delta.num_embeddings, device=device)
+        roles = torch.arange(model.comp_role_emb.num_embeddings, device=device)
         components = serving.embed_components(ids[:, None], roles).flatten(0, 1).contiguous()
         pointers = serving.embed_pointer(ids).contiguous()
     serving.embed_components = lambda ids, role: torch.nn.functional.embedding(ids * roles.numel() + role, components)
     serving.embed_pointer = lambda ids: torch.nn.functional.embedding(ids, pointers)
     torch._C._jit_set_autocast_mode(False)
-    with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
+    with autocast():
         example = (pack(8),)
         methods = {"forward": example, "values": example}
+        if cfg.use_deck_context:
+            cards = example[0].pop("start_cards")
+            methods["encode_decks"] = (cards,)
+            example[0]["start_memory"], example[0]["start_mask"] = serving.encode_starting_decks(cards)
         if cfg.use_delta_head:
-            group = dict(example[0], root_indices=torch.arange(6, device="cuda") % 2)
+            group = dict(example[0], root_indices=torch.arange(6, device=device) % 2)
             empty = {k: v[:, :0] if k.startswith(("tok_", "act_")) else v for k, v in group.items()}
             methods.update(delta=(group,), delta_empty=(empty,))
             if cfg.use_clock_head:
@@ -128,7 +154,7 @@ def export(checkpoint, rollout, out):
         trace = torch.jit.trace_module(Policy(serving).eval(), methods, check_trace=False)
     trace = torch.jit.freeze(trace, preserved_attrs=list(methods), optimize_numerics=False)
     for name in methods.keys() - {"forward", "values"}:
-        with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
+        with autocast():
             expected = getattr(Policy(model), name)(*methods[name])
         with torch.jit.optimized_execution(False):
             torch.testing.assert_close(getattr(trace, name)(*methods[name]), expected, rtol=0, atol=0)
@@ -137,10 +163,13 @@ def export(checkpoint, rollout, out):
         if size > len(rows):
             break
         batch = pack(size)
-        with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
+        with autocast():
             expected = Policy(model)(batch)
         # JIT 的二次优化会改变多组件卡牌的 BF16 结果。C++ 回放也必须关闭。
         with torch.jit.optimized_execution(False):
+            if cfg.use_deck_context:
+                cards = batch.pop("start_cards")
+                batch["start_memory"], batch["start_mask"] = trace.encode_decks(cards)
             torch.testing.assert_close(trace(batch), expected, rtol=0, atol=0)
             torch.testing.assert_close(trace.values(batch), expected[:, :1], rtol=0, atol=0)
         torch.save({k: v.cpu() for k, v in dict(batch, expected=expected).items()}, out / f"batch-{size}.pt")
@@ -148,8 +177,10 @@ def export(checkpoint, rollout, out):
     # 将协议和掩码与权重放在同一个文件，服务只声明已实现的推理接口。
     info = dict(vocab=vocab, arch_version=3, dense_dim=128, tok_attr_dim=44, max_comp=6,
                 history_mode=cfg.history_mode, static_weights=True, has_delta_head="delta" in methods, has_clock_head="clock" in methods)
+    if cfg.use_deck_context:
+        info["use_deck_context"] = True
     version = cfg.eot_mask_version if cfg.mask_eot_dead_features else 0
-    tags = [version, cfg.history_mode, len(vocab), cfg.ev_type_vocab,
+    tags = [version, "deck_v1" if cfg.use_deck_context else cfg.history_mode, len(vocab), cfg.ev_type_vocab,
             len(global_ids), *sorted(global_ids), len(eot_ids), *sorted(eot_ids)]
     torch.jit.save(trace, str(out / "policy.pt"), _extra_files={
         "vocab.json": json.dumps(info), "preprocess": " ".join(map(str, tags))})
