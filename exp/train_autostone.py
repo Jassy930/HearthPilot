@@ -1599,11 +1599,16 @@ def eot_mask_settings(config):
     return config.mask_eot_dead_features, config.eot_mask_version
 
 
-def reference_trajectory_inputs(reference, config, inputs, games, vocab, args, *, privileged=False):
-    ref = reference.config
-    if (eot_mask_settings(ref) == eot_mask_settings(config)
+def can_reuse_trajectory(ref, config):
+    # 无牌表教师忽略学生额外的公开上下文。两种计数口径不能互换。
+    return (ref.arch_version == config.arch_version and ref.mask_hand_age == config.mask_hand_age
+            and eot_mask_settings(ref) == eot_mask_settings(config)
             and (not ref.use_deck_context or (config.use_deck_context and
-                 (ref.public_history == "counts") == (config.public_history == "counts")))):
+                 (ref.public_history == "counts") == (config.public_history == "counts"))))
+
+
+def reference_trajectory_inputs(reference, config, inputs, games, vocab, args, *, privileged=False):
+    if can_reuse_trajectory(reference.config, config):
         return inputs
     return trajectory_batch(games, vocab, args.device, args, privileged=privileged, config=reference.config)[0]
 
@@ -2106,7 +2111,8 @@ def collector_rollout_outputs(group, prior_keys, prior_models, inputs, targets, 
     with autocast(args):
         if len(by_prior) == 1:
             prior = prior_models[prior_keys[0]]
-            if prior.config == config:
+            if prior.config == config or (PRIVATE_FIELDS.keys().isdisjoint(inputs[0])
+                                          and can_reuse_trajectory(prior.config, config)):
                 return prior.forward_game_trajectory(*inputs)
 
         offsets = targets["row_offsets"]
