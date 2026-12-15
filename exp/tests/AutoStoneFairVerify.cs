@@ -17,6 +17,7 @@ internal static partial class TurnValueExperiment
         FairDeckChanges();
         FairCopySpells();
         FairNabSource();
+        FairReplacements();
         FairSearchHistory();
         Console.WriteLine("PASS AutoStone fair view: mulligan, hidden deck, opponent plays and branch history");
         return 0;
@@ -324,6 +325,58 @@ internal static partial class TurnValueExperiment
             foreach (var view in new[] { branch, consume })
                 Require(view.Facts.Own.DeckCount == 99 && EncodeOwnDeck(view.Facts.OwnDeckKnowledge, true).SequenceEqual(expected),
                     $"JAIL_225: misattributed an earlier shuffle ({earlier}).");
+        }
+    }
+
+    private static void FairReplacements()
+    {
+        Check("TIME_707", countered: true);
+        Check("TIME_707");
+        Check("EDR_873");
+
+        static void Check(string id, bool countered = false)
+        {
+            var deck = Enumerable.Repeat("CS2_182", 12).Concat(Enumerable.Repeat("CS2_029", 5))
+                .Concat(Enumerable.Repeat("CS2_004", 6)).ToArray();
+            var game = FairFixture(CardClass.DRUID, deck);
+            var p = game.CurrentPlayer;
+            p.BaseMana = 10;
+            if (countered)
+            {
+                var secret = Entity.FromCard(p.Opponent, Cards.FromId("EX1_287"), zone: p.Opponent.SecretZone);
+                secret.Card.Power.Trigger.Activate(secret);
+            }
+            var source = Add(p, id, Zone.HAND);
+            var trace = FairTrace(game);
+            var root = SrbFair(game, 1, 37, trace.Ledger(1));
+            var consume = SrbFair(game, 1, 37, trace.Ledger(1));
+            var move = BotAction.From(Legal(game, 0).First(t => t.Source == source));
+            FairMove(game, trace, t => t.Source == source);
+            var expected = AutoCounts(deck.Skip(countered ? 4 : id == "TIME_707" ? deck.Length : 12));
+            Require(p.DeckZone.Count == 19 && p.DeckZone.Count(c => c.Card.Id == "CS2_182") == (countered ? 8 : 0),
+                $"{id}: replacement precondition.");
+            Require(SrbEncode(game, trace, 1).State.OwnDeck.SequenceEqual(expected), $"{id}: live replacement.");
+            var template = FairBotState.CreateTemplate(game, 1, DeckStyle.Control,
+                new FairOptions { TrackOwnDeck = true, RemoveOpponentSecrets = true,
+                    MaterializeOwnDeckTriggers = true, Observations = trace.Ledger(1) });
+            foreach (var view in new[] { template.Instantiate(37), template.Instantiate(53), SrbFair(game, 1, 53, trace.Ledger(1)) })
+            {
+                Require(EncodeOwnDeck(view.Facts.OwnDeckKnowledge, true).SequenceEqual(expected), $"{id}: sampled replacement.");
+                if (id == "EDR_873")
+                    Require(view.FingerprintGame.Player1.DeckZone.Count(c => c.Card.Class == CardClass.DRUID) == 8,
+                        "EDR_873: failed to materialize the sampled world.");
+            }
+            if (countered) return; // 公开视角的搜索移除了未知奥秘。
+            foreach (var view in new[] { root.ApplyLegal(move), consume.ApplyConsumable(move, true) })
+                Require(EncodeOwnDeck(view.Facts.OwnDeckKnowledge, true).SequenceEqual(expected), $"{id}: simulated replacement.");
+            Require(root.Facts.OwnDeckKnowledge.Values.Sum() == 19, $"{id}: changed root.");
+            if (id == "TIME_707")
+            {
+                SabberStoneCore.Actions.Generic.Draw(p);
+                trace.BeforeDecision(game);
+                Require(p.DeckZone.Count == 18 && SrbEncode(game, trace, 1).State.OwnDeck.Length == 0,
+                    "TIME_707: drawing a replacement restored old identities.");
+            }
         }
     }
 

@@ -139,8 +139,10 @@ internal sealed class OwnDeckLedger
                     && currentPlay.DefinitionKnown)
                 {
                     if (currentPlay.DbfId == 116495) effects[currentPlay.Sequence] = DeckOperationKind.Transform;
+                    if (currentPlay.DbfId == 122833 && GeneratedSlots(game.PowerHistory.Full, block, player.PlayerId).Any())
+                        effects[currentPlay.Sequence] = DeckOperationKind.ReplaceAll;
                     if (IsSpellCopy(currentPlay.DbfId))
-                        foreach (int id in CopiedSlots(game.PowerHistory.Full, block, player.PlayerId))
+                        foreach (int id in GeneratedSlots(game.PowerHistory.Full, block, player.PlayerId))
                         {
                             var arrival = deckMoves[id].FirstOrDefault(m => m.Entered);
                             if (arrival != null) effects[arrival.Sequence] = CopyKind(currentPlay.DbfId);
@@ -231,7 +233,13 @@ internal sealed class OwnDeckLedger
     // definitions, so the sampled multiset and its RNG draws are unchanged.
     internal Dictionary<string, int> Sample(EngineGame game, EngineController player, int seed, List<string> retained = null,
         Dictionary<string, int> originals = null)
-        => Prepare(game, player).Replay(seed, retained, originals, out _);
+        => Prepare(game, player).Replay(seed, retained, originals, out _, out _);
+
+    internal Dictionary<string, int> Known(EngineGame game, EngineController player, int seed)
+    {
+        Prepare(game, player).Replay(seed, null, null, out _, out var known);
+        return known;
+    }
 
     internal PreparedDeckSample Prepare(EngineGame game, EngineController player)
     {
@@ -268,8 +276,7 @@ internal sealed class OwnDeckLedger
         {
             if (operation is CardPlayedFact)
             {
-                // Envoy's public battlecry changes neutral slots, but never reveals their replacement identities.
-                prepared.Add(new DeckOperation(DeckOperationKind.Transform, default, false));
+                prepared.Add(new DeckOperation(effects[operation.Sequence], default, false));
                 continue;
             }
             var move = (ResidenceChangedFact)operation;
@@ -314,13 +321,13 @@ internal sealed class OwnDeckLedger
         return new PreparedDeckSample(initialBag, prepared.ToArray(), player.DeckZone.Count, druidPool);
     }
 
-    internal enum DeckOperationKind { Add, Remove, Transform, CopySpells, CopyHoly }
+    internal enum DeckOperationKind { Add, Remove, Transform, ReplaceAll, CopySpells, CopyHoly }
     internal static bool IsSpellCopy(int dbf) => dbf is 126425 or 130327; // JAIL_882、BE_143
     internal static DeckOperationKind CopyKind(int dbf) =>
         dbf == 130327 ? DeckOperationKind.CopyHoly : DeckOperationKind.CopySpells;
 
     // 只数当前效果直接生成的己方匿名槽，不读取卡号、位置或嵌套触发产生的卡。
-    internal static IEnumerable<int> CopiedSlots(List<IPowerHistoryEntry> packets, PowerHistoryBlockStart power, int seat)
+    internal static IEnumerable<int> GeneratedSlots(List<IPowerHistoryEntry> packets, PowerHistoryBlockStart power, int seat)
     {
         int depth = 0;
         for (int i = packets.IndexOf(power) + 1; i < packets.Count; i++)
@@ -388,7 +395,8 @@ internal sealed class OwnDeckLedger
             this.druidPool = druidPool;
         }
 
-        internal Dictionary<string, int> Replay(int seed, List<string> retained, Dictionary<string, int> originals, out bool randomized)
+        internal Dictionary<string, int> Replay(int seed, List<string> retained, Dictionary<string, int> originals,
+            out bool randomized, out Dictionary<string, int> known)
         {
             var bag = new List<Slot>(initialBag);
             Random random = null;
@@ -433,6 +441,10 @@ internal sealed class OwnDeckLedger
                         foreach (string id in copies) bag.Add(new Slot(id, false));
                         for (int i = copies.Count; i < added; i++) bag.Add(default);
                         break;
+                    case DeckOperationKind.ReplaceAll:
+                        // TIME_707 逐张交替移出和洗入。先抹去所有旧身份，避免随机移出刚加入的匿名槽后保留旧牌。
+                        for (int i = 0; i < bag.Count; i++) bag[i] = default;
+                        break;
                     case DeckOperationKind.Transform:
                         for (int i = 0; i < bag.Count; i++)
                             if (bag[i].Definition != null && bag[i].Definition != DruidSlot && Cards.FromId(bag[i].Definition).Class == CardClass.NEUTRAL)
@@ -455,12 +467,19 @@ internal sealed class OwnDeckLedger
             // Counts remain observable even when a restored snapshot has no definition witness.
             while (bag.Count > deckCount) RemoveUnknown();
             var sampled = new Dictionary<string, int>(StringComparer.Ordinal);
+            // 德鲁伊替换结果仅供模拟世界抽样，不能作为已知牌输入决策。
+            known = druidPool == null ? sampled : new Dictionary<string, int>(StringComparer.Ordinal);
             foreach (var slot in bag)
             {
                 string definition = slot.Definition == DruidSlot ? SampleDruid() : slot.Definition;
                 if (definition == null) continue;
                 sampled.TryGetValue(definition, out int count);
                 sampled[definition] = count + 1;
+                if (druidPool != null && slot.Definition != DruidSlot)
+                {
+                    known.TryGetValue(definition, out int seen);
+                    known[definition] = seen + 1;
+                }
                 if (slot.Original && originals != null)
                 {
                     originals.TryGetValue(definition, out int originalCount);
