@@ -2275,3 +2275,137 @@ python exp/distill_probe.py --offline-dirs "${dirs50[@]}" --data-index "$idx50" 
 ```
 
 跨规模用共同 820 局比较，扩量同时增加样本与更新次数。5 万局内用完整 5,000 局比较，t-flat 包含新增分支的 10 倍学习率。要分离动作结构和倍率，补不带倍率的 flat1，再按前文两次 `--only-change` 校验。中断只按原目录原参数追加 `--resume`。重要方向再补训练种子 43、44，复用相同普通验证和实战种子。以上为待测方案，未运行新模型或实战。
+
+## 2026-12-16 · 无教师 V4-S 的 256 种子自采与接续复核
+
+基于 `2926dd0`，对照集成线 `401969e` 的调用接口。以下为待跑命令。使用 dt 的既有训练环境、同版本原生程序和 Top100，记下实际引擎与 Python 提交。词表只取本地公开卡表及 `Native.cs`、`FairBotState.cs` 定义的全局标记。随机语义码、D1 双项、扁平动作头、公开计数、EOTv3，不加载外来权重、文本向量或教师轨迹。
+
+先用独立随机 V3 跑 K2，仅给首次导出提供公开输入形状。双方由同一个 V4-S 正式采样，K16、斩杀 K64、换牌 4 次、禁用计划复用和私有标签。用 Bash 在仓库根目录执行，`runs` 为已分配的输出父目录。复用现有 `deck_v2`、`policy_server` 和 `check_matchups_zstd`，无需更换 C++ 运行库。
+
+| 无教师复验 | 形状种子 | 第一轮种子 | 第二轮种子 | 每轮训练 / 验证 | 批量 / 步数 |
+|---|---|---|---|---|---|
+| 先设 `mini=1` | 9378999 | 9379000–9379001 | 9379010–9379011 | 2 / 2 局 | 1 / 2 |
+| 默认 512 局 | 9379998–9379999 | 9380000–9380255 | 可在 `rounds` 追加 9381000，再采 256 种子 | 460 / 52 局 | 4 / 115 |
+
+```bash
+set -euo pipefail
+export OMP_NUM_THREADS=1 AUTOSTONE_BENCH_CLIENT_CACHE=1
+bin=$PWD/native/build
+pool=native/hsguru-37.2.2-20261214.tsv
+cold=$(mktemp -d "${runs:?请设置实验输出目录}/cold-v4s.XXXXXX")
+echo "$cold"
+if [[ ${mini:-0} == 1 ]]; then
+    rounds=(9379000 9379010)
+    trace=9378999 shapes=1 count=2 players=2 batch=1 readers=0 stop=1
+else
+    rounds=(9380000)
+    trace=9379998 shapes=2 count=256 players=8 batch=4 readers=2 stop=50
+fi
+"$bin/matchups" "$pool" 100 "$trace" "$shapes" > "$cold/shape.json"
+python exp/random_selfplay.py --worker "$bin/cpp/Experiment" --mask-hand-age --workers 2 --seed 41 \
+    --plan "$cold/shape.json" --out "$cold/shape" > "$cold/shape.log" 2>&1
+grep -Fxq 'AutoStone opponent hand age: masked' "$cold/shape.log"
+example=$cold/shape/rollout-0.jsonl
+start=(--v4-s)
+for first in "${rounds[@]}"; do
+    run=$cold/$first
+    "$bin/matchups" "$pool" 100 "$first" "$count" > "$run.json"
+    python exp/random_selfplay.py --worker "$bin/cpp/Experiment" --mask-hand-age \
+        --native-server "$bin/policy_server" --full-search --workers "$players" --seed 42 "${start[@]}" \
+        --multideck-example "$example" --plan "$run.json" --out "$run" > "$run.log" 2>&1
+    grep -Fxq 'AutoStone opponent hand age: masked' "$run.log"
+    raw=$run/rollout-0.jsonl
+    "$bin/check_matchups_zstd" --pack < "$raw" > "$raw.zst.tmp"
+    "$bin/check_matchups_zstd" "$run/plan.json" "$raw.zst.tmp" > "$run/checked.json"
+    mv "$raw" "$run/original.jsonl"
+    mv "$raw.zst.tmp" "$raw.zst"
+    python exp/decision_probe_privacy.py --offline-dirs "$run" --frozen-plays > "$run/privacy.json"
+    python exp/distill_data.py --offline-dirs "$run" --mask-hand-age --data-index "$run/data.pt" \
+        --export-example "$run/example"
+    data=(--offline-dirs "$run" --data-index "$run/data.pt" --collector "$run/collector.pt" --mask-hand-age --device cuda)
+    train=("${data[@]}" --student multideck --from-collector --out "$run/update" --seed 42 \
+           --epochs 1 --batch-games "$batch" --lr 3e-4 --bf16 --workers "$readers" --save-every 50)
+    python exp/train_distill.py "${train[@]}" --max-updates "$stop"
+    python exp/train_distill.py "${train[@]}" --resume
+    python exp/distill_probe.py "${data[@]}" --all --model "next=$run/update/final.pt" \
+        --reference next collector > "$run/fp32.json"
+    start=(--init "$run/update/final.pt")
+    example=$run/example/sample.jsonl
+done
+python exp/export_native_policy.py "$run/update/final.pt" "$example" "$run/serve" --device cuda \
+    --expect-student multideck --expect-v4-size s --expect-action-head flat \
+    --expect-public-history public_counts --expect-aux-task none --expect-card-init none
+```
+
+- **原始输入。** 引擎开局使用新数组，活局清零后只回填时间特征 `temporal[5:12]`。除日志标记外，采集脚本在网络掩码前逐行检查开局、回合末与决策的 `Dense128[84:89]` 全零，两个对手私有标签须缺失或为 null。原片移出训练文件名范围，压缩片每局一帧。普通原生检查核对排表与双方搜索，`privacy.json` 应无违规且无标签决策数等于全部步骤数。没有私有真值，无法据此核验同游标余牌。
+- **目标与恢复。** 采集时的 `policy.pt` 和更新后的 `serve/policy.pt` 分开留存。每轮用本目录 `collector.pt` 复制学生并冻结采集器，保留其归一化，初始均值 0、标准差 1。索引仅复用偏移与切分。严格模式从冻结采集器重算根值和策略，结合记录的访问量与搜索 Q 恢复目标。学生不提供先验。512 局预热 5 步，在第 50 步中断。最小复验在第 1 步中断。仅同轮追加 `--resume`，要省一次启动可将两条训练命令换成一次不带中断选项的调用。跨轮用上轮末步重新采集，新建索引、输出、AdamW 和调度。同轮用路径、大小和修改时间复核采集器及数据来源。保留原文件，这些信息无法识别刻意保留相同时间和大小的覆盖。FP32 只比较同轮普通验证集相对同一搜索目标的 KL，跨轮目标变化，不能据此判定胜率。
+- **蒸馏后换采集器。** 即使词表相同，`--init` 也不能证明没有教师训练史。R12a 词表的多牌组学生另用现有原生导出和 `native/sample.sh --zstd` 自采，把实际导出的训练检查点原样保存为新目录的 `collector.pt` 再接续。该脚本会保留私有审计标签，使用无特权头及无私有辅助任务的学生。禁用旧轮轨迹配新采集器。确需混轮时用离线 ExIt 的 `--offline-pairs` 逐目录绑定原采集器。t-flat 无牌表，不能使用 `--from-collector`。
+- **复核与成本。** 主线在 dt 验过 `2926dd0` 的原片检查，1 项通过。两轮夹具 `ca96f35` 待运行 `python -m pytest -q -rs exp/test_distill_scale.py -k cold_start_two_compressed`，需有标准库或已有的 backports.zstd。四卡 16 维合成夹具替代原生采样和导出，覆盖两轮压缩、自更新、错轮及同路径误换采集器、恢复和连续训练逐位比较。实际运行另记形状、原生导出与采集、压缩核查、更新及重载时间。上述旧版 512 局使用随机 V3 采集，耗时不能直接外推到 V4-S。相同普通切分和批量 4 时，8,192、50,000、100,000 局单轮分别为 1,843、11,250、22,500 步。
+
+### 已蒸馏的 V4-S 自采两轮
+
+此组保留教师训练史，后续两轮双方只用本轮学生自采。单独设置 `distilled` 为使用 R12a 词表、年龄已屏蔽的 V4-S 蒸馏末步，`train_example` 为该组训练索引生成的 `sample.jsonl`。第一轮种子 9379100–9379101，第二轮 9379110–9379111。每轮另有脚本默认的 6809998 双座预热，训练索引不读 `warm.jsonl`。在采样前复制权重，从该副本导出，采样后将同一文件归档到本轮目录。保留 `sample.sh` 的私有审计标签，训练及导出均不启用私有头。
+
+```bash
+set -euo pipefail
+export OMP_NUM_THREADS=1
+after=$(mktemp -d "${runs:?请设置实验输出目录}/after-distill.XXXXXX")
+echo "$after"
+prior=${distilled:?请设置蒸馏末步}
+example=${train_example:?请设置同批训练样例}
+for first in 9379100 9379110; do
+    run=$after/$first
+    cp -- "$prior" "$run.pt"
+    python exp/export_native_policy.py "$run.pt" "$example" "$run-export" --device cuda \
+        --expect-student multideck --expect-v4-size s --expect-action-head flat \
+        --expect-public-history public_counts --expect-aux-task none
+    bash native/sample.sh --zstd "$run-export/policy.pt" "$run" 100 "$first" 2 1 2
+    mv "$run.pt" "$run/collector.pt"
+    python exp/distill_data.py --offline-dirs "$run" --mask-hand-age --data-index "$run/data.pt" \
+        --export-example "$run/example"
+    train=(--offline-dirs "$run" --data-index "$run/data.pt" --collector "$run/collector.pt" \
+           --mask-hand-age --student multideck --from-collector --out "$run/update" --seed 42 \
+           --epochs 1 --batch-games 1 --lr 3e-4 --device cuda --bf16 --workers 0)
+    python exp/train_distill.py "${train[@]}" --max-updates 1
+    python exp/train_distill.py "${train[@]}" --resume
+    prior=$run/update/final.pt
+    example=$run/example/sample.jsonl
+done
+```
+
+**两条最小链路的验收。** 各有 8 局正式自采，每轮末位 0 的种子验证，末位 1 的种子更新，两座一起切分。各自只核对同轮来源、更新与恢复。用以下命令检查两轮接续，无教师组传 `"$cold/9379000" "$cold/9379010"`，蒸馏组改传 `"$after/9379100" "$after/9379110"`。上一轮末步与下一轮采集器按张量核对，重新保存可能改变文件字节。每轮只有一个验证种子，不估计置信区间、收敛或胜率。
+
+```bash
+PYTHONPATH=exp python - "$cold/9379000" "$cold/9379010" <<'PY'
+from pathlib import Path
+import sys
+import torch
+from distill_curve import read_run
+from distill_data import data_files, file_stamp
+
+def load(path):
+    return torch.load(path, map_location="cpu", weights_only=True, mmap=True)
+
+previous = None
+for root in map(Path, sys.argv[1:]):
+    settings, history = read_run(root / "update", final_key="from_collector")
+    assert settings["from_collector"] and settings["collector"] == file_stamp(root / "collector.pt")
+    index = load(root / "data.pt")
+    first = int(root.name)
+    assert [[s for _, _, s in split] for split in index["splits"]] == [[first + 1] * 2, [first] * 2, []]
+    assert settings["source"] == index["source"]
+    assert settings["source"]["files"] == data_files([root])[1]
+    assert [r["step"] for r in history] == [0, 1, 2]
+    assert (history[-1]["train_games"], history[-1]["val_games"], history[-1]["holdout_games"]) == (2, 2, 0)
+    current, final = load(root / "collector.pt"), load(root / "update/final.pt")
+    assert current["config"]["mask_hand_age"] and final["config"] == current["config"]
+    if previous is not None:
+        assert previous["config"] == current["config"] and previous["vocab"] == current["vocab"]
+        torch.testing.assert_close(previous["state_dict"], current["state_dict"], rtol=0, atol=0)
+    for key in ("dense_mean", "dense_std", "sem_emb"):
+        assert torch.equal(current["state_dict"][key], final["state_dict"][key])
+    assert not torch.equal(current["state_dict"]["pol_head2.weight"], final["state_dict"]["pol_head2.weight"])
+    previous = final
+    print(root.name, history[-1]["search_policy_steps"])
+PY
+```
