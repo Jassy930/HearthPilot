@@ -172,6 +172,19 @@ internal static partial class TurnValueExperiment
         return TryCard(id)?.Type == CardType.HERO || id.Length == baseHero.Length ? baseHero : id;
     }
 
+    private static bool VisibleCreator(Game game, IPlayable creator, int viewer)
+    {
+        if (creator is null or Unknown) return false;
+        if (creator.Game != game) creator = game.IdEntityDic[creator.Id];
+        if (PayloadRules.IsStored(creator)) return PayloadRules.SharedWith(creator, viewer);
+        return creator.Zone?.Type switch
+        {
+            Zone.PLAY or Zone.GRAVEYARD => true,
+            Zone.HAND or Zone.SECRET => creator.Controller.PlayerId == viewer,
+            _ => false
+        };
+    }
+
     private static (string[] CompIds, int[] CompRoles) ExtractComponents(Game game, IPlayable ent,
         FairCard fairCard, bool isOwn, bool includeCreator)
     {
@@ -207,8 +220,9 @@ internal static partial class TurnValueExperiment
         {
             int creatorId = ent[GameTag.DISPLAYED_CREATOR];
             if (creatorId == 0) creatorId = ent[GameTag.CREATOR];
-            if (creatorId > 0 && ReadEntity(game, creatorId) is { } creator && creator is not Unknown
-                && (isOwn || creator.Zone?.Type is not (Zone.HAND or Zone.DECK)) && creator.Card?.Id != ent.Card?.Id)
+            int viewer = (isOwn ? ent.Controller : ent.Controller.Opponent).PlayerId;
+            if (creatorId > 0 && ReadEntity(game, creatorId) is { } creator && VisibleCreator(game, creator, viewer)
+                && creator.Card?.Id != ent.Card?.Id)
                 Add(CompCreator, AutoCardId(creator));
         }
         if (known && ent.AppliedEnchantments is { Count: > 0 } enchantments)
@@ -1266,9 +1280,7 @@ internal static partial class TurnValueExperiment
                 if (!string.IsNullOrEmpty(burnedCard))
                 {
                     IPlayable cause = burn.SourceId > 0 ? ReadEntity(game, burn.SourceId) : null;
-                    string causeCard = cause is not null and not Unknown &&
-                        (cause.Controller?.PlayerId == seat || cause.Zone?.Type is Zone.PLAY or Zone.GRAVEYARD or Zone.SETASIDE)
-                        ? AutoCardId(cause) : "";
+                    string causeCard = VisibleCreator(game, cause, seat) ? AutoCardId(cause) : "";
                     bool isOwn = burn.ControllerId == ownControllerId;
                     int side = isOwn ? 1 : 2;
                     TurnStep = Math.Min(15, TurnStep + 1);

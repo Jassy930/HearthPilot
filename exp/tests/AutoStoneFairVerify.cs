@@ -241,6 +241,15 @@ internal static partial class TurnValueExperiment
                 "Only Ursol's owner can see the captured spell.");
         }
         Require(aura[GameTag.TAG_SCRIPT_DATA_NUM_1] == stored.Id, "Ursol lost the authoritative spell reference.");
+        foreach (var tag in new[] { GameTag.CREATOR, GameTag.DISPLAYED_CREATOR })
+        {
+            aura[tag] = stored.Id;
+            var token = SrbEncode(game, trace, 2).State.Tokens.Single(t => t.CardId == aura.Card.Id);
+            Require(token.CompIds?.Contains(stored.Card.Id) != true, "Hidden stored spell leaked through creator.");
+            aura[tag] = ursol.Id;
+            token = SrbEncode(game, trace, 2).State.Tokens.Single(t => t.CardId == aura.Card.Id);
+            Require(token.CompIds?.Contains(ursol.Card.Id) == true, "Public creator lost.");
+        }
     }
 
     private static void FairStoredComponents()
