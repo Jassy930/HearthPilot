@@ -1394,14 +1394,17 @@ public sealed class FairBotState
                 int bound = offer[DiscoverRealRules.BoundEntity];
                 if (bound == 0 || !copy.IdEntityDic.TryGetValue(bound, out var target)) continue;
                 if (target.Zone == copyChooser.Opponent.HandZone && offered.Remove(bound))
-                {
-                    offer.NativeTags.Remove(DiscoverRealRules.BoundEntity);
                     (handOffers ??= new List<IPlayable>()).Add(offer);
-                }
                 else if (target.Zone == copyChooser.Opponent.DeckZone && offered.Remove(bound))
-                {
-                    offer.NativeTags.Remove(DiscoverRealRules.BoundEntity);
                     (enemyDeckOffers ??= new List<int>()).Add(id);
+                else continue;
+                offer.NativeTags.Remove(DiscoverRealRules.BoundEntity);
+                // 对手代理已记录展示费用。复制后洗回只按公开卡表重置，不能借此辨认 Watfin 减费。
+                if (offer.Card.Id == DiscoverRealRules.WatfinAnswer && DiscoverRealRules.VisibleBase(offer.Card) is { } printed)
+                {
+                    var display = offer.Card.Clone();
+                    display.SetPrintedCost(printed.Cost);
+                    offer.Card = display;
                 }
             }
         // 投影前已切断代理到暗牌的链接，采样后再建立模拟驻留。
