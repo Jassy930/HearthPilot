@@ -120,7 +120,7 @@ proof=$root/fasterstone/tests/engine-proof/bin/Release/net10.0/EngineProof.dll
 isolated "$bin/EngineProof" --il-calls "$proof"
 # 旧录制使用仓库随附的池。两端都要验证，避免各自能往返但定义、元数据或分支行为不同。
 for suite in recorded-rules fair-ectoplasm suppressed-hand snapshot-definitions snapshot-field-metadata \
-    fair-transfer fair-discard fair-augur fair-rat-burglar fair-autonomous-turn fair-autoplay \
+    fair-transfer fair-discard fair-augur fair-rat-burglar fair-autonomous-turn fair-autoplay fair-turn-expiry \
     ev-hooks-regressions b18-t-generated b15-assemble-cards b18-t-misc-rajh-cards; do
     fixtures="$root/fasterstone"
     if [[ "$suite" == recorded-rules ]]; then fixtures="$root/exp"; fi
