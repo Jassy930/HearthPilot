@@ -47,7 +47,7 @@ def update(model, collector, optimizer, inputs, targets, args):
     with auto.autocast(args):
         if supervised:
             output = model(inputs[0], return_rep=True)
-            prediction = distill_aux.logits(model, output["state_rep"], args)
+            prediction = distill_aux.logits(model, output, args)
         else:
             output = model.forward_game_trajectory(*inputs)
     vf = F.binary_cross_entropy_with_logits(output["value_logit"], targets["outcome"], reduction="none")

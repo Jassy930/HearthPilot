@@ -592,6 +592,8 @@ class AutoStoneNet(nn.Module):
             output["state_rep"] = state_rep
             output["tok_rep"] = state[:, 1:1 + tok.shape[1]]
             output["tok_mask"] = valid
+            if self.config.aux_task == "resources":
+                output["start_rep"] = memory[:, 1:]
         if batch["act_info"].shape[1]:
             kind, src, tgt, pos, choice = batch["act_info"].unbind(-1)
             src_id, tgt_id = batch["act_ids"].unbind(-1)
@@ -1622,6 +1624,10 @@ def pack_trajectories(games, device, privileged=False, config=AutoConfig(), *, d
         "delta6": tensor(np.asarray(delta_targets, dtype=np.float32).reshape(-1, 6)),
     }
     if aux:
+        if config.aux_task == "resources":
+            width = batch["start_cards"].size(1)
+            aux = [np.pad(a, ((0, 0), (0, width - a.shape[1])), constant_values=-1)
+                   if a.shape[1] != width else a for a in aux]
         labels = np.concatenate(aux)
         if len(labels) != len(rows):
             raise ValueError("Missing auxiliary labels in a training batch")

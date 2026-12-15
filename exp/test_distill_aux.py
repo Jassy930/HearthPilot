@@ -83,10 +83,11 @@ def test_labels_only_use_the_designated_source_and_seat(task):
             pack(dict(g, Seed=99), model, args)
 
 
-def test_no_later_observation_skips_the_head_and_weight_decay():
-    student = tiny(5, 42, True, aux_task="opponent-public")
+@pytest.mark.parametrize("task", ["opponent-public", "resources"])
+def test_no_later_observation_skips_the_head_and_weight_decay(task):
+    student = tiny(5, 42, True, aux_task=task)
     teacher = tiny(5, 1)
-    args = options("opponent-public")
+    args = options(task)
     before = deepcopy(student.aux_head.state_dict())
     optimizer = auto.online_optimizer(student, 3e-4)
     inputs, targets = pack(dict(game(), Turn0Samples=[]), student, args)
@@ -180,6 +181,69 @@ def test_horizon_odds_are_consistent_and_gradients_ignore_censored_windows():
     assert scores.grad[0].abs().sum() > 0 and not scores.grad[1].any()
 
 
+def test_next_playable_resource_is_per_seat_source_and_attached_owner():
+    args = options("resources")
+    args.decks = dict(DECKS, mine=((1, 2, 0, 1), (2, 1, 1, 2), (3, 1, 2, 3), (4, 1, 1, 3)))
+    model = tiny(5, 42, True, aux_task="resources", public_history="public_counts").eval()
+    g = game()
+    step = g["Steps"][0]
+    g["EventsSeat1"] *= 2
+    g["EventsSeat2"] = g["EventsSeat1"]
+    g["EotSamples"] = [dict(Seat=1, EventCursor=3, State=dict(step["State"], Turn=2))]
+    play, end = step["Actions"]
+    token = dict(step["State"]["Tokens"][0], CompIds=["c", "s"], CompRoles=[2, 1])
+    future = dict(step, Turn=3, EventCursor=5, State=dict(step["State"], Turn=3, Tokens=[token]))
+    end_only = dict(Actions=[end], ChosenIdx=0, SearchQ=None, SearchVisits=None)
+    g["Steps"] += [dict(step, Seat=2, Turn=2, State=dict(step["State"], Turn=2)),
+                   dict(future, EventCursor=4, Actions=[dict(play, ActionType=4)] * 2),
+                   future, dict(future, EventCursor=6, **end_only)]
+    inputs, labels = pack(g, model, args)
+    assert labels["aux_labels"].tolist() == [
+        [0, 1, 1, 0], *([[-1] * 4] * 4), [0, 1, 1, 0], [0, 1, 0, 0]]
+    changed = deepcopy(g)
+    changed["Steps"][3].update(ChosenIdx=2, OppHandIds=["b"], OppDeckCounts=[],
+                               Actions=[end, dict(play, TargetTokenIdx=1), play],
+                               SearchQ=None, SearchVisits=None)
+    torch.testing.assert_close(labels["aux_labels"], pack(changed, model, args)[1]["aux_labels"])
+    changed["Steps"][3]["State"]["Tokens"][0].update(CardId="a", CompRoles=[4, 4])
+    modified, truth = pack(changed, model, args)
+    assert truth["aux_labels"][0].tolist() == [1, 0, 0, 0]
+    a, b = (model.forward_game_trajectory(*x) for x in (inputs, modified))
+    for k in a:
+        torch.testing.assert_close(a[k][0], b[k][0, :2] if k == "policy_logits" else b[k][0], atol=0, rtol=0)
+    # 同座位额外回合。首个常规决策如果没有更晚的观测，不借用随后其他决策。
+    g["EotSamples"][0]["State"]["Turn"] = 3
+    assert pack(g, model, args)[1]["aux_labels"][-2].tolist() == [0, 1, 1, 0]
+    g["EotSamples"][0]["EventCursor"] = 5
+    assert pack(g, model, args)[1]["aux_labels"][-2].tolist() == [-1] * 4
+    for action in (dict(play, SourceTokenIdx=0), dict(play, SourceTokenIdx=2), dict(play, SourceCardId="a")):
+        future["Actions"] = [action, end]
+        assert pack(g, model, args)[1]["aux_labels"][0].tolist() == [-1] * 4
+    future.update(end_only)
+    assert pack(g, model, args)[1]["aux_labels"][0].tolist() == [0] * 4
+
+
+def test_resource_batch_uses_own_deck_width_and_ignores_padding():
+    args = options("resources")
+    model = tiny(5, 42, True, aux_task="resources").eval()
+    a, b = game(), dict(game(), Seat=1)
+    inputs, targets = auto.trajectory_batch([a, b], VOCAB, "cpu", args, config=model.config)
+    y = targets["aux_labels"]
+    assert y.tolist() == [[-1] * 3, [0, -1, -1], [-1] * 3, [0, 1, 0]]
+    output = model(inputs[0], return_rep=True)
+    logits = aux.logits(model, output, args)
+    logits.retain_grad()
+    assert logits.shape == y.shape
+    aux.loss(logits, y, "resources").backward()
+    assert torch.equal(logits.grad != 0, y >= 0)
+    reordered = options("resources")
+    reordered.decks = dict(DECKS, other=DECKS["other"][::-1])
+    inputs, t = pack(b, model, reordered)
+    scores = aux.logits(model, model(inputs[0], return_rep=True), reordered)
+    torch.testing.assert_close(logits[2:].flip(1), scores)
+    torch.testing.assert_close(y[2:].flip(1), t["aux_labels"])
+
+
 @pytest.mark.parametrize("task", aux.TASKS)
 def test_training_identity_and_isolated_inference(tmp_path, monkeypatch, capsys, task):
     monkeypatch.setattr(aux, "card_columns", lambda _: COLUMNS)
@@ -261,6 +325,9 @@ def test_training_identity_and_isolated_inference(tmp_path, monkeypatch, capsys,
         assert report["win_1"]["positives"] == 0
     else:
         assert report["top_card"]["count"] == report["labeled"]
+        if task == "resources":
+            assert report["main"]["count"] == report["all_cards"]["count"] == 1
+            assert report["companion"]["brier"] is report["sideboard"]["nll"] is None
     with patch.object(sys, "argv", argv + ["--split", "holdout"]):
         calibration.main()
         held.write_text("[1,2]")
