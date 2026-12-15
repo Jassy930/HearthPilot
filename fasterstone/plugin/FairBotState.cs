@@ -135,7 +135,7 @@ public sealed class FairCard
                     ReferenceEquals(slotCache.Definition, card.Card) && slotCache.Card.Matches(card))
                 {
                     created = slotCache.Card;
-                    if (!created.HasEntityReference) data.CachedFairTags = created.Tags;
+                    if (!created.HasEntityReference && !IsMapBinding(created.CardId)) data.CachedFairTags = created.Tags;
                 }
                 else
                 {
@@ -201,6 +201,9 @@ public sealed class FairCard
         Attack == hero.AttackDamage && Health == hero.Health && Damage == hero.Damage &&
         Armor == hero.Armor && MatchesCharacter(hero);
 #endif
+
+    internal static bool IsMapBinding(string id) => id == "TLC_435e" || id == "TLC_442e" || id == "TLC_900e";
+    internal static bool IsHandBinding(string id) => id == "BE_EVENT_103e" || IsMapBinding(id);
 
     internal FairCard(IPlayable card, int endpointSharedSlot = -1)
     {
@@ -302,6 +305,9 @@ public sealed class FairCard
             reference != 0 && UsesEntityNumber(card.Card);
         if (HasEntityReference)
             Tags = new FairTags(card.NativeTags.Where(t => t.Key != GameTag.TAG_SCRIPT_DATA_NUM_1), 0, 0, false);
+        else if (IsMapBinding(CardId))
+            Tags = new FairTags(card.NativeTags.Where(t => t.Key != GameTag.TAG_SCRIPT_DATA_NUM_2 &&
+                t.Key != GameTag.TAG_SCRIPT_DATA_ENT_1), 0, 0, false);
         else
 #endif
         Tags = quest ? new FairTags(card.NativeTags, card[GameTag.QUEST_PROGRESS], card[GameTag.QUEST_PROGRESS_TOTAL], true)
@@ -575,7 +581,7 @@ public sealed class FairPlayer
     {
         if (enchantments == null) return;
         foreach (IPlayable e in enchantments)
-            if (!(e is EngineUnknown) && !string.IsNullOrEmpty(e?.Card?.Id) && (own || e.Card.Id != "BE_EVENT_103e"))
+            if (!(e is EngineUnknown) && !string.IsNullOrEmpty(e?.Card?.Id) && (own || !FairCard.IsHandBinding(e.Card.Id)))
                 (effects ?? (effects = new List<FairCard>())).Add(FairCard.For(e));
     }
 
@@ -1309,6 +1315,13 @@ public sealed class FairBotState
                     foreach (var branch in kept.ChooseOnePlayables ?? Array.Empty<IPlayable>())
                         if (branch != null) visibleOffboard.Add(branch.Id);
                 }
+        // 选图时本人已经看过另外两张，打出所选手牌后仍要用原候选结算。
+        if (copyChooser.AppliedEnchantments != null)
+            foreach (var effect in copyChooser.AppliedEnchantments)
+                if (FairCard.IsMapBinding(effect.Card.Id))
+                    foreach (int id in new[] { effect.ScriptTag2, effect[GameTag.TAG_SCRIPT_DATA_ENT_1] })
+                        if (id != 0 && copy.IdEntityDic.TryGetValue(id, out var offer) && offer.Zone == copyChooser.SetasideZone &&
+                            offer[GameTag.DISPLAYED_CREATOR] == effect.Creator.Id) visibleOffboard.Add(id);
         // C'Thun's set-aside proxy (RitualTask) carries the buffs from rituals both players saw played; masked, the next ritual
         // found no ongoing effect on it and the search copy failed.
         foreach (var player in new[] { copy.Player1, copy.Player2 })
@@ -1478,6 +1491,8 @@ public sealed class FairBotState
         {
             var actor = copy.IdEntityDic.At(id);
             if (actor == null) continue;
+            if (actor is Enchantment && actor.Card.Id == "TLC_603e" && actor.Controller.PlayerId != owner)
+                actor.NativeTags.Remove(GameTag.TAG_SCRIPT_DATA_NUM_1);
             // 隐藏的存储项随后会重新编号，原宿主不能继续指向该号码。
             if (actor.NativeTags.TryGetValue(GameTag.TAG_SCRIPT_DATA_NUM_1, out int reference) && reference != 0 &&
                 FairCard.UsesEntityNumber(actor.Card) && (!copy.IdEntityDic.TryGetValue(reference, out var stored) ||
@@ -1904,7 +1919,7 @@ public sealed class FairBotState
     {
         // 对手的手牌会重新编号，留在控制者上的旧绑定会错误命中采样牌。
         var orphans = game.IdEntityDic.Values.OfType<Enchantment>().Where(e => e.Target is EngineUnknown
-            || e.Controller.PlayerId != owner && e.Card.Id == "BE_EVENT_103e"
+            || e.Controller.PlayerId != owner && FairCard.IsHandBinding(e.Card.Id)
             || e.Target is IPlayable target && game.IdEntityDic.TryGetValue(target.Id, out var live) && !ReferenceEquals(live, target))
             .ToArray();
         if (orphans.Length == 0) return;
@@ -1913,6 +1928,7 @@ public sealed class FairBotState
         {
             actor.ActivatedTrigger?.Remove(); actor.OngoingEffect?.Remove();
             actor.Target.AppliedEnchantments?.Remove(actor);
+            if (actor.IsOneTurnActive) game.OneTurnEffectEnchantments.Remove(actor);
             var redacted = new EngineUnknown(actor.Controller, new Dictionary<GameTag, int> {
                 [GameTag.CONTROLLER] = actor.Controller.PlayerId, [GameTag.ZONE] = (int)EngineZone.REMOVEDFROMGAME
             }, actor.Id);

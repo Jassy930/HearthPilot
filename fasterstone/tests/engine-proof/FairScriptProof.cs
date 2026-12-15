@@ -8,6 +8,66 @@ internal static class FairScriptProof
 {
     private const string Pair = "BE_EVENT_103e";
 
+    [GroupProof("fair-hand-links")]
+    internal static void HandLinks()
+    {
+        var g = LocationProofs.Game(28, false);
+        var p = g.Player1;
+        var body = (Minion)Play(g, p, "TLC_603");
+        var drawn = p.HandZone.Last();
+        var own = Root(g, p).FingerprintGame;
+        Kill(own, (Minion)own.IdEntityDic[body.Id]);
+        Core2026Proof.Check(own.IdEntityDic[drawn.Id].Zone == own.Player1.GraveyardZone, "owner still discards the drawn card");
+        End(g);
+        var enemy = Root(g, g.Player2);
+        int count = p.HandZone.Count;
+        var sample = enemy.Determinize(Enumerable.Repeat("CS2_231", count).ToArray(), 37).FingerprintGame;
+        var target = (Minion)sample.IdEntityDic[body.Id];
+        var effect = target.AppliedEnchantments.Single(e => e.Card.Id == "TLC_603e");
+        Kill(sample, target);
+        Core2026Proof.Check(effect.ScriptTag1 == 0 && sample.Player1.HandZone.Count == count,
+            "Platysaur's public deathrattle cannot discard a sampled card through a private id");
+        Kill(g, body);
+        Core2026Proof.Check(drawn.Zone == p.GraveyardZone, "the real Platysaur still discards its own draw");
+        Map("TLC_435", CardClass.DEATHKNIGHT);
+        Map("TLC_442", CardClass.PALADIN);
+        Map("TLC_900", CardClass.DEMONHUNTER);
+        Console.WriteLine("PASS fair hand links");
+    }
+
+    private static void Map(string id, CardClass hero)
+    {
+        var g = GiftedDiscoverProof.New(17, hero);
+        var p = g.Player1;
+        Play(g, p, id);
+        int[] offers = p.Choice.Choices.ToArray();
+        Core2026Proof.Check(offers.Length == 3, id + " has three offers");
+        LostCityPoolProof.Answer(g, offers[1]);
+        p.UsedMana = 0;
+        Summon(p, "CS2_182");
+        Summon(g.Player2, "CS2_182");
+        var own = Root(g, p);
+        var seen = own.Facts.Own.PlayerEffects.Single(e => e.CardId == id + "e");
+        Core2026Proof.Check(seen.ScriptData1 == offers[1] && seen.ScriptData2 == 0 && !seen.Tags.ContainsKey(GameTag.TAG_SCRIPT_DATA_ENT_1),
+            id + " only the selected hand link is needed for slot mapping");
+        foreach (int rejected in new[] { offers[0], offers[2] })
+            Core2026Proof.Check(own.FingerprintGame.IdEntityDic.TryGetValue(rejected, out var card) &&
+                card.Zone == own.FingerprintGame.Player1.SetasideZone && card.Card.Id == g.IdEntityDic[rejected].Card.Id,
+                id + " preserve the original bonus candidates for the owner");
+        var bonus = own.Apply(own.Actions.First(a => a.Source == offers[1]));
+        var choices = bonus.FingerprintGame.Player1.Choice;
+        while (choices?.SourceId == offers[1]) choices = choices.NextChoice;
+        Core2026Proof.Check(choices?.Choices.SequenceEqual(new[] { offers[0], offers[2] }) == true,
+            id + " the owner can play the selected card and recover the other two choices");
+        var enemy = Root(g, g.Player2);
+        Core2026Proof.Check(!enemy.Facts.Opponent.PlayerEffects.Any(e => e.CardId == id + "e") &&
+            !enemy.FingerprintGame.OneTurnEffectEnchantments.Any(e => e.Card.Id == id + "e") &&
+            !enemy.FingerprintGame.IdEntityDic.Values.Any(c => c.Card.Id == id + "e"),
+            id + " the opponent has neither a link nor a dangling one-turn effect");
+        End(g);
+        Core2026Proof.Check(!p.AppliedEnchantments.Any(e => e.Card.Id == id + "e"), id + " expires normally");
+    }
+
     [GroupProof("fair-script-data")]
     internal static void Run()
     {
