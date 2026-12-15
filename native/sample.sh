@@ -104,10 +104,19 @@ if [[ -n $baseline ]]; then
     start_server "$baseline" "$run/baseline.log"
     other="gpu:127.0.0.1:$port/0"
     duel=(autostone-duel search_mode=gumbel rollout_k=16 lethal_k=64 lethal_ms=0 mull_draws=4 plan_reuse=1)
-    sample primary "${duel[@]}" model="$model" opp_model="$other"
-    sample opponent "${duel[@]}" model="$other" opp_model="$model"
-    report=$("$bin/check_matchups" "$run/plan.json" --duel "$run"/primary-*.jsonl --swap "$run"/opponent-*.jsonl)
-    printf '%s\n' "$report" | tee "$run/duel.json"
+    paired_duel() {
+        local run=$1 first=$2 seeds=$3 shards=$4 workers=$5 report
+        sample primary "${duel[@]}" model="$model" opp_model="$other"
+        sample opponent "${duel[@]}" model="$other" opp_model="$model"
+        report=$("$bin/check_matchups" "$run/plan.json" --duel "$run"/primary-*.jsonl --swap "$run"/opponent-*.jsonl)
+        printf '%s\n' "$report" | tee "$run/duel.json"
+    }
+    # 两个服务都要预热。首次 CUDA 录图会占用换牌时限。
+    warm=$((first ? first - 1 : seeds))
+    mkdir "$run/warm"
+    "$bin/matchups" "$pool" "$top" "$warm" 1 > "$run/warm/plan.json"
+    paired_duel "$run/warm" "$warm" 1 1 2 > /dev/null
+    paired_duel "$run" "$first" "$seeds" "$shards" "$workers"
     exit
 fi
 

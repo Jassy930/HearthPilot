@@ -57,7 +57,7 @@ class Cell:
                     winrate=rate, ci95=ci)
 
 
-def timed_result(record, candidate, budget, turns):
+def timed_result(record, candidate, budget, turns, decisions):
     # 同回合内的多次选择共用时限。换牌记作第 0 回合，双方各有自己的钟。
     times = record.get("DecisionTimes")
     if not times:
@@ -72,10 +72,14 @@ def timed_result(record, candidate, budget, turns):
             raise ValueError("Invalid decision time")
         previous = turn
         steps += seat == record["Seat"] and turn > 0
+        if turn > 0:
+            cost = decisions["candidate" if seat == candidate else "baseline"]
+            cost["count"] += 1
+            cost["ms"] += ms
         elapsed[seat, turn] += ms
         if not timeout and elapsed[seat, turn] > budget:
             timeout = seat
-    if steps != record["Steps"] or {s for s, _ in elapsed} != {1, 2}:
+    if steps != record["Steps"] or (1, 0) not in elapsed or (2, 0) not in elapsed:
         raise ValueError("Incomplete decision times")
     for (seat, _), ms in elapsed.items():
         turns["candidate" if seat == candidate else "baseline"].append(ms)
@@ -100,7 +104,7 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None):
         counts[name] = dict(training_decks=len(known[name]), training_pairs=pairs, pool=len(set(keys.values())))
 
     total, cells, costs = Cell(), defaultdict(Cell), {}
-    timed, timeouts, turns = Cell(), Counter(), defaultdict(list)
+    timed, timeouts, turns, decisions = Cell(), Counter(), defaultdict(list), defaultdict(Counter)
     for swapped, (role, rows) in enumerate((("candidate", primary), ("baseline", opponent))):
         seen = set()
         ms = steps = 0
@@ -126,7 +130,7 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None):
             result = seed, winner, candidate
             total.add(*result)
             if turn_budget_ms is not None:
-                late = timed_result(record, candidate, turn_budget_ms, turns)
+                late = timed_result(record, candidate, turn_budget_ms, turns, decisions)
                 if late:
                     timeouts["candidate" if late == candidate else "baseline"] += 1
                 timed.add(seed, 3 - late if late else winner, candidate)
@@ -161,8 +165,10 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None):
         tables["turn_budget"] = dict(ms=turn_budget_ms, total=timed.report())
         for role, times in turns.items():
             times.sort()
+            n = decisions[role]["count"]
             tables["turn_budget"][role] = dict(
                 first_timeouts=timeouts[role], turns=len(times),
+                decisions=n, avg_decision_ms=decisions[role]["ms"] / n if n else None,
                 **{f"p{p}_ms": times[math.ceil(len(times) * p / 100) - 1] for p in (50, 95, 99)})
     return dict(total=total.report(), errors=0, error_rate=0., training_seeds=len(train),
                 exposure=counts, timing=costs, **tables)

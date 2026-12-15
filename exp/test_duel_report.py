@@ -134,10 +134,16 @@ class DuelReportTests(unittest.TestCase):
         self.assertEqual(clocks["candidate"]["first_timeouts"], 1)
         self.assertEqual(clocks["baseline"]["first_timeouts"], 1)
         self.assertEqual(clocks["baseline"]["p99_ms"], 20)
+        self.assertEqual(clocks["candidate"]["decisions"], 10)
+        self.assertEqual(clocks["candidate"]["avg_decision_ms"], 3.5)
+        self.assertEqual(clocks["baseline"]["avg_decision_ms"], 5.4)
         self.assertEqual(clocks["total"]["wins"], 4)
         self.assertEqual(clocks["total"]["draws"], 0)
         self.assertEqual(clocks["total"]["seeds"], 2)
         self.assertNotIn("turn_budget", self.run_report())
+        self.swapped[-1]["DecisionTimes"].pop(0)
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            analyze(self.plan, self.train, self.decks, self.primary, self.swapped, 10)
 
     def test_clock_rejects_legacy_incomplete_or_invalid_timing(self):
         for budget in (0, float("nan"), 10):
