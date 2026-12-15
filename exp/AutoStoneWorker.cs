@@ -39,11 +39,20 @@ internal static partial class TurnValueExperiment
 
     private static PlayerTask[] AutoFilterActions(List<PlayerTask> legal, FairFacts facts, bool hasPendingChoice)
     {
-        if (hasPendingChoice) return legal.ToArray();
+        if (hasPendingChoice) return AutoChoiceTasks(legal);
         var result = TurnBeam.FilterLegalTasks(facts, legal);
         if (ObserveEndpointKey != null && !result.AsSpan().SequenceEqual(V7FilterActions(legal, facts, false)))
             throw new InvalidOperationException("Direct action filtering changed the legal task sequence.");
         return result;
+    }
+
+    private static PlayerTask[] AutoChoiceTasks(List<PlayerTask> legal)
+    {
+        // 按同一份可见顺序建立模型动作和目标指针，执行、访问次数与轨迹都沿用原任务对象。
+        if (legal.Count < 2 || legal.Any(t => t is not ChooseTask { Choices.Count: 1 }) ||
+            FairChoiceOrder.For(legal[0].Controller) is not { } order)
+            return legal.ToArray();
+        return legal.OrderBy(task => order.IndexOf(((ChooseTask)task).Choices[0])).ToArray();
     }
 
     private static PlayerTask[] AutoSearchTasks(FairBotState state)
@@ -52,7 +61,8 @@ internal static partial class TurnValueExperiment
         if (!state.CanExpand) return [];
         var player = state.FingerprintGame.CurrentPlayer;
         var legal = player.Options();
-        if (player.Choice != null || legal.Count <= 1) return legal.ToArray();
+        if (player.Choice != null) return AutoChoiceTasks(legal);
+        if (legal.Count <= 1) return legal.ToArray();
         if (legal.Count <= 12 && LegalFamiliesDistinct(legal, player))
         {
             var result = legal.ToArray();
@@ -566,7 +576,7 @@ internal static partial class TurnValueExperiment
         if (pending)
         {
             int slot = 0;
-            foreach (int id in controller.Choice.Choices)
+            foreach (int id in FairChoiceOrder.For(controller) ?? controller.Choice.Choices)
             {
                 if (pointers.ContainsKey(id) || ReadEntity(game, id) is not { } ent || ent is Unknown)
                     continue;
@@ -577,9 +587,9 @@ internal static partial class TurnValueExperiment
                 attrs[1] = ent.Cost <= own.Mana ? 1 : 0;
                 attrs[2] = AutoScaled(card.ATK);
                 attrs[3] = AutoScaled(card.Health);
-                attrs[4] = ent is Minion m && m.HasTaunt || card.Taunt ? 1 : 0;
-                attrs[5] = ent is Minion n && n.HasDivineShield || card.DivineShield ? 1 : 0;
-                attrs[6] = ent[GameTag.DEATHRATTLE] != 0 || card.Deathrattle ? 1 : 0;
+                attrs[4] = Keyword(GameTag.TAUNT);
+                attrs[5] = Keyword(GameTag.DIVINE_SHIELD);
+                attrs[6] = Keyword(GameTag.DEATHRATTLE);
                 attrs[7] = card.Type == CardType.SPELL ? 1 : 0;
                 attrs[8] = card.Type == CardType.MINION ? 1 : 0;
                 attrs[9] = card.Type is CardType.WEAPON or CardType.LOCATION ? 1 : 0;
@@ -590,13 +600,13 @@ internal static partial class TurnValueExperiment
                 attrs[14] = Keyword(GameTag.LIFESTEAL);
                 attrs[15] = Keyword(GameTag.POISONOUS);
                 attrs[16] = Keyword(GameTag.REBORN);
-                attrs[17] = card.Windfury || Keyword(GameTag.WINDFURY) != 0 || Keyword(GameTag.MEGA_WINDFURY) != 0 ? 1 : 0;
+                attrs[17] = Keyword(GameTag.WINDFURY);
                 attrs[18] = Keyword(GameTag.BATTLECRY);
                 attrs[19] = SpellSchoolNorm(card);
                 attrs[20] = AutoHasParts(components.CompRoles) || AutoHasParts(card) ? 1 : 0;
                 Add(AutoCardId(ent), 8, Math.Min(slot++, 7), attrs, id, components);
 
-                float Keyword(GameTag tag) => ent[tag] != 0 || card[tag] != 0 ? 1 : 0;
+                float Keyword(GameTag tag) => FairChoiceOrder.HasKeyword(ent, tag) ? 1 : 0;
             }
         }
 

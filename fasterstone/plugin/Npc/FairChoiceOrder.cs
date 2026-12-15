@@ -1,0 +1,65 @@
+#if ENGINE_SOURCE
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using SabberStoneCore.Actions;
+using SabberStoneCore.Enums;
+using SabberStoneCore.Model;
+using SabberStoneCore.Model.Entities;
+
+internal static class FairChoiceOrder
+{
+    // 继承攻击后效果时来源实体可能已变，挂起的配方仍然标识探底。
+    internal static bool IsDredge(Controller player) => player.Choice is { } choice &&
+        (player.Game.Resolution.SuspendedEffect is { RecipeKey: "engine/after-attack/71984/v1" } frame &&
+            frame.ControllerId == player.Id && frame.SourceId == choice.SourceId ||
+         player.Game.IdEntityDic.TryGetValue(choice.SourceId, out var source) && source.Card.Id == "TSC_030");
+
+    // 小池发现沿用原区域顺序。只看已经展示的候选，不查暗区有多少种牌，也不改实局选择。
+    internal static List<int> For(Controller player)
+    {
+        var choice = player.Choice;
+        if (choice?.ChoiceType != ChoiceType.GENERAL || choice.Choices.Count < 2 || IsDredge(player)) return null;
+        var game = player.Game;
+        game.IdEntityDic.TryGetValue(choice.SourceId, out var source);
+        if (source?.Card.Id == "EDR_102t")
+            game.IdEntityDic.TryGetValue(source[GameTag.CREATOR], out source);
+        // 对手牌库的复制和旧版发现只生成新卡，不带原实体链接。
+        if (source?.Card.Id is not ("EDR_528" or "ICC_415" or "UNG_029" or "BOT_435" or "CFM_605" or "TRL_339")
+            && !choice.Choices.Any(id => game.IdEntityDic.RawAt(id) is { } card &&
+                (card.Zone?.Type == Zone.DECK || card[DiscoverRealRules.BoundEntity] != 0))) return null;
+        return Order(game, choice.Choices);
+    }
+
+    // 同名副本可能有不同的展示身材、费用和关键词。完全相同也保留每个选项和原任务号。
+    internal static List<int> Order(Game game, IEnumerable<int> ids) =>
+        ids.Select(id => game.IdEntityDic.RawAt(id))
+            .OrderBy(c => (c as Character)?.AttackDamage ?? c.Card.ATK)
+            .ThenBy(c => DiscoverRealRules.VisibleBase(c.Card)?.Id, StringComparer.Ordinal)
+            .ThenBy(c => c.Cost)
+            .ThenBy(c => (c as Character)?.Health ?? c.Card.Health)
+            .ThenBy(Keywords)
+            .Select(c => c.Id).ToList();
+
+    private static readonly GameTag[] DisplayedKeywords = {
+        GameTag.TAUNT, GameTag.DIVINE_SHIELD, GameTag.DEATHRATTLE, GameTag.RUSH, GameTag.CHARGE,
+        GameTag.LIFESTEAL, GameTag.POISONOUS, GameTag.REBORN, GameTag.WINDFURY, GameTag.BATTLECRY
+    };
+
+    internal static bool HasKeyword(IPlayable c, GameTag tag) => tag switch
+    {
+        GameTag.TAUNT => c is Minion m && m.HasTaunt || c.Card.Taunt,
+        GameTag.DIVINE_SHIELD => c is Minion m && m.HasDivineShield || c.Card.DivineShield,
+        GameTag.DEATHRATTLE => c[tag] != 0 || c.Card.Deathrattle,
+        GameTag.WINDFURY => c.Card.Windfury || c[tag] != 0 || c.Card[tag] != 0 || HasKeyword(c, GameTag.MEGA_WINDFURY),
+        _ => c[tag] != 0 || c.Card[tag] != 0
+    };
+
+    private static int Keywords(IPlayable card)
+    {
+        int value = 0;
+        foreach (var tag in DisplayedKeywords) value = (value << 1) | (HasKeyword(card, tag) ? 1 : 0);
+        return value;
+    }
+}
+#endif
