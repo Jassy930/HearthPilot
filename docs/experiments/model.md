@@ -654,3 +654,42 @@ uv run --active python -m pytest -q exp/test_card_semantics.py exp/test_train_di
 ### 导出与真实输入
 
 16:34:56–16:35:25，以 `19df314` 对上述属性、词法、E2 公开、E2 特权、E3、E4 六组执行 CPU BF16 导出及[协议核对](../../exp/check_multideck_policy.py)。E3 采用上一节小样训练后的权重，其余五组用对应的种子 42 未训练权重。按原尺寸模型和真实压缩轨迹检查 1、8、32、128、256、512 行的策略及价值，并对前四局的 1 个单决策、8 个开局、32 个回合末、32 个批决策核对静态编码、掩码和输出。六组均逐位一致。权重及 TorchScript 在内存写读，未保存整批张量。各组连同准备耗时依次为 5.046、4.962、4.702、4.593、4.677、4.764 秒，整项 29.85 秒、最大 RSS 1965760 KiB。只测 Python 与 TorchScript，未占用 GPU。原生服务、推理吞吐、正式训练和对战另行验证。
+
+## 2026-12-15 · dyn1 的扁平动作头预处理
+
+[导出器](../../exp/export_native_policy.py)和[模型](../../exp/train_autostone.py)取 `4c52492`。仅当指定 `--prepared`、使用本人起始牌表、动作头为 `flat` 且没有 `unknown_card_id_start` 映射时，给原有 `forward`、`values`、`encode_decks` 加上 `prepared_policy` 和 `prepared_values`，并在同一文件中声明 `prepared` 为 `flat_v1` 加空格和历史模式名。未声明时走原路径。原 `preprocess`、词表、牌组编码、输入掩码、辅助标签剥离和变体验证沿用已有逻辑。服务开关和线上回退另由原生端处理。
+
+两种新方法沿用原始局面张量、静态编码和已取 `log1p` 的全前缀 `event_counts`，不依赖任何 `ev_*` 字段。只有策略需要动作和 `duplicate_counts`，后者为 `float32[B,A]` 的合法同组数量，填充位设 1。图内取自然对数后从分数中减掉。两种计数模式不传 `public_summary`。其余三种都在最后 256 条白名单事件中处理，卡号及目标均不参与。
+
+| 模式 | public_summary | 图内处理 |
+| --- | --- | --- |
+| recent | int64[B,32]，最近 32 个事件的类型加 16 乘以是否为己方，右对齐 | 直接进历史编码器 |
+| turns | float32[B,256]，从最新事件所在回合起向前 8 回合，每回合 32 种编码的原次数 | 转 float32 后取 log1p |
+| decay | float64[B,32]，遇类型 6 先将所有累积量减半，再加入本次事件 | 转 float32 后取 log1p |
+
+16:50，dt 的 Ryzen 9 9950X3D 单逻辑核、nice 18、内存上限 3904 MiB，CUDA 隐藏。[新增 10 项测试](../../exp/test_prepared_policy.py)和关联回归共 111 项通过，12.70 秒、峰值 RSS 1444608 KiB。覆盖空历史、超长前缀、动作宽 1/8/256、重复与填充、无目标、旧接口忽略外部摘要、未声明能力及错误重复数拒绝写包。原先函数支持 CPU，命令行缺少设备选项，本次补齐 `--device cpu`，默认仍为 CUDA。
+
+16:52:27–16:54:26，沿用上一节 37.2.2 的 22 局压缩数据（种子 8000000–8000010，双座位），CPU BF16、关闭 JIT 二次优化。每组使用同一分片前 512 个多动作决策，分别取前 1、8、32、128、256、512 行。原尺寸模型与可用的全部策略、估值方法先按同形状零容差比较，再在内存保存并重载 TorchScript，重载结果逐字节相同。9 个牌组模型另各核对原方法的 73 行协议样本。合计 118.75 秒，最大 RSS 2663728 KiB。没有运行对战、GPU 或 C++ 服务，耗时包含构造和检查，不能推断加速比例。
+
+| 输入权重或初始化 | 历史 | 声明预处理 | 整组秒 |
+| --- | --- | --- | ---: |
+| E3 第 18 步 | public_counts | 是 | 23.571 |
+| 同一 E3，省略开关 | public_counts | 否 | 8.077 |
+| 无辅助头 | counts | 是 | 12.192 |
+| E2 公开 | recent | 是 | 12.112 |
+| E4 | turns | 是 | 11.311 |
+| E2 特权 | decay | 是 | 10.925 |
+| 词法初始化 | public_counts | 是 | 11.130 |
+| R12a 迁移 | recent | 是 | 11.349 |
+| 同迁移初值，附加未知编号映射 | recent | 否 | 7.040 |
+| 原始 R12a | 原无历史 | 否 | 5.306 |
+
+迁移使用集成线 `365c7f7` 的 `transfer_v4.initialize` 和种子 42，附加映射的组将 5500 起的编号视为未知，确认实际动作有命中。其他未训练权重为种子 42 的 D1 双项加 D2 扁平初始化。E3 同权重两包分别为 73069281 和 73055071 字节。训练和普通推理均不消费外部重复数或历史摘要。以上检查只覆盖相同批量和宽度，不能推断跨批重排、非二值动作标志或任意长衰减累积的等价性。
+
+```bash
+uv run --active python -m pytest -q exp/test_prepared_policy.py exp/test_v4.py
+uv run --active python exp/export_native_policy.py "$out/e-horizon/final.pt" \
+    "$paired/rollout-0.jsonl.zst" "$out/prepared-e3" --device cpu --prepared \
+    --expect-student multideck --expect-action-head flat --expect-aux-task horizon \
+    --expect-public-history public_counts
+```
