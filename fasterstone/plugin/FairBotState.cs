@@ -2364,35 +2364,32 @@ public sealed class FairBotState
     private SortedOwnDeckKnowledge AfterReturns(EngineController player, long cursor, Dictionary<int, string> offers,
         int nab, SortedOwnDeckKnowledge known)
     {
+        // JAIL_225 伤害触发可先洗入其他卡，只认由施法者公开展示的副本。
+        if (nab != 0)
+        {
+            foreach (var show in player.Game.PowerHistory.Full.OfType<SabberStoneCore.Kettle.PowerHistoryShowEntity>())
+            {
+                var tags = show.Entity.Tags;
+                if (tags.TryGetValue(GameTag.DISPLAYED_CREATOR, out int creator) && creator == nab &&
+                    tags.TryGetValue(GameTag.CONTROLLER, out int seat) && seat == player.PlayerId &&
+                    tags.TryGetValue(GameTag.ZONE, out int zone) && zone == (int)EngineZone.DECK &&
+                    !string.IsNullOrEmpty(show.Entity.Name))
+                    (offers ??= new Dictionary<int, string>())[show.Entity.Id] = show.Entity.Name;
+            }
+        }
+        if (offers == null) return known;
         var history = player.Game.HistoryFacts;
         Dictionary<string, int> updated = null;
-        int copy = 0;
-        bool casting = false;
-        string victim = null;
         for (long i = cursor + 1; i <= history.RecordCount; i++)
         {
-            var fact = history.RecordAt(i);
-            if (nab != 0 && fact is SpellCastFact cast && cast.EntityId == nab)
-                casting = cast.Outcome == HistoryCastOutcome.Started;
-            if (fact is ResidenceChangedFact { Zone: EngineZone.DECK, Entered: true } move && move.ControllerId == player.Id)
-            {
-                if (offers != null && offers.Remove(move.EntityId, out string card)) Add(move.EntityId, card);
-                else if (casting && copy == 0) copy = move.EntityId;
-            }
-            // JAIL_225 生成新实体，身份只能由公开击杀确认。
-            if (nab != 0 && fact is MinionDiedFact { DefinitionKnown: true } death && death.SourceId == nab)
-                victim = Cards.FromAssetId(death.DbfId).Id;
-        }
-        if (copy != 0 && victim != null) Add(copy, victim);
-        return updated == null ? known : new SortedOwnDeckKnowledge(updated);
-
-        void Add(int id, string definition)
-        {
-            if (!player.Game.IdEntityDic.TryGetValue(id, out var entity) || entity.Zone != player.DeckZone) return;
+            if (history.RecordAt(i) is not ResidenceChangedFact { Zone: EngineZone.DECK, Entered: true } move ||
+                move.ControllerId != player.Id || !offers.Remove(move.EntityId, out string definition) ||
+                !player.Game.IdEntityDic.TryGetValue(move.EntityId, out var entity) || entity.Zone != player.DeckZone) continue;
             updated ??= new Dictionary<string, int>(known ?? ownDeckKnowledge, StringComparer.Ordinal);
             updated.TryGetValue(definition, out int count);
             updated[definition] = count + 1;
         }
+        return updated == null ? known : new SortedOwnDeckKnowledge(updated);
     }
 #endif
 
@@ -2631,7 +2628,8 @@ public sealed class FairBotState
         if (RewindKeep != null && RewindKeep.Equals(action)) return WithDeckKnowledge(game.CloneExact(), null);
         int dbf = deckRoots != null && action.Type == PlayerTaskType.PLAY_CARD &&
             game.IdEntityDic.TryGetValue(action.Source, out var played) ? played.Card.AssetId : 0;
-        bool observe = opaqueQuestRewards.Count != 0 || OwnDeckLedger.IsSpellCopy(dbf);
+        int nab = dbf == 125571 ? action.Source : 0;
+        bool observe = opaqueQuestRewards.Count != 0 || nab != 0 || OwnDeckLedger.IsSpellCopy(dbf);
         consume = consume && !game._hasLazyChildren && (allowEndTurn || action.Type != PlayerTaskType.END_TURN) && RewindKeep == null && !observe
             && (game.PowerHistory == null || !game.PowerHistory.CapturesPackets);
         var clone = consume ? game : observe ? game.CloneExact(history: true) :
@@ -2660,7 +2658,6 @@ public sealed class FairBotState
             }
         }
         var offers = deckRoots == null ? null : VisibleReturns(player, task);
-        int nab = deckRoots != null && task is PlayCardTask && task.Source.Card.Id == "JAIL_225" ? task.Source.Id : 0;
         long cursor = clone.HistoryFacts.RecordCount;
 #else
         task = action.Resolve(player.Options());
