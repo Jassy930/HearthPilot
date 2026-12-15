@@ -65,7 +65,14 @@ def update(model, collector, optimizer, inputs, targets, args):
     if len(rows):
         target = auto.search_policy_target(prior, inputs[0], targets, select, args)
         logp = auto.policy_log_probs(output["policy_logits"][rows], inputs[0]["act_mask"][rows])
-        loss = loss - (target * logp).sum(-1).mean()
+        ce = -(target * logp).sum(-1)
+        weight = getattr(args, "search_change_weight", 1.)
+        if weight == 1:
+            loss = loss + ce.mean()
+        else:
+            # 只改变搜索改判样本的训练权重。验证、曲线和目标分布均保持原口径。
+            changed = prior["policy_logits"][rows].argmax(-1) != target.argmax(-1)
+            loss = loss + auto.weighted_mean(ce, torch.where(changed, weight, 1.))
         kl = (torch.xlogy(target, target) - target * logp.detach()).sum().item()
     auto.optimize(model, optimizer, loss)
     return len(rows), kl
@@ -120,6 +127,8 @@ def run(args):
         init["no_dropout"] = True
     if args.branch_lr_scale != 1:
         init["branch_lr_scale"] = args.branch_lr_scale
+    if args.search_change_weight != 1:
+        init["search_change_weight"] = args.search_change_weight
     if args.mask_hand_age or model.config.mask_hand_age or collector.config.mask_hand_age:
         model.config = replace(model.config, mask_hand_age=True)
         collector.config = replace(collector.config, mask_hand_age=True)
@@ -275,6 +284,8 @@ def main():
     parser.add_argument("--init-v3", type=Path, help="迁移无历史 V3 的公开决策参数及归一化，搜索先验仍来自 --collector")
     parser.add_argument("--deck-readout-init", action="store_true", help="迁移时将牌表分支的零初始化移到输出投影")
     parser.add_argument("--no-dropout", action="store_true", help="训练时关闭 dropout，与离线 ExIt 的前向模式一致")
+    parser.add_argument("--search-change-weight", type=float, default=1.,
+                        help="搜索目标首选与采样器先验不同时的策略损失权重，按批内权重和归一化")
     parser.add_argument("--branch-lr-scale", type=float, default=1.,
                         help="从 V3 迁移到多牌组模型时，新增参数相对主干的学习率倍数")
     parser.add_argument("--token-init", choices=("attributes", "positions", "both"),
@@ -305,6 +316,9 @@ def main():
     args = parser.parse_args()
     if args.lr is None:
         args.lr = 3e-6 if args.init_v3 else 3e-4
+    if (not math.isfinite(args.search_change_weight) or args.search_change_weight <= 0
+            or (args.evaluate and args.search_change_weight != 1)):
+        parser.error("--search-change-weight requires a positive finite training weight")
     if args.deck_readout_init and (not args.init_v3 or args.student != "multideck"):
         parser.error("--deck-readout-init requires --init-v3 --student multideck")
     if args.branch_lr_scale != 1 and (not args.init_v3 or args.student != "multideck"

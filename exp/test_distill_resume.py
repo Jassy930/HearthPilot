@@ -149,6 +149,8 @@ class ResumeTests(unittest.TestCase):
                 self.assertFalse((root / "part/final.pt").exists())
                 with self.assertRaisesRegex(ValueError, "Resume requires"):
                     fit("part", "base", "--resume")
+                with self.assertRaisesRegex(ValueError, "Resume requires"):
+                    fit("part", "multideck", "--resume", "--search-change-weight", "3")
                 fit("part", "multideck", "--resume")
             expected, _ = auto.load_checkpoint(root / "full/final.pt", "cpu")
             resumed, _ = auto.load_checkpoint(root / "part/final.pt", "cpu")

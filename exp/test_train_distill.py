@@ -264,6 +264,29 @@ class DistillTests(unittest.TestCase):
             self.assertFalse(torch.equal(*targets))
             torch.testing.assert_close(*results, rtol=0, atol=0)
 
+    def test_changed_search_weight_affects_only_policy_loss(self):
+        from test_distill_resume import tiny
+
+        prior = tiny(5, 1).eval().requires_grad_(False)
+        prior.pol_head2.weight.zero_()
+        student = tiny(5, 2).eval()
+        g = game()
+        g["Steps"] += [deepcopy(g["Steps"][0]), dict(g["Steps"][0], SearchVisits=[0, 0])]
+        inputs, y = auto.trajectory_batch([g], VOCAB, "cpu", self.args, config=student.config)
+        rows = y["policy_rows"][y["has_search_q"]]
+        target = torch.tensor([[.8, .2], [.1, .9]])
+        ce = -(target * student(inputs[0])["policy_logits"][rows].log_softmax(-1)).sum(-1)
+        losses, metrics = [], []
+        for weight in (1., 3.):
+            self.args.search_change_weight = weight
+            with (patch.object(auto, "search_policy_target", return_value=target),
+                  patch.object(auto, "optimize") as optimize):
+                metrics.append(update(student, prior, None, inputs, y, self.args))
+                losses.append(optimize.call_args.args[2])
+        self.assertEqual(metrics[0], metrics[1])
+        self.assertEqual(metrics[0][0], 2)
+        torch.testing.assert_close(losses[1] - losses[0], (ce[1] - ce[0]) / 4)
+
     def test_frozen_collector_and_random_students(self):
         collector = random_model(5, 1).eval().requires_grad_(False)
         for multideck in (False, True):
