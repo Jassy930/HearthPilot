@@ -156,6 +156,7 @@ namespace SabberStoneCore.Model.Snapshots
                         if (_runtimeServices == null) game.PowerHistory.RestoreHandReveals(reveals);
                     }
                     if (stream.Position != stream.Length) throw new SerializationException("Trailing snapshot data.");
+                    if (_runtimeServices == null) game.PowerHistory?.RestoreOpeningSources(game.Id);
                     game.RestoreSnapshotConfiguration((flags & 1) != 0, legacyBoardTransformAge);
                     game.RestoreOfflinePools(manifest);
                     return game;
