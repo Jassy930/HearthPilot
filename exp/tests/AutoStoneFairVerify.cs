@@ -33,6 +33,7 @@ internal static partial class TurnValueExperiment
         FairNabSource();
         FairReplacements();
         FairSearchHistory();
+        GumbelBranchVerify();
         Console.WriteLine("PASS AutoStone fair view: mulligan, hidden deck, opponent plays and branch history");
         return 0;
     }
