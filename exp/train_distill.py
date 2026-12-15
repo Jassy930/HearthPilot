@@ -18,17 +18,14 @@ import train_autostone as auto
 
 
 def random_model(vocab_size, seed, multideck=False, *, action_head="v3", resource_encoder="mean",
-                 public_history="counts", aux_task=None, aux_weight=.1):
+                 public_history="counts", aux_task=None, aux_weight=.1, match_c_init=False):
     torch.manual_seed(seed)
     config = auto.AutoConfig(history_mode="none", mask_eot_dead_features=True, eot_mask_version=3,
                              use_omniscient_critic=False, use_deck_context=multideck,
                              history_layers=1 if multideck else 3, action_head=action_head,
                              resource_encoder=resource_encoder, public_history=public_history,
-                             aux_task=aux_task, aux_weight=aux_weight)
-    model = auto.AutoStoneNet(vocab_size, config)
-    # V3 默认把语义表和可学习残差都置零。独立随机码使不同卡牌从第一步就可区分。
-    model.sem_emb[1:].normal_(std=config.sem_dim ** -0.5)
-    return model
+                             aux_task=aux_task, aux_weight=aux_weight, match_c_init=match_c_init)
+    return auto.random_student(vocab_size, config)
 
 
 def update(model, collector, optimizer, inputs, targets, args):
@@ -66,7 +63,7 @@ def update(model, collector, optimizer, inputs, targets, args):
 
 def run(args):
     started = time.perf_counter()
-    variants = ("action_head", "resource_encoder", "public_history", "aux_task", "aux_weight")
+    variants = ("action_head", "resource_encoder", "public_history", "aux_task", "aux_weight", "match_c_init")
     options = {k: getattr(args, k) for k in variants if getattr(args, k, None) is not None}
     collector, vocab = auto.load_checkpoint(args.collector, args.device)
     if args.evaluate:
@@ -245,6 +242,8 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--student", choices=("base", "multideck"))
     mode.add_argument("--evaluate", type=Path)
+    parser.add_argument("--match-c-init", action="store_true", default=None,
+                        help="随机 base 学生使用同种子多牌组学生的共享初值和固定随机码，评估时仅核对")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--from-collector", action="store_true", help="C 自博弈从本轮采样参数和归一化统计接续更新")
     parser.add_argument("--token-init", choices=("attributes", "positions", "both"),
@@ -275,6 +274,8 @@ def main():
         parser.error("--student requires --out")
     if args.workers < 0:
         parser.error("--workers must be non-negative")
+    if args.match_c_init and (args.student == "multideck" or args.from_collector or getattr(args, "init_v3", None)):
+        parser.error("--match-c-init requires a randomly initialized base student or a matching checkpoint")
     if args.from_collector and args.student != "multideck":
         parser.error("--from-collector requires --student multideck")
     if args.evaluate and (args.resume or args.max_updates is not None):

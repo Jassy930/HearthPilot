@@ -1,4 +1,5 @@
 from collections import Counter
+from functools import partial
 import json
 import sys
 from types import SimpleNamespace
@@ -129,6 +130,23 @@ def test_public_card_training_resume_and_export(tmp_path, monkeypatch, catalog, 
     updated, _ = auto.load_checkpoint(fit("next", "--from-collector", "--seed", "43"), "cpu")
     assert updated.config == model.config and torch.equal(updated.sem_emb, model.sem_emb)
     assert not torch.equal(updated.pol_head2.weight, model.pol_head2.weight)
+
+
+def test_expand_matched_base_replays_the_multideck_random_stream(tmp_path, catalog, monkeypatch):
+    monkeypatch.setattr(auto, "AutoConfig", partial(auto.AutoConfig, sem_dim=8, emb_dim=8, d_model=16,
+                        n_heads=2, ffn_dim=32, state_layers=1, policy_hidden=16, value_hidden=16))
+    base = distill.random_model(5, 42, match_c_init=True)
+    deck = distill.random_model(5, 42, True)
+    expanded = []
+    for name, model in (("base", base), ("deck", deck)):
+        cards.initialize_cards(model, VOCAB, "lexical", 42)
+        path, out = tmp_path / f"{name}.pt", tmp_path / f"{name}-extra.pt"
+        auto.save_checkpoint(path, model, VOCAB)
+        cards.extend_checkpoint(path, out)
+        loaded, _ = auto.load_checkpoint(out, "cpu")
+        assert loaded.config.match_c_init == (name == "base")
+        expanded.append(loaded.sem_emb)
+    assert torch.equal(*expanded)
 
 
 def initial_student(mode):
