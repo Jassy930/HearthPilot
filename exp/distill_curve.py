@@ -8,15 +8,41 @@ from pathlib import Path
 import torch
 
 
-def read_run(path):
+def read_run(path, *, final_key=None):
     # 只取与训练进度原子保存的记录，权重与优化器保持文件映射，不构建模型。
     saved = torch.load(path / "resume.pt", weights_only=True, map_location="cpu", mmap=True)
-    return saved["settings"], saved["history"]
+    settings, history = saved["settings"], saved["history"]
+    if final_key is not None:
+        steps = math.ceil(history[0]["train_games"] / settings["batch_games"]) * settings["epochs"]
+        if history[-1]["step"] != steps:
+            raise ValueError(f"{path.name}: incomplete training budget")
+        final = torch.load(path / "final.pt", weights_only=True, map_location="cpu", mmap=True)
+        expected = {k: saved.get(k) for k in ("config", "vocab", "unknown_card_id_start")}
+        expected.update({k: settings.get(k) for k in ("student", "seed", "lr", final_key)})
+        expected.update(step=steps, epoch=settings["epochs"])
+        for key, value in expected.items():
+            if final.get(key) != value:
+                raise ValueError(f"{path.name}: final.pt differs from resume.pt in {key}")
+        # 同架构、同一步数也可能误拿另一组的权重。
+        a, b = saved["state_dict"], final["state_dict"]
+        if a.keys() != b.keys() or any(a[k].dtype != b[k].dtype or not torch.equal(a[k], b[k]) for k in a):
+            raise ValueError(f"{path.name}: final.pt weights differ from resume.pt")
+    return settings, history
 
 
-def curves(runs):
+def curves(runs, *, only_change=None):
     reference = next(iter(runs))
     baseline = runs[reference][0]
+    public_history = "public_counts"
+    if only_change is not None:
+        if len(runs) != 2:
+            raise ValueError("Expected exactly two runs for a single change")
+        other = list(runs.values())[1][0]
+        changes = {k for k in baseline.keys() | other.keys() if baseline.get(k) != other.get(k)}
+        if changes != {only_change}:
+            raise ValueError(f"Expected only {only_change} to change, got {sorted(changes)}")
+        if baseline.get("public_history") in ("recent", "turns", "decay"):
+            public_history = baseline["public_history"]
     budget = ("seed", "batch_games", "epochs", "device", "bf16")
     comparable = (*budget, "collector")
     expected_source = {k: v for k, v in baseline["source"].items() if k != "bound_attacks"}
@@ -31,8 +57,8 @@ def curves(runs):
         for key in comparable:
             if settings[key] != baseline[key]:
                 raise ValueError(f"{name}: different {key}")
-        if settings["student"] == "multideck" and settings.get("public_history") != "public_counts":
-            raise ValueError(f"{name}: expected public_counts")
+        if settings["student"] == "multideck" and settings.get("public_history") != public_history:
+            raise ValueError(f"{name}: expected {public_history}")
         if not source.get("mask_hand_age") or source.get("eot") != (True, 3):
             raise ValueError(f"{name}: expected masked hand ages and EOT v3")
         steps = [row["step"] for row in history]
@@ -94,10 +120,12 @@ def curves(runs):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", action="append", required=True, help="NAME=DIR，目录包含 resume.pt，首组为参照")
+    parser.add_argument("--only-change", help="对战前核对两组完整预算、最终权重和唯一变化的训练参数名")
+    args = parser.parse_args()
     runs = {}
-    for spec in parser.parse_args().run:
+    for spec in args.run:
         name, _, directory = spec.partition("=")
         if not name or not directory or name in runs:
             parser.error("Expected unique NAME=DIR")
-        runs[name] = read_run(Path(directory))
-    print(json.dumps(curves(runs), indent=2, allow_nan=False))
+        runs[name] = read_run(Path(directory), final_key=args.only_change)
+    print(json.dumps(curves(runs, only_change=args.only_change), indent=2, allow_nan=False))

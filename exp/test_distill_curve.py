@@ -68,3 +68,36 @@ def test_legacy_history_unmasked_input_or_unequal_visits():
     history[-1]["search_policy_steps"] += 1
     with pytest.raises(ValueError, match="budget"):
         curves(dict(ref=training(), other=(settings, history)))
+
+
+def test_final_pair_requires_only_the_declared_change():
+    key = "single_win_odds"
+    settings, history = training()
+    settings.update(public_history="recent", initial_weights=settings["collector"], branch_lr_scale=10)
+    candidate = dict(settings, single_win_odds=2)
+    runs = dict(q1=(settings, history), q2=(candidate, history))
+    with pytest.raises(ValueError, match="public_counts"):
+        curves(runs)
+    assert curves(runs, only_change=key)["models"]["q2"][key] == 2
+    with pytest.raises(ValueError, match="Expected only"):
+        curves(runs, only_change="lr")
+    candidate["branch_lr_scale"] = 1
+    with pytest.raises(ValueError, match="branch_lr_scale"):
+        curves(runs, only_change=key)
+
+
+def test_final_pair_rejects_partial_swapped_and_mislabeled_weights(tmp_path):
+    key = "single_win_odds"
+    settings, history = training()
+    settings[key] = 2
+    weights = dict(config={}, vocab={}, state_dict=dict(w=torch.tensor([1.])))
+    final = dict(weights, step=6, epoch=2, **{k: settings[k] for k in ("seed", "lr", "student", key)})
+    torch.save(dict(weights, settings=settings, history=history[:-1]), tmp_path / "resume.pt")
+    with pytest.raises(ValueError, match="incomplete"):
+        read_run(tmp_path, final_key=key)
+    torch.save(dict(weights, settings=settings, history=history), tmp_path / "resume.pt")
+    for change, reason in ((dict(step=3), "step"), (dict(single_win_odds=1), key),
+                           (dict(state_dict=dict(w=torch.tensor([2.]))), "weights")):
+        torch.save(dict(final, **change), tmp_path / "final.pt")
+        with pytest.raises(ValueError, match=reason):
+            read_run(tmp_path, final_key=key)
