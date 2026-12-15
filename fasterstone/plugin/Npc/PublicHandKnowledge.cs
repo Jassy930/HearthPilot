@@ -83,27 +83,27 @@ internal static class PublicHandKnowledge
         // Incremental, branch-local observations survive cold forks without rescanning packet history.
         foreach (var actor in enemy.HandZone)
             if (game.PowerHistory != null && game.PowerHistory.TryGetPublicHandReveal(actor.Id, enemy.PlayerId, out string id, out int cost)
-                && id != DiscoverRealRules.WatfinAnswer)
+                && id != DiscoverRealRules.WatfinAnswer && !DeathMeasures.Holds(id))
                 known[actor.Id] = new Card { Id = id, Cost = cost };
         foreach (var reward in QuestRewards(game, enemy)) known[reward.Key] = reward.Value;
         var handIds = new HashSet<int>(enemy.HandZone.Select(c => c.Id));
         foreach (int id in known.Keys.Where(id => !handIds.Contains(id)).ToArray()) known.Remove(id);
-        foreach (var card in enemy.HandZone)
-            if (card[GameTag.REVEALED] != 0 && DiscoverRealRules.VisibleBase(card.Card) is { } visible)
-                known[card.Id] = new Card { Id = visible.Id, Cost = card[GameTag.COST] };
-        if (captures)
-            foreach (var card in enemy.HandZone) {
-                // A holder's rules name its product (Slime 'em: "Each player gets a 3-Cost spell that resummons theirs"), so it
-                // is public once its generator was seen played and every captured minion was seen. Anything less stays hidden.
-                if (!DeathMeasures.Holds(card.Card.Id)) continue;
-                var held = card.AppliedEnchantments?.Where(e => e.CapturedCard != null && e.CapturedCard.Type == CardType.MINION).ToArray();
-                if (held == null || held.Length == 0) continue;
-                if (!publicCards.Values.Any(f => f is CardPlayedFact && f.EntityId == held[0].Creator?.Id)) continue;
-                if (!held.All(e => publicCards.Values.Any(f => f.DbfId == e.CapturedCard.AssetId))) continue;
-                var captured = held.Select(e => DiscoverRealRules.VisibleBase(e.CapturedCard)?.Id).ToArray();
-                if (captured.All(id => id != null)) known[card.Id] = new Card { Id = card.Card.Id, Cost = card[GameTag.COST],
-                    Captured = captured, CaptureEffect = held[0].Card.Id };
-            }
+        foreach (var card in enemy.HandZone) {
+            // 公开生成过复活法术，不能证明当前暗手的槽位、费用或私下复制的附件。
+            if (card[GameTag.REVEALED] == 0 || DiscoverRealRules.VisibleBase(card.Card) is not { } visible) continue;
+            var shown = known[card.Id] = new Card { Id = visible.Id, Cost = card[GameTag.COST] };
+            if (!captures || !DeathMeasures.Holds(visible.Id)) continue;
+            var entry = game.HistoryFacts.Query.HandEntries().LastOrDefault(f => f.EntityId == card.Id);
+            if (entry == null || entry.EntryKind != HistoryHandEntryKind.Generated ||
+                !publicCards.Values.Any(f => f is CardPlayedFact && f.EntityId == entry.SourceId)) continue;
+            var held = card.AppliedEnchantments?.Where(e => e.CapturedCard?.Type == CardType.MINION).ToArray();
+            if (held == null || held.Length == 0 || !held.All(e => e.Creator?.Id == entry.SourceId &&
+                publicCards.Values.Any(f => f.DbfId == e.CapturedCard.AssetId))) continue;
+            var captured = held.Select(e => DiscoverRealRules.VisibleBase(e.CapturedCard)?.Id).ToArray();
+            if (captured.Any(id => id == null)) continue;
+            shown.Captured = captured;
+            shown.CaptureEffect = held[0].Card.Id;
+        }
         return known;
     }
 
