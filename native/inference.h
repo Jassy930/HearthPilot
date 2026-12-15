@@ -211,7 +211,29 @@ struct Engine {
     void predict_exact(Rows batch) {
         // CUDA 全局录图期间，另一条流不能分配内存或同步。
         std::lock_guard lock(capture);
-        Batch(model, Shape(batch, masks.history), false).predict(batch, false);
+        Batch input(model, Shape(batch, masks.history), false);
+        if (masks.deck_context) {
+            // 与训练保持相同的去重顺序和填充长度。批内索引仅用于取回本人牌表的表示。
+            std::map<std::vector<int32_t>, int64_t> decks;
+            int64_t width = 0, n = batch.size();
+            auto indices = at::empty({n}, at::kLong);
+            auto events = at::empty({n, 32}, at::kFloat);
+            for (int64_t i = 0; i < n; ++i) {
+                auto& row = *batch[i];
+                indices.data_ptr<int64_t>()[i] = decks.try_emplace(row.starting, decks.size()).first->second;
+                width = std::max(width, int64_t(row.starting.size() / 4));
+                std::copy_n(row.event_counts.begin(), 32, events.data_ptr<float>() + 32 * i);
+            }
+            auto cards = at::zeros({int64_t(decks.size()), width, 4}, at::kLong);
+            for (auto& [deck, index] : decks)
+                std::copy(deck.begin(), deck.end(), cards.data_ptr<int64_t>() + index * width * 4);
+            auto encoded = model.get_method("encode_decks")({cards.to(at::kCUDA)}).toTuple();
+            input.gpu.insert("start_memory", encoded->elements()[0].toTensor());
+            input.gpu.insert("start_mask", encoded->elements()[1].toTensor());
+            input.gpu.insert("start_rows", indices.to(at::kCUDA));
+            input.gpu.insert("event_counts", events.to(at::kCUDA).log1p());
+        }
+        input.predict(batch, false);
     }
 
     // 同批先放所有根，再按请求顺序放候选。每个候选只与自己的根做交叉注意力。
@@ -279,7 +301,7 @@ struct Engine {
             ++batches;
             rows += batch.size();
             Shape s(batch, masks.history);
-            if (masks.previous || !s.bucket(policy)) {
+            if (masks.deck_context || masks.previous || !s.bucket(policy)) {
                 fallback += batch.size();
                 exact(batch);
                 continue;

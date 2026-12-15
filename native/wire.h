@@ -19,15 +19,16 @@ constexpr int max_frame = 64 << 20;
 
 struct Masks {
     int version, vocab, events;
-    bool history, previous;
+    bool history, previous, deck_context;
     std::vector<bool> global, eot;
     explicit Masks(const std::string& metadata) {
         std::istringstream in(metadata);
         std::string mode;
         if (!(in >> version >> mode >> vocab >> events) || version < 0 || version > 3 || vocab <= 0 || events <= 0 ||
-                (mode != "none" && mode != "full" && mode != "prev_turns"))
+                (mode != "none" && mode != "full" && mode != "prev_turns" && mode != "deck_v1"))
             throw std::runtime_error("Export the V3 model with exp/export_native_policy.py");
-        history = mode != "none";
+        deck_context = mode == "deck_v1";
+        history = mode == "full" || mode == "prev_turns";
         previous = mode == "prev_turns";
         for (auto* mask : {&global, &eot}) {
             mask->resize(vocab + 1);
@@ -43,6 +44,7 @@ struct Masks {
 
 struct Row {
     std::array<float, 128> dense;
+    std::vector<int32_t> starting, event_counts;
     std::vector<int32_t> deck, played, ids, components, cards;
     std::vector<float> deck_counts, played_counts, attrs, flags;
     std::vector<uint8_t> zones, slots, roles;
@@ -106,7 +108,8 @@ struct Reader {
             if (kind >= masks.events || own > 1 || side >= 7 || step >= 16 || turn >= 64)
                 throw std::invalid_argument("Invalid event metadata");
             // 单独估值看末条事件，分组估值由根和候选的位置决定掩码。
-            if (input == Input::value) eot = kind == 6 && own == 1;
+            // 结束回合的结算可能追加爆牌。旧模型沿用原掩码。
+            if (input == Input::value && !(masks.deck_context && kind == 13)) eot = kind == 6 && own == 1;
             if (masks.history) {
                 std::copy_n(event, 5, &r.ev_meta[5 * i]);
                 if (turn == 0 || (!own && kind != 13)) last_opp = std::max(last_opp, int(turn));
@@ -152,6 +155,30 @@ struct Reader {
 
     void state(Row& r, Input input) {
         r.output.clear();
+        if (masks.deck_context) {
+            int n = count(200);
+            if (!n) throw std::invalid_argument("Missing starting deck");
+            r.starting.resize(n * 4);
+            take(r.starting.data(), r.starting.size());
+            for (int i = 0; i < n; ++i) {
+                const auto* card = r.starting.data() + i * 4;
+                auto id = card[0], copies = card[1], owner = card[2], role = card[3];
+                if (id < 1 || id > masks.vocab || copies < 1 || copies > 100 || owner < 0 || owner > masks.vocab ||
+                        role < 1 || role > 3 || (role == 1) != (owner == 0) ||
+                        (i && !std::lexicographical_compare(card - 4, card, card, card + 4)))
+                    throw std::invalid_argument("Invalid starting deck row");
+            }
+            r.event_counts.resize(32);
+            take(r.event_counts.data(), r.event_counts.size());
+            for (int i = 0; i < 32; ++i) {
+                int kind = i % 16, seen = r.event_counts[i];
+                if (seen < 0 || (seen && (kind == 0 || kind == 5 || kind == 8 || kind == 10 || kind > 13)))
+                    throw std::invalid_argument("Invalid public event count");
+            }
+        } else {
+            r.starting.clear();
+            r.event_counts.clear();
+        }
         take(r.dense.data(), r.dense.size());
         for (float value : r.dense)
             if (!std::isfinite(value)) throw std::invalid_argument("Non-finite dense feature");
@@ -240,7 +267,10 @@ public:
 
     void decode(std::span<const char> bytes, const Masks& masks) {
         Reader reader{bytes, masks};
-        op = reader.get<uint8_t>();
+        int tag = reader.get<uint8_t>();
+        op = tag & 0x7f;
+        if (bool(tag & 0x80) != masks.deck_context || (masks.deck_context && op > 3))
+            throw std::invalid_argument("Policy and deck_v1 request do not match");
         if (reader.get<uint8_t>() != 0) throw std::invalid_argument("Only slot 0 is available");
         int n = reader.get<uint16_t>();
         if (op < 1 || op > 5 || (op == 1) != (n == 0))

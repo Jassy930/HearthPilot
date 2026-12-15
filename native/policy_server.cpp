@@ -153,6 +153,8 @@ int main(int argc, char** argv) try {
     Engine engine{std::move(model), masks, {}};
     if (meta.at("vocab.json").empty() || !engine.model.find_method("values"))
         throw runtime_error("Missing model metadata or values method, re-export policy.pt");
+    if (masks.deck_context != bool(engine.model.find_method("encode_decks")))
+        throw runtime_error("Inconsistent deck_v1 metadata and encoder, re-export policy.pt");
 
     int listener = checked(socket(AF_INET, SOCK_STREAM, 0));
     sockaddr_in addr{};
