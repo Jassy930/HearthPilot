@@ -1,6 +1,7 @@
 """按种子、持牌方向及训练集重叠程度复核全量四局配对评测。"""
 import argparse
 from collections import Counter, defaultdict
+import csv
 from itertools import chain
 import json
 import math
@@ -332,10 +333,34 @@ def checked_population(directory, training, held, decks):
     return expected
 
 
+def duel_conditions(folder, plan):
+    path = folder / "duel-run.tsv"
+    if not path.exists():
+        return None
+    with path.open(encoding="utf-8", newline="") as f:
+        rows = list(csv.reader(f, dialect="excel-tab", strict=True))
+    fields = dict(rows)
+    roles = {"primary.model": "candidate", "primary.opp_model": "baseline",
+             "opponent.model": "baseline", "opponent.opp_model": "candidate",
+             "first": str(plan["First"]), "seeds": str(len(plan["Pairs"]))}
+    required = ("engine policy_server candidate baseline candidate_port baseline_port shards workers "
+                "mulligan_only search_mode rollout_k lethal_k lethal_ms mull_draws plan_reuse "
+                "AUTOSTONE_BENCH_CLIENT_CACHE HEARTHPILOT_DECK_PREP HEARTHPILOT_DECK_GRAPHS "
+                "candidate_preparation baseline_preparation").split()
+    if (len(fields) != len(rows) or not roles.items() <= fields.items()
+            or not all(fields.get(k) for k in required) or fields["candidate_port"] == fields["baseline_port"]):
+        raise ValueError(f"Invalid duel conditions in {path}")
+    # 允许候选采用各自支持的牌表预处理。端口由两个服务在启动时分配。
+    for key in ("candidate", "candidate_preparation", "candidate_port", "baseline_port"):
+        del fields[key]
+    return fields
+
+
 def check_paired_inputs(plan_path, directory, files=()):
     # 未抽到的牌表也可能进入搜索先验。旧实验两轮分目录，另核对分片旁的排表和公开候选。
     expected = json.loads(plan_path.read_text(encoding="utf-8"))
     pool = population(plan_path.parent)
+    conditions = duel_conditions(plan_path.parent, expected)
     reference = directory.resolve() if directory else None
     folders = {p.resolve().parent for p in files}
     if reference:
@@ -346,6 +371,8 @@ def check_paired_inputs(plan_path, directory, files=()):
             raise ValueError("Different evaluation plan")
         if population(folder) != pool:
             raise ValueError("Different public population")
+        if folder != plan_path.resolve().parent and duel_conditions(folder, expected) != conditions:
+            raise ValueError("Different duel conditions")
     return expected
 
 
@@ -407,7 +434,7 @@ def main():
             if {p.resolve() for p in paths} != {p.resolve() for p in folder.glob(f"{prefix}-*.jsonl")}:
                 raise ValueError(f"Expected the complete {prefix} round from {folder}")
     held = read_holdout(args.holdout_seeds)
-    if args.compare_run or held:
+    if args.compare_run or held or (folder / "duel-run.tsv").is_file():
         check_paired_inputs(args.plan, args.compare_run, files)
     decks = {}
     plan = read_plan(args.plan, decks)

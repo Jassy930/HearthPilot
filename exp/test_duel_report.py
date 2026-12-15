@@ -1,5 +1,6 @@
 from collections import Counter
 from contextlib import redirect_stdout
+import csv
 import io
 import json
 from pathlib import Path
@@ -9,7 +10,7 @@ from unittest.mock import patch
 
 from deck_holdout import held_seeds, independent_pool, public_population
 from deck_pool import Deck, read_holdout, read_plan, similar_groups
-from duel_report import analyze, compare_run, exposure, main, paired_rates, training_pairs
+from duel_report import analyze, check_paired_inputs, compare_run, exposure, main, paired_rates, training_pairs
 from duel_table import groups, matrix, summary
 
 
@@ -242,6 +243,47 @@ class DuelReportTests(unittest.TestCase):
                 (folder / "duel.json").write_text(json.dumps(counts))
                 with self.assertRaisesRegex(ValueError, "native duel result"):
                     run(compare=folder == reference)
+
+    def test_compare_matches_native_models_roles_and_search_conditions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            other = root / "other"
+            other.mkdir()
+            plan = root / "plan.json"
+            for folder in (root, other):
+                (folder / plan.name).write_text('{"First": 9, "Pairs": [[0, 0]]}')
+            roles = {"primary.model": "candidate", "primary.opp_model": "baseline",
+                     "opponent.model": "baseline", "opponent.opp_model": "candidate"}
+            base = dict(engine="/bin/game", policy_server="/bin/server", baseline='/r\t"12a"', candidate="/a",
+                        first=9, seeds=1, shards=1, workers=6, mulligan_only=0, search_mode="gumbel",
+                        rollout_k=16, lethal_k=64, lethal_ms=0, mull_draws=4, plan_reuse=1, candidate_port=12,
+                        baseline_port=13, AUTOSTONE_BENCH_CLIENT_CACHE=1, HEARTHPILOT_DECK_PREP=1,
+                        HEARTHPILOT_DECK_GRAPHS=0, candidate_preparation="unsupported",
+                        baseline_preparation="unsupported", **roles)
+
+            def save(folder, data):
+                with (folder / "duel-run.tsv").open("w", newline="") as f:
+                    csv.writer(f, dialect="excel-tab").writerows(data.items())
+
+            save(root, base)
+            with self.assertRaisesRegex(ValueError, "duel conditions"):
+                check_paired_inputs(plan, other)
+            second = dict(base, candidate="/b", candidate_port=14, baseline_port=15,
+                          candidate_preparation="flat_v1 recent")
+            save(other, second)
+            check_paired_inputs(plan, other)
+            for k, v in (("baseline", "/other"), ("engine", "/game2"), ("policy_server", "/server2"),
+                         ("baseline_preparation", "off"), ("rollout_k", 4), ("workers", 5),
+                         ("HEARTHPILOT_DECK_GRAPHS", 1), ("duel_turn_ms", 500)):
+                with self.subTest(key=k), self.assertRaisesRegex(ValueError, "duel conditions"):
+                    save(other, dict(second, **{k: v}))
+                    check_paired_inputs(plan, other)
+            for changes in ({"opponent.model": "candidate"}, {"first": 1}, {"seeds": 2},
+                            {"baseline_port": 12}, {"baseline": ""}):
+                with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "duel conditions"):
+                    for folder in (root, other):
+                        save(folder, base | changes)
+                    check_paired_inputs(plan, other)
 
     def test_compare_cli_checks_pool_unused_decks_and_both_round_directories(self):
         with tempfile.TemporaryDirectory() as tmp, patch("deck_pool.decode_deck", side_effect=deck):

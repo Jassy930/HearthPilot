@@ -326,6 +326,8 @@ bash native/sample.sh --duel candidate.pt r12a.pt data/compare-8740000 100 87400
 - `first`、`seeds`、`shards`、`workers` 和搜索参数按正式分片记录，进程数已经按种子数截断。仅实际限时调度有 `duel_turn_ms`。缓存、牌表预处理和录图开关记录启动请求。
 - `candidate_preparation` 和 `baseline_preparation` 分别取服务启动时确认的模式，如 `flat_v1 recent`。`off` 表示未请求，`unsupported` 表示服务明确回退普通方法，`unconfirmed` 表示已请求但未见服务确认。基础模型 `none_v2` 不使用牌表预处理。`deck_v2` 即使启用预处理也可能按批回退，实际行数需另查服务统计。
 
+`exp/duel_report.py` 校验启动表的双向角色与排表范围。配对时还要求两端的基线、引擎、服务路径、预算、并发和预处理请求相同，允许切换候选包、候选实际预处理模式和启动端口。只有一边提供启动表时拒绝比较。两边都没有表的旧实验仍能比较，需另查运行记录确认条件。
+
 记录逻辑不读取权重内容，路径相同不能证明文件未被替换，也无法区分同名的旧 `none` 和 `none_v2`。应保留冻结导出包及其导出记录。启动表含本机路径，仅留在实验目录。完成情况仍看退出码与 `duel.json`。
 
 `--duel` 需要 Bash 4.4 以上和 GNU realpath。在 Linux 上可用 `python3 native/test_sample.py -v` 核对启动记录与两轮实参。测试使用替身，无需模型或 GPU。
