@@ -9,12 +9,20 @@ from pathlib import Path
 
 def _check_bindings(tokens):
     for token in tokens:
-        if token["Zone"] not in (6, 7) or token["CardId"] not in ("BE_EVENT_103e", "TLC_435e", "TLC_442e", "TLC_900e"):
+        zone, card, attrs = token["Zone"], token["CardId"], token["Attrs"]
+        if zone in (5, 7) and 5 in token.get("CompRoles", ()):
+            raise ValueError("Private stored spell on opponent")
+        if card in ("MEND_046t", "TIME_704t", "BE_055t", "EDR_454t", "EDR_259e1"):
+            # 装备区的武器用第 8 列表示攻击力，只有光环在这里保存脚本字段。
+            if ((zone == 3 and (attrs[3] or attrs[4])) or (zone in (4, 5) and attrs[41])
+                    or (zone in (6, 7) and card == "EDR_259e1" and attrs[8])):
+                raise ValueError("Entity number in model input")
+        if zone not in (6, 7) or card not in ("BE_EVENT_103e", "TLC_435e", "TLC_442e", "TLC_900e"):
             continue
-        first, second = token["Attrs"][8:10]
+        first, second = attrs[8:10]
         slots = [math.log1p(t["Slot"] + 1) for t in tokens if t["Zone"] == 3]
-        pair = token["CardId"] == "BE_EVENT_103e"
-        if (token["Zone"] != 6 or ((first != 0 and second - first <= 2e-6) if pair else second != 0)
+        pair = card == "BE_EVENT_103e"
+        if (zone != 6 or ((first != 0 and second - first <= 2e-6) if pair else second != 0)
                 or any(x and not any(math.isclose(x, s, abs_tol=1e-6) for s in slots) for x in (first, second))):
             raise ValueError("Invalid private hand binding")
 

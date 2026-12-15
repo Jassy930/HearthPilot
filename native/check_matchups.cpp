@@ -67,8 +67,15 @@ static void training(element game) {
                 require(t["CardId"].is_string() && t["Zone"].is_uint64() && t["Slot"].is_int64(), "Invalid token");
                 features(t["Attrs"], 44);
                 auto zone = t["Zone"].get_uint64().value();
+                string_view id = t["CardId"].get_string().value();
+                if (id == "MEND_046t" || id == "TIME_704t" || id == "BE_055t" || id == "EDR_454t" || id == "EDR_259e1") {
+                    auto attrs = t["Attrs"].get_array().value();
+                    auto zero = [&](size_t i) { return attrs.at(i).get_double().value() == 0; };
+                    if (zone == 3) require(zero(3) && zero(4), "Entity number in model input");
+                    if (zone == 4 || zone == 5) require(zero(41), "Entity number in model input");
+                    if ((zone == 6 || zone == 7) && id == "EDR_259e1") require(zero(8), "Entity number in model input");
+                }
                 if (zone == 6 || zone == 7) {
-                    string_view id = t["CardId"].get_string().value();
                     bool pair = id == "BE_EVENT_103e";
                     if (pair || id == "TLC_435e" || id == "TLC_442e" || id == "TLC_900e") {
                         auto visible = [&](double x) {
@@ -89,7 +96,11 @@ static void training(element game) {
                     auto cards = ids.get_array().value(), kinds = roles.get_array().value();
                     require(cards.size() == kinds.size() && cards.size() <= 6, "Invalid component counts");
                     for (element id : cards) require(id.is_string(), "Invalid component card");
-                    for (element role : kinds) require(role.is_uint64(), "Invalid component role");
+                    for (element role : kinds) {
+                        require(role.is_uint64(), "Invalid component role");
+                        if (zone == 5 || zone == 7)
+                            require(role.get_uint64().value() != 5, "Private stored spell on opponent");
+                    }
                 }
             }
             if (name == "Turn0Samples") continue;

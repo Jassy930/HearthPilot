@@ -105,6 +105,35 @@ class CheckMatchups(unittest.TestCase):
                         if not ok:
                             self.assertIn(b"private hand binding", result.stderr)
 
+    def test_training_checks_stored_cards(self):
+        binary = Path(__file__).resolve().parents[1] / "native/build/check_matchups"
+        with tempfile.TemporaryDirectory() as tmp:
+            plan, shard = Path(tmp) / "plan.json", Path(tmp) / "rollout-0.jsonl"
+            plan.write_text(json.dumps(self.plan))
+            for card, zone, column, role, error in (
+                ("MEND_046t", 3, 3, 5, "Entity number"), ("TIME_704t", 3, 4, 5, "Entity number"),
+                ("BE_055t", 3, 3, 5, "Entity number"), ("BE_055t", 7, 8, 7, None),
+                ("EDR_454t", 5, 41, 6, "Entity number"), ("EDR_454t", 5, 42, 6, None),
+                ("EDR_259e1", 6, 8, 5, "Entity number"), ("EDR_259e1", 6, 9, 5, None),
+                ("EDR_259e1", 7, 9, 5, "Private stored spell"), ("BE_055t", 7, 8, 5, "Private stored spell"),
+            ):
+                games = self.games_with_history()
+                tokens = games[0]["EotSamples"][0]["State"]["Tokens"]
+                attrs = [0] * 44
+                attrs[column] = 1
+                tokens.append(dict(tokens[0], CardId=card, Zone=zone, Attrs=attrs, CompRoles=[role]))
+                if error:
+                    with self.assertRaisesRegex(ValueError, error):
+                        check(self.plan, map(json.dumps, games), 1, audit=Counter())
+                else:
+                    check(self.plan, map(json.dumps, games), 1, audit=Counter())
+                if binary.exists():
+                    shard.write_text("\n".join(map(json.dumps, games)))
+                    result = subprocess.run([binary, plan, "--training", shard], capture_output=True)
+                    self.assertEqual(result.returncode == 0, error is None, result.stderr)
+                    if error:
+                        self.assertIn(error.encode(), result.stderr)
+
     def test_native_training(self):
         binary = Path(__file__).resolve().parents[1] / "native/build/check_matchups"
         if not binary.exists():
