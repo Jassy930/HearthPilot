@@ -16,6 +16,7 @@ internal static partial class TurnValueExperiment
         FairHandBinding();
         FairMapBinding();
         FairCapturedSpell();
+        VerifyHandOffers();
         FairStoredComponents();
         FairWatfinOffers();
         FairAyaCoins();
