@@ -1299,6 +1299,7 @@ public sealed class FairBotState
         var copy = exact ? source.CloneExact() : source.CloneForSimulation(artificialSeed);
         var copyChooser = copy.Player1.PlayerId == owner ? copy.Player1 : copy.Player2;
         List<(int Id, bool Retained)> ownDeckOffers = null;
+        bool directDeckChoice = false;
         // 直接展示的赠礼牌保留选择编号。展示代理只能证明牌面，不能锁定同名牌中的某张实牌。
         var choices = copyChooser.Choice?.Choices;
         var offered = new HashSet<int>();
@@ -1309,6 +1310,7 @@ public sealed class FairBotState
             {
                 offered.Add(id);
                 var offer = copy.IdEntityDic[id];
+                if (offer.Zone == copyChooser.DeckZone) directDeckChoice = true;
                 int bound = offer[DiscoverRealRules.BoundEntity];
                 if (bound != 0 && !exact && options?.MaterializeOwnDeckTriggers == true
                     && copy.IdEntityDic.TryGetValue(bound, out var target) && target.Zone == copyChooser.DeckZone)
@@ -1895,6 +1897,19 @@ public sealed class FairBotState
                     sampledOrigins[slot.Id] = sample.Definition != null && sample.Original;
 #endif
                 }
+#if ENGINE_SOURCE
+                if (materialize && directDeckChoice)
+                {
+                    // 展示牌按选项次序，匿名样本按模拟编号。保留选择和赠礼，不让展示牌的实体号决定抽序。
+                    var order = deck.OrderBy(c => choices.IndexOf(c.Id)).ThenBy(c => c.Id).ToArray();
+                    for (int i = order.Length - 1; i > 0; i--)
+                    {
+                        int j = random.Next(i + 1);
+                        (order[i], order[j]) = (order[j], order[i]);
+                    }
+                    for (int i = 0; i < order.Length; i++) deck.SetEntity(i, order[i]);
+                }
+#endif
             }
 #if ENGINE_SOURCE
             if (options?.MaterializeOwnDeckTriggers == true && !exact && retainedSlots.Length != 0)
@@ -1984,7 +1999,15 @@ public sealed class FairBotState
             if (offer is EngineUnknown) continue;
             // 不同时刻重复展示同名牌不证明有两张。当前同一组中的每个选项必须独占一格。
             int bound = 0;
-            if (retained)
+            if (retained && player.Choice != null)
+                foreach (int pick in player.Choice.Choices)
+                {
+                    var shown = game.IdEntityDic[pick];
+                    if (shown.Zone != deck || !SameDisplay(shown, offer)) continue;
+                    bound = pick;
+                    break;
+                }
+            if (retained && bound == 0)
                 for (int j = 0; j < i; j++)
                 {
                     var earlier = game.IdEntityDic[offers[j].Id];

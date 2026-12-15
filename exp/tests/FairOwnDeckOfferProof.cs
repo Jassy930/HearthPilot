@@ -7,6 +7,108 @@ using SabberStoneCore.Tasks.PlayerTasks;
 
 internal static partial class TurnValueExperiment
 {
+    private static string[] RogueOfferDeck(int seat, string source)
+    {
+        var list = LocalDecks.PlayerCoreStarterDecks.Single(d => d.Id == "player-core-rogue").CardIds;
+        list.Remove("TLC_515");
+        list.Remove("CORE_EX1_129");
+        list.RemoveAll(c => c == "CORE_EX1_134");
+        list.InsertRange(0, new[] { source, "CORE_EX1_129" });
+        list.Insert(seat == 1 ? 4 : 5, "CORE_EX1_134");
+        list.Insert(19, "CORE_EX1_134");
+        return list.ToArray();
+    }
+
+    private static void VerifyDirectDeckOffers()
+    {
+        foreach (int seat in new[] { 1, 2 })
+        foreach (string source in new[] { "EDR_856", "CORE_DS1_184" })
+            Require(Draw(seat, source, false).SequenceEqual(Draw(seat, source, true)),
+                "A direct offer's entity number determined a simulated draw: " + source);
+
+        static List<string> Draw(int seat, string source, bool swap)
+        {
+            bool gifted = source == "EDR_856";
+            var game = FairFixture(CardClass.ROGUE, RogueOfferDeck(seat, source), seed: 41);
+            var trace = FairTrace(game);
+            if (seat == 2) FairMove(game, trace, t => t is EndTurnTask);
+            var owner = game.CurrentPlayer;
+            owner.BaseMana = 10;
+            var deck = owner.DeckZone;
+            var top = deck.TopCard;
+            var other = deck.First(c => c.Card.Id == top.Card.Id);
+            Require(top != other && top.Card.Id == "CORE_EX1_134", "Missing duplicate behind a direct offer.");
+            if (!gifted)
+                foreach (var card in new[] { (Minion)top, (Minion)other }) { card.Cost = 2; card.AttackDamage = 9; }
+            int fan = owner.HandZone.Single(c => c.Card.Id == "CORE_EX1_129").Id;
+            if (swap)
+            {
+                deck.SetEntity(Array.IndexOf(deck.ToArray(), other), top);
+                deck.SetEntity(deck.Count - 1, other);
+            }
+            game.SetRandomSeed(gifted ? 1 : 7);
+            FairMove(game, trace, t => t.Source?.Card.Id == source);
+            int[] ids = owner.Choice.Choices.ToArray();
+            int agent = (swap == gifted ? other : top).Id;
+            Require(ids.Length == 3 && ids.Contains(agent), "Expected opposite copies in the offer.");
+            var (root, events) = SrbEncode(game, trace, seat);
+            var rows = new List<string> { JsonSerializer.Serialize(root, AutoJson), JsonSerializer.Serialize(events, AutoJson) };
+            var grants = ids.Select(id => gifted ? game.IdEntityDic[game.IdEntityDic[id][GameTag.DARK_GIFT_ENTITY]].Card.Id : "").ToArray();
+            rows.AddRange(grants);
+            var old = deck.Select(c => c.Id).ToArray();
+            var hidden = FairChoiceTemplate(game, 3 - seat, trace).Instantiate(3).FingerprintGame;
+            Require(hidden.CurrentPlayer.DeckZone.All(c => c is Unknown), "The opponent saw a direct offer.");
+            var template = FairChoiceTemplate(gifted ? Game.LoadSnapshot(game.SaveSnapshot()) : game.CloneExact(), seat, trace);
+            foreach (int seed in new[] { 3, 5, 7, 11, 13, 17 })
+            {
+                var state = template.Instantiate(seed);
+                var player = state.FingerprintGame.CurrentPlayer;
+                var choices = AutoSearchTasks(state).OfType<ChooseTask>().ToArray();
+                Require(player.Choice.Choices.SequenceEqual(ids) && choices.Length == ids.Length &&
+                    player.DeckZone.Select(c => c.Id).Distinct().Count() == deck.Count, "Direct offer identity changed.");
+                for (int i = 0; i < ids.Length; i++)
+                {
+                    var task = choices.Single(t => t.Choices.Contains(ids[i]));
+                    var next = state.ApplyLegal(BotAction.From(task));
+                    var picked = next.FingerprintGame.CurrentPlayer.HandZone.Last();
+                    Require(picked.Id == ids[i] && (!gifted || DarkGifts.GiftsOf(picked).Single().Card.Id ==
+                        DarkGifts.Registry.Single(g => g.SpellId == grants[i]).EnchantmentId), "Direct draw or gift pairing changed.");
+                    if (!gifted && picked.Id == agent)
+                        Require(picked is Minion { Cost: 2, AttackDamage: 9 }, "Tracking lost the displayed modifiers.");
+                    Require(ids.Where(id => id != picked.Id).All(id => !DarkGifts.Has(next.FingerprintGame.IdEntityDic[id])),
+                        "A rejected offer received a gift.");
+                    var play = AutoSearchTasks(next).First(t => t.Source?.Id == fan);
+                    var drawn = next.ApplyLegal(BotAction.From(play)).FingerprintGame.CurrentPlayer.HandZone.Last();
+                    rows.Add(drawn.Card.Id);
+                }
+                rows.AddRange(player.DeckZone.Select(c => c.Card.Id));
+            }
+            Require(owner.Choice.Choices.SequenceEqual(ids) && deck.Select(c => c.Id).SequenceEqual(old),
+                "Sampling a direct offer changed the actual deck.");
+            if (gifted)
+            {
+                Require(game.IdEntityDic[owner.Choice.SourceId].Card.Id == "EDR_102t", "Missing Dark Gift executor.");
+                int chosen = ids.Single(id => game.IdEntityDic[game.IdEntityDic[id][GameTag.DARK_GIFT_ENTITY]].Card.Id == "EDR_100t5");
+                FairMove(game, trace, t => t is ChooseTask c && c.Choices.Contains(chosen));
+                var otherSeat = FairChoiceTemplate(game, 3 - seat, trace).Instantiate(3).FingerprintGame;
+                Require(otherSeat.CurrentPlayer.HandZone.All(c => c is Unknown) &&
+                    otherSeat.CurrentPlayer.DeckZone.All(c => c is Unknown), "Gift visible to the opposing seat.");
+                var rebuilt = FairChoiceTemplate(game, seat, trace).Instantiate(3);
+                var held = rebuilt.FingerprintGame.CurrentPlayer.HandZone.Last();
+                Require(held.Id == chosen && DarkGifts.GiftsOf(held).Single().Card.Id == "EDR_100t5e",
+                    "The actual pick lost its gift in a new search.");
+                var play = AutoSearchTasks(rebuilt).First(t => t.Source?.Id == chosen);
+                var result = rebuilt.ApplyLegal(BotAction.From(play)).FingerprintGame.CurrentPlayer;
+                FairMove(game, trace, t => BotAction.From(play).Equals(BotAction.From(t)));
+                Require(result.BoardZone.Count(c => c.Card.Id == held.Card.Id) == 2 &&
+                    owner.BoardZone.Select(c => c.Card.Id).SequenceEqual(result.BoardZone.Select(c => c.Card.Id)),
+                    $"Living Nightmare mismatch: live {string.Join(",", owner.BoardZone.Select(c => c.Card.Id))}, " +
+                    $"simulated {string.Join(",", result.BoardZone.Select(c => c.Card.Id))}.");
+            }
+            return rows;
+        }
+    }
+
     private static void VerifyCultistMap()
     {
         foreach (int seat in new[] { 1, 2 })
@@ -95,14 +197,7 @@ internal static partial class TurnValueExperiment
 
         static List<string> Draw(int seat, bool swap, bool gift = false)
         {
-            var list = LocalDecks.PlayerCoreStarterDecks.Single(d => d.Id == "player-core-rogue").CardIds;
-            list.Remove("TLC_515");
-            list.Remove("CORE_EX1_129");
-            list.RemoveAll(c => c == "CORE_EX1_134");
-            list.InsertRange(0, new[] { "TLC_515", "CORE_EX1_129" });
-            list.Insert(seat == 1 ? 4 : 5, "CORE_EX1_134");
-            list.Insert(19, "CORE_EX1_134");
-            var game = FairFixture(CardClass.ROGUE, list.ToArray(), seed: 41);
+            var game = FairFixture(CardClass.ROGUE, RogueOfferDeck(seat, "TLC_515"), seed: 41);
             var trace = FairTrace(game);
             if (seat == 2) FairMove(game, trace, t => t is EndTurnTask);
             var owner = game.CurrentPlayer;
@@ -211,6 +306,21 @@ internal static partial class TurnValueExperiment
             var afterDraw = PlayHeld(moved);
             Require(afterDraw.CurrentPlayer.Choice?.Choices.Single() is int remaining &&
                 afterDraw.IdEntityDic[remaining].Card.Id == "CS2_182", "A drawn rejection was offered again.");
+
+            // 后一次展示同一张已知唯一的随从，不能在模拟牌库里凭空多出一张。
+            var prompt = game.CloneExact();
+            var lord = Add(prompt.CurrentPlayer, "EDR_856", Zone.HAND);
+            prompt.SetRandomSeed(1);
+            Apply(prompt, prompt.CurrentPlayer.Options().First(t => t.Source == lord));
+            var both = FairChoiceTemplate(prompt, seat, trace).Instantiate(3);
+            Require(both.FingerprintGame.CurrentPlayer.DeckZone.Count(c => c.Card.Id == changed.Card.Id) == 1,
+                "A repeated direct offer duplicated a known map rejection.");
+            var grant = AutoSearchTasks(both).OfType<ChooseTask>().Single(t => t.Choices.Contains(changed.Id));
+            var chosen = both.ApplyLegal(BotAction.From(grant));
+            var play = AutoSearchTasks(chosen).First(t => t.Source?.Id == held.Id);
+            var again = chosen.ApplyLegal(BotAction.From(play)).FingerprintGame;
+            Require(again.CurrentPlayer.Choice?.Choices.Single() is int last && again.IdEntityDic[last].Card.Id == "CS2_182",
+                "Drawing a visible map rejection through a gift failed to consume its residence.");
 
             var bounced = game.CloneExact();
             var other = bounced.CurrentPlayer;
