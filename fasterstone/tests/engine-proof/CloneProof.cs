@@ -343,6 +343,70 @@ internal static class CloneProof
         }
     }
 
+    private static void PendingReborns()
+    {
+        foreach (bool history in new[] { true, false })
+        foreach (bool mixed in new[] { false, true })
+        {
+            var game = LocationProofs.Game(history: history);
+            var p = game.Player1;
+            var mummy = LocationProofs.Minion(p, "ULD_217");
+            var gifted = LocationProofs.Minion(p);
+            foreach (string id in new[] { "EDR_100t9e", "EDR_100t3e", "CS2_011o" })
+                SabberStoneCore.Actions.Generic.AddEnchantmentBlock(game, Cards.FromId(id), p.Hero, gifted);
+            gifted.Damage = 2;
+            if (mixed) LocationProofs.Location(p).Destroy();
+            gifted.Destroy();
+            mummy.Destroy();
+            game.GraveYard();
+            Check(!game.IsSnapshotBoundary && game.TaskQueue.IsQuiescent, "Reborn awaits cleanup after death creation");
+            game.PowerHistory?.Last.Clear();
+            var exact = game.CloneExact(history);
+            var simulation = game.CloneForSimulation(19, history);
+            foreach (var branch in new[] { exact, simulation, game })
+            {
+                Check(branch.DarkGiftRebirths.TryGetValue(gifted.Id, out var saved) && saved.Enchantments.Length > 0 &&
+                    saved.Enchantments.All(e => ReferenceEquals(e, branch.IdEntityDic[e.Id]) && e.Creator == branch.Player1.Hero),
+                    "pending Reborn retains branch-local enchantments");
+                branch.DeathProcessingAndAuraUpdate();
+                var board = branch.Player1.BoardZone;
+                Check(board.Count == 2 && board[0].Card.Id == mummy.Card.Id && board[0].Health == 1 &&
+                    board[1].Card.Id == gifted.Card.Id && board[1].Health == 9 && board[1].HasTaunt && board[1].AttackDamage == 6 &&
+                    board.All(m => m[GameTag.REBORN] == 0 && m[GameTag.HAS_BEEN_REBORN] == 1),
+                    "printed and enchanted Reborn settle in play order");
+                Check(branch.DarkGiftRebirths.Count == 0 && branch.HistoryFacts.Query.Reborns().Count() == 2,
+                    "Reborn consumes each pending source once");
+            }
+            SameState(game, exact);
+            foreach (var branch in new[] { exact, simulation, game })
+            {
+                LocationProofs.End(branch);
+                Check(branch.Player1.BoardZone[1].AttackDamage == 5, "Micro Mummy grants +1 and Savage Roar expires");
+            }
+            SameState(game, exact);
+        }
+    }
+
+    private static void QueuedDeathrattle()
+    {
+        var game = LocationProofs.Game();
+        var hoarder = LocationProofs.Minion(game.Player1, "EX1_096");
+        hoarder[GameTag.REBORN] = 1;
+        hoarder.Destroy();
+        game.GraveYard();
+        int hand = game.Player1.HandZone.Count;
+        bool rejected = false;
+        try { game.CloneExact(); } catch (NotSupportedException) { rejected = true; }
+        Check(rejected, "clone must not silently discard a queued Deathrattle");
+        game.ProcessTasks();
+        Check(game.Player1.HandZone.Count == hand + 1, "rejected clone leaves the Deathrattle intact");
+        game.PowerHistory.Last.Clear();
+        var clone = game.CloneExact(history: true);
+        game.DeathProcessingAndAuraUpdate();
+        clone.DeathProcessingAndAuraUpdate();
+        SameState(game, clone);
+    }
+
     private static void EnrageRemoval()
     {
         var game = new Game(new GameConfig { RandomSeed = 1, History = true, Logging = false });
@@ -402,6 +466,8 @@ internal static class CloneProof
         ChooseOneReferences();
         RegistrationOrder();
         CloneBookkeeping();
+        PendingReborns();
+        QueuedDeathrattle();
         EnrageRemoval();
         // Enchantments, persistent triggers, positional auras, random effects and removal.
         string[] cards = { "EX1_604", "EX1_007", "NEW1_019", "NEW1_020", "EX1_162", "CS2_122",
