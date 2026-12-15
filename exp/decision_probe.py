@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter, defaultdict
+from functools import cache
 import json
 import math
 from pathlib import Path
@@ -15,7 +16,62 @@ from multideck import add_context, deck_tokens, public_kind
 import train_autostone as auto
 
 
-SEGMENTS = ("face_attack", "observed_finish", "search_cap", "pass_with_mana", "coin", "search_gap")
+SEGMENTS = ("face_attack", "observed_finish", "search_cap", "pass_with_mana", "coin", "search_gap",
+            "observed_clear", "observed_win_chain", "observed_combo_setup", "observed_three_cards",
+            "played_next_turn")
+
+
+@cache
+def combo_cards():
+    from card_semantics import CATALOG
+
+    data = json.loads(CATALOG.read_text(encoding="utf-8"))
+    return {c["id"] for c in data["cards"] + data["overlay"]["cards"]
+            if not c.get("snapshot") and dict(c["tags"]).get(220)}  # GameTag.COMBO
+
+
+def sequence_sets(game):
+    """事后定位决策，绝不向 public_batch 加入后续状态。标签只描述轨迹，不推断唯一正解。"""
+    steps = game["Steps"]
+    turns = defaultdict(list)
+    for i, s in enumerate(steps):
+        if type(s["ChosenIdx"]) is not int or not 0 <= s["ChosenIdx"] < len(s["Actions"]):
+            raise ValueError("Invalid chosen action")
+        turns[s["Seat"], s["Turn"]].append(i)
+
+    labels, following = defaultdict(dict), {}
+    for (seat, turn), indices in reversed(turns.items()):
+        played = []
+        empty = False
+        for i in reversed(indices):
+            s = steps[i]
+            chosen = s["ChosenIdx"]
+            action = s["Actions"][chosen]
+            if action["ActionType"] == 0 and action.get("SourceCardId"):
+                played.append((i, action["SourceCardId"]))
+            enemy = sum(t["Zone"] == 5 and not t["Attrs"][6] for t in s["State"]["Tokens"])
+            if enemy >= 3 and empty and len(s["Actions"]) >= 8:
+                labels[i]["observed_clear"] = {chosen}
+            empty |= enemy == 0
+            if seat == game["Winner"] and turn == game["Turns"] and i != indices[-1]:
+                labels[i]["observed_win_chain"] = {chosen}
+        cards = {card for _, card in played}
+        if len(cards) >= 3:
+            i = played[-1][0]
+            labels[i]["observed_three_cards"] = {steps[i]["ChosenIdx"]}
+        if len(played) >= 2 and any(card in combo_cards() for _, card in played[:-1]):
+            i = played[-1][0]
+            labels[i]["observed_combo_setup"] = {steps[i]["ChosenIdx"]}
+
+        # 只比较牌名。同名副本、抽到或重新生成的牌可能无法区分。
+        i = indices[-1]
+        actions = steps[i]["Actions"]
+        if actions[steps[i]["ChosenIdx"]]["ActionType"] == 5:
+            later = following.get(seat, set()) - cards
+            labels[i]["played_next_turn"] = {j for j, a in enumerate(actions)
+                                            if a["ActionType"] == 0 and a.get("SourceCardId") in later}
+        following[seat] = cards
+    return labels
 
 
 def public_sets(step):
@@ -55,8 +111,9 @@ def search_scores(step):
     return {i: 1 / (1 + math.exp(-v)) for i, v in enumerate(q) if visits[i]}
 
 
-def select(game, coverage):
+def select(game, coverage, *, sequences=False):
     seen = set()
+    labels = sequence_sets(game) if sequences else {}
     for i, step in enumerate(game["Steps"]):
         actions, chosen = step["Actions"], step["ChosenIdx"]
         if type(chosen) is not int or not 0 <= chosen < len(actions):
@@ -66,6 +123,7 @@ def select(game, coverage):
             continue
         coverage["multi"] += 1
         sets = public_sets(step)
+        sets.update(labels.get(i, {}))
         scores = search_scores(step)
         if scores is None:
             coverage["no_search"] += 1
@@ -136,7 +194,7 @@ class Probe:
     def add(self, game):
         self.seeds.add(game["Seed"])
         self.coverage["games"] += 1
-        picks = list(select(game, self.coverage))
+        picks = list(select(game, self.coverage, sequences=True))
         openings = game.get("Turn0Samples") or []
         if len({s["Seat"] for s in openings} & {1, 2}) != len(openings):
             raise ValueError("Invalid opening seats")

@@ -102,6 +102,34 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(report["opening"]["all"]["decisive"], 1)
         self.assertEqual(report["segments"]["observed_finish"]["rows"], 0)
 
+    @patch("decision_probe.combo_cards", return_value={"b"})
+    def test_sequence_labels_stay_on_the_recorded_turn(self, _):
+        g = game()
+        step = g["Steps"][0]
+        start = deepcopy(step)
+        start["State"]["Tokens"].extend(dict(start["State"]["Tokens"][2], Zone=5) for _ in range(3))
+        start["Actions"] += [dict(start["Actions"][2], SourceCardId="x")] * 3
+        start.update(SearchQ=None, SearchVisits=None, ChosenIdx=3)
+        third = deepcopy(step)
+        third["Actions"][2]["SourceCardId"] = "x"
+        third["ChosenIdx"] = 2
+        g["Steps"] = [start, dict(step, ChosenIdx=2), third, step]
+        groups = next(select(g, Counter(), sequences=True))[2]
+        for name in ("observed_clear", "observed_win_chain", "observed_combo_setup", "observed_three_cards"):
+            self.assertEqual(groups[name], {3})
+            self.assertNotIn(name, next(select(g, Counter()))[2])
+        start["State"]["Tokens"][-1]["Attrs"] = [0] * 6 + [1] + [0] * 37
+        self.assertNotIn("observed_clear", next(select(g, Counter(), sequences=True))[2])
+        g["Steps"] = [dict(step, ChosenIdx=4), dict(step, Turn=4, Seat=2, ChosenIdx=3),
+                      dict(step, Turn=5, ChosenIdx=2), dict(step, Turn=7, ChosenIdx=3)]
+        g.update(Winner=2, Turns=7)
+        groups = next(select(g, Counter(), sequences=True))[2]
+        self.assertEqual(groups["played_next_turn"], {2})
+        self.assertNotIn("observed_combo_setup", groups)
+        self.assertNotIn("observed_win_chain", groups)
+        g["Steps"].insert(0, dict(step, ChosenIdx=2))
+        self.assertFalse(any("played_next_turn" in row[2] for row in select(g, Counter(), sequences=True)))
+
     @torch.inference_mode()
     def test_training_equivalence_and_prefix_only(self):
         g = game()
