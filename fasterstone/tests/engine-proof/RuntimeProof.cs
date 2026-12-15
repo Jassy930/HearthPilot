@@ -69,6 +69,7 @@ internal static class RuntimeProof
         CheckExceptionDispatch();
         CheckExceptionTrace();
         CheckConstructors();
+        CheckResourceStrings();
         var transient = typeof(Publisher).GetField(nameof(Publisher.Transient));
         Core2026Proof.Check(transient.IsDefined(typeof(NonSerializedAttribute), false) &&
             transient.GetCustomAttributesData().Single().AttributeType == typeof(NonSerializedAttribute) &&
@@ -187,7 +188,32 @@ internal static class RuntimeProof
         CheckHash(Unsigned.High, 65432);
         CheckHash(Wide.Negative, ((long)Wide.Negative).GetHashCode());
         CheckHash(Flags64.High, ((ulong)Flags64.High).GetHashCode());
-        Console.WriteLine("PASS arithmetic, GC roots, exception traces, event attributes, array constructors, command line, multicast delegates and enums");
+        Console.WriteLine("PASS arithmetic, GC roots, exception traces, event attributes, array constructors, resource strings, command line, multicast delegates and enums");
+    }
+
+    private static void CheckResourceStrings()
+    {
+        var missing = Path.Combine(Path.GetTempPath(), $"HearthPilot-{Guid.NewGuid():N}-未创建.xml");
+        try
+        {
+            File.ReadAllText(missing);
+            throw new Exception("Expected a missing file");
+        }
+        catch (FileNotFoundException error)
+        {
+            Core2026Proof.Check(error.FileName == missing && error.Message.Contains(missing, StringComparison.Ordinal),
+                "file error includes the original path");
+        }
+        try
+        {
+            Array.Empty<int>().First();
+            throw new Exception("Expected an empty sequence");
+        }
+        catch (InvalidOperationException error)
+        {
+            Core2026Proof.Check(!string.IsNullOrEmpty(error.Message) && error.Message != "NoElements",
+                "LINQ resolves its own resource strings");
+        }
     }
 
     private static void CheckConstructors()

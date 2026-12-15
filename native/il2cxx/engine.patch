@@ -80,6 +80,17 @@ diff --git a/IL2CXX/Builtin.cs b/IL2CXX/Builtin.cs
 +                return ($"\t{transpiler.GenerateThrow("PlatformNotSupported")};\n", 0);
          }
          if (TypeToCode.TryGetValue(type, out var code))
+diff --git a/IL2CXX/DefaultBuiltin.cs b/IL2CXX/DefaultBuiltin.cs
+--- a/IL2CXX/DefaultBuiltin.cs
++++ b/IL2CXX/DefaultBuiltin.cs
+@@ -14,5 +14,6 @@
+             ["System.SR"] = new()
+             {
+-                ["System.String GetResourceString(System.String)"] = (transpiler, method) => ("\treturn a_0;\n", 0),
++                ["System.String GetResourceString(System.String)"] = (transpiler, method) =>
++                    (transpiler.GenerateResourceLookup(method.DeclaringType!.Assembly), 0),
+                 ["System.Boolean UsingResourceKeys()"] = (transpiler, method) => ("\treturn false;\n", 1)
+             }
 diff --git a/IL2CXX/DefaultBuiltin.Runtime.cs b/IL2CXX/DefaultBuiltin.Runtime.cs
 --- a/IL2CXX/DefaultBuiltin.Runtime.cs
 +++ b/IL2CXX/DefaultBuiltin.Runtime.cs
@@ -2237,14 +2248,46 @@ diff --git a/IL2CXX/Transpiler.cs b/IL2CXX/Transpiler.cs
 +        writer.Write($"f__literal({slot}, ");
          WriteLiteral(writer, value);
          writer.Write("sv)");
-@@ -1075,5 +1125,5 @@
+@@ -963,4 +1013,31 @@
+         WriteLiteral(writer, value);
+         return writer.ToString();
++    }
++    // Read the neutral resource set of each System.SR at build time. The native program
++    // has no CLR ResourceManager or satellite assembly loader.
++    internal string GenerateResourceLookup(Assembly assembly)
++    {
++        var name = assembly.GetName().Name!;
++        bool core = name == "System.Private.CoreLib";
++        var file = core ? name + ".Strings.resources" : $"FxResources.{name}.SR.resources";
++        using var stream = assembly.GetManifestResourceStream(file) ?? throw new InvalidDataException(file);
++        using var reader = new System.Resources.ResourceReader(stream);
++        var strings = new SortedDictionary<string, string>(StringComparer.Ordinal);
++        foreach (System.Collections.DictionaryEntry entry in reader)
++            strings.Add((string)entry.Key, (string)entry.Value!);
++        if (strings.Count == 0) throw new InvalidDataException(file);
++        var entries = strings.Select(x => $"        {{{ToLiteral(x.Key)}sv, {ToLiteral(x.Value)}sv}}");
++        return GenerateCheckArgumentNull("a_0") + $$"""
++    static constexpr std::pair<std::u16string_view, std::u16string_view> resources[] = {
++{{string.Join(",\n", entries)}}
++    };
++    auto key = f__string_view(a_0);
++    auto last = std::end(resources);
++    auto found = std::lower_bound(std::begin(resources), last, key,
++        [](const auto& item, auto k) { return item.first < k; });
++    if (found == last || found->first != key) return {{(core ? "a_0" : "nullptr")}};
++    return f__new_string(found->second);
++
++""";
+     }
+     private void GenerateInvokeFunction(MethodBase method, IEnumerable<string> arguments, string post, TextWriter writer)
+@@ -1075,5 +1152,5 @@
      {
          using var writer = new StringWriter();
 -        writer.WriteLine("[](t__object* RECYCLONE__SPILL a_this, t__object* RECYCLONE__SPILL a_parameters) -> t__object*\n{");
 +        writer.WriteLine("[](t__object* RECYCLONE__SPILL a_this, t__object* RECYCLONE__SPILL a_parameters, int32_t* a_entered) -> t__object*\n{");
          var @return = GetReturnType(method);
          var parameters = method.GetParameters();
-@@ -1091,4 +1141,9 @@
+@@ -1091,4 +1168,9 @@
          }
          writer.Write(GenerateCheckParameterCount(method));
 +        if (method is ConstructorInfo && method.IsStatic)
@@ -2254,14 +2297,14 @@ diff --git a/IL2CXX/Transpiler.cs b/IL2CXX/Transpiler.cs
 +        }
          var arguments = new List<string>();
          if (!method.IsStatic)
-@@ -1099,4 +1154,6 @@
+@@ -1099,4 +1181,6 @@
          using var post = new StringWriter();
          arguments.AddRange(parameters.Select((x, i) => GenerateParameter(method, x.ParameterType, i, writer, post)));
 +        // Only exceptions from the target are wrapped. Binding and argument errors stay unwrapped.
 +        writer.WriteLine("    *a_entered = 1;");
          GenerateInvokeFunction(method, arguments, post.ToString(), writer);
          writer.Write('}');
-@@ -1105,8 +1162,9 @@
+@@ -1105,8 +1189,9 @@
      private string GenerateCreateFunction(ConstructorInfo method)
      {
 +        if (method.IsStatic) return $"[](t__runtime_constructor_info*, t__object*, int32_t*) -> t__object* {{ {GenerateThrow("MemberAccess")}; return nullptr; }}";
@@ -2272,7 +2315,7 @@ diff --git a/IL2CXX/Transpiler.cs b/IL2CXX/Transpiler.cs
 +        writer.WriteLine("[](t__runtime_constructor_info*, t__object* RECYCLONE__SPILL a_parameters, int32_t* a_entered) -> t__object*\n{");
          var parameters = method.GetParameters();
          if (type.IsByRefLike || parameters.Select(x => x.ParameterType).Any(x => x.IsPointer || x.IsByRefLike))
-@@ -1122,4 +1180,5 @@
+@@ -1122,4 +1207,5 @@
  }{(parameters.Length > 0 ? "\n\t" : string.Empty)});
  ";
 +        writer.WriteLine("    *a_entered = 1;");
