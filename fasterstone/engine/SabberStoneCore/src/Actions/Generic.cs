@@ -275,11 +275,12 @@ namespace SabberStoneCore.Actions
 				c.Game.PowerHistory.Add(PowerHistoryBuilder.TagChange(minion.Id, GameTag.ZONE_POSITION, 0));
 				c.Game.PowerHistory.Add(PowerHistoryBuilder.HideEntity(minion.Id, Zone.DECK));
 			}
-			var recorder = c.Game.Facts;
-			var previous = recorder.BoardReturn;
-			recorder.BoardReturn = minion;
-			try { return ShuffleIntoDeck(c, sender, minion, alreadyHidden: true); }
-			finally { recorder.BoardReturn = previous; }
+			var history = c.Game.HistoryFacts;
+			long cursor = history.RecordCount;
+			string card = DiscoverRealRules.VisibleBase(minion.Card)?.Id;
+			if (!ShuffleIntoDeck(c, sender, minion, alreadyHidden: true)) return false;
+			if (card != null) history.RememberBoardReturn(cursor, c.Id, minion.Id, card);
+			return true;
 		}
 
 		/// <summary>

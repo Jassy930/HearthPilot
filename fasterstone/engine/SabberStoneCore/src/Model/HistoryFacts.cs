@@ -762,6 +762,20 @@ namespace SabberStoneCore.Model
 		}
 		internal bool? Origin(int entity,int owner) => _projected && (entity==0 || _unavailableOrigins.Contains(entity))
 			? (bool?)null : _initial.TryGetValue(entity,out int c) && c==owner;
+		// 观察记忆与历史常量分开。分支只读共享，洗回时更新自己这一份。
+		[NonSerialized] internal Dictionary<long, string> BoardReturns;
+		internal void RememberBoardReturn(long cursor, int controller, int entity, string card)
+		{
+			for (long i = cursor + 1; i <= RecordCount; i++)
+			{
+				if (RecordAt(i) is not ResidenceChangedFact { Zone: Zone.DECK, Entered: true } move ||
+					move.ControllerId != controller || move.EntityId != entity) continue;
+				BoardReturns = BoardReturns == null ? new Dictionary<long, string>() : new Dictionary<long, string>(BoardReturns);
+				BoardReturns.Add(i, card);
+				break;
+			}
+		}
+
 		public HistoryFacts Fork()
 		{
 			if (!_turnsTakenReady) TryGetTurnsTaken(0, out _);

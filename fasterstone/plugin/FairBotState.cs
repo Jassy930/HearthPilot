@@ -2477,8 +2477,8 @@ public sealed class FairBotState
             if (history.RecordAt(i) is not ResidenceChangedFact { Zone: EngineZone.DECK, Entered: true } move ||
                 move.ControllerId != player.Id || move.EntityId == 0 ||
                 !player.Game.IdEntityDic.TryGetValue(move.EntityId, out var entity) || entity.Zone != player.DeckZone) continue;
-            string definition = move.BoardCardId;
-            if (definition == null && (offers == null || !offers.Remove(move.EntityId, out definition))) continue;
+            if (history.BoardReturns?.TryGetValue(move.Sequence, out var definition) != true &&
+                (offers == null || !offers.Remove(move.EntityId, out definition))) continue;
             if (history.Query.LatestResidence(move.EntityId, EngineZone.DECK) != move) continue;
             updated ??= new Dictionary<string, int>(known ?? ownDeckKnowledge, StringComparer.Ordinal);
             updated.TryGetValue(definition, out int count);
@@ -2754,6 +2754,7 @@ public sealed class FairBotState
         }
         var offers = deckRoots == null ? null : VisibleReturns(player, task);
         long cursor = clone.HistoryFacts.RecordCount;
+        var boardReturns = clone.HistoryFacts.BoardReturns;
 #else
         task = action.Resolve(player.Options());
 #endif
@@ -2819,7 +2820,7 @@ public sealed class FairBotState
 #endif
         if (!consume) known = AfterDepartures(clone);
 #if ENGINE_SOURCE
-        if (offers != null || nab != 0 || (deckRoots != null && clone.Facts.LastBoardReturn > cursor))
+        if (offers != null || nab != 0 || (deckRoots != null && clone.HistoryFacts.BoardReturns != boardReturns))
             known = AfterReturns(player, cursor, offers, nab, known);
         if (OwnDeckLedger.IsSpellCopy(dbf)) known = AfterSpellCopies(player, action.Source, dbf, Bot.DeckZone.Count, known);
         if (dbf is 116495 or 119928 && clone.PowerHistory.Full.Any(entry =>

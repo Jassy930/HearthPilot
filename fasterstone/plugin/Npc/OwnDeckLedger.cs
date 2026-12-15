@@ -332,7 +332,8 @@ internal sealed class OwnDeckLedger
                 }
                 Slot slot;
                 // 公开随从可先变形再被洗入另一侧的牌库，早先召唤的卡号已过期。
-                if (move.BoardCardId != null) slot = new Slot(move.BoardCardId, Original(move.EntityId));
+                if (game.HistoryFacts.BoardReturns?.TryGetValue(move.Sequence, out var returned) == true)
+                    slot = new Slot(returned, Original(move.EntityId));
                 else if (startCopies?.Contains(move.Sequence) == true) slot = new Slot(copies[copy++], Original(move.EntityId));
                 else
                 {
