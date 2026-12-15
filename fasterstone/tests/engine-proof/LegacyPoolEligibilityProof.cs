@@ -12,6 +12,35 @@ internal static class LegacyPoolEligibilityProof
     private static void Check(bool value, string message) => Core2026Proof.Check(value, message);
     internal static readonly string[] Ids = { "EX1_028", "GVG_070", "AT_101" };
 
+    [GroupProof("anima-golem")]
+    internal static void AnimaGolem()
+    {
+        var failures = new List<string>();
+        foreach (bool second in new[] { false, true })
+        foreach (bool ownTurn in new[] { false, true })
+        foreach (string setup in new[] { "alone", "ally", "location", "dormant", "silenced" })
+        {
+            var game = HeraldProof.New(CardClass.WARLOCK, 47, CardClass.WARLOCK);
+            var p = second ? game.Player2 : game.Player1;
+            if ((game.CurrentPlayer == p) != ownTurn) End(game);
+            var golem = Summon(p, "GVG_077");
+            Summon(p.Opponent, "CS2_182");
+            if (setup == "ally") Summon(p, "CS2_182");
+            if (setup == "location") LocationProofs.Location(p);
+            if (setup == "dormant") Summon(p, "CS2_182")[GameTag.DORMANT] = 1;
+            if (setup == "silenced") golem.Silence();
+            PoolPilotProof.Resume(game, End);
+            bool dies = setup is "alone" or "location" or "dormant";
+            if (dies ? golem.Zone != p.GraveyardZone : golem.Zone != p.BoardZone)
+                failures.Add($"P{p.PlayerId} ownTurn={ownTurn} {setup} {golem.Zone.Type}");
+        }
+        Check(failures.Count == 0, $"Anima Golem {failures.Count}/20 failures: " + string.Join(", ", failures));
+        var card = Cards.FromId("GVG_077");
+        Check(Cards.IsFormatLegal(card, FormatType.FT_WILD) && Cards.AllWild.Contains(card)
+            && !Cards.IsFormatLegal(card, FormatType.FT_STANDARD), "Anima Golem Wild identity");
+        Console.WriteLine("PASS Anima Golem: both turns, both seats, ally, location, dormant and Silence");
+    }
+
     internal static void Run()
     {
         var definitions = ClientExport.TryCards();
