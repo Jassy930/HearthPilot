@@ -617,3 +617,40 @@ for task in none opponent-public opponent-privileged horizon resources; do
 done
 uv run --active python -m pytest -q exp/test_distill_aux.py
 ```
+
+## 2026-12-15 · 公开卡牌信息初始化与随机码对照
+
+**先隔离训练路线。** 16:24，`1b09e56` 的[复核](../../exp/test_train_distill.py)连同严格输入、自更新等 45 项通过，单核 7.28 秒、最大 RSS 1044008 KiB。A′ 从带私有价值头的模型出发，关闭私有监督后替换对手手牌和牌库真值，训练和验证均不打包私有字段，更新后所有状态逐位一致。R12a 自身的早期训练史未知。B/C 不读预训练语义，完整初值可由同一随机种子和固定独立随机码逐位重建。换用不同冻结先验时，正常重建的目标不同。强制固定重建后的搜索目标，B 和多牌组扁平动作头的单步更新各自逐位一致。自更新另检验同轮权重、参数与归一化统计继承，采样器冻结。上述检查没有重新采集对局。
+
+16:29–16:35，`model/multideck` 的 `19df314` 实现[路线四](../../exp/card_semantics.py)。仍用上一节 V4-S 公开计数对照的机器、牌池、原始轨迹、切分、搜索教师、种子 42 和 18 步预算。没有叠加 E2–E4。只替换固定 `sem_emb` 的有特征行，没有添加推理模块。训练目标仍来自 R12a 的搜索蒸馏，因此不能作为独立无教师冷启动成绩。
+
+- 数据来自[仓库冻结卡表](../../fasterstone/facts/violet-hold-2026-09.json)，Git 对象 `fdf0092`，按[资料说明](../../fasterstone/facts/README.md)排除 8 个 `snapshot`。表中 10763 个公共条目。此表叠加层来自 37.0.0.254477，和 37.2.2 对局可能有文本及属性差异。构造公开特征时未下载数据、调用外部服务或读取预训练向量。卡号只用于查行，名称、引用关系、构筑、留出集合和对局频率都不参与词典构造。
+- `--card-init stats` 按生命、攻击、费用、耐久、职业、种族、类型、法术派系的实际标签编码，147 个不同的标签与取值组合，缺省项跳过。`--card-init lexical` 只用英文效果描述，复用本地 `clean_card_text`，抽取连续英文字母或数字作为词项。全表共 2845 种词，每个词的权重为出现次数乘以 `1 + ln((1 + 总条目数) / (1 + 含该词的条目数))`。
+- 列按固定次序排列，独立 CPU 随机数生成器种子 0 生成 256 维标准正态投影。稀疏求和后归一化，与归一化的原始随机码等权相加，再恢复各自原始范数。同文本卡仍有独立身份。0 号、全局标记和无特征卡沿用原随机行。
+- 实际覆盖率核验耗时 2.61 秒、最大 RSS 849776 KiB。原训练词表 11084 行中属性覆盖 10720、词法覆盖 9240，两者均覆盖前 100 套的全部 336 种主牌。独立公开词表 11126 行中分别覆盖 10763、9279。两种词表倒序遍历重建均逐位相同，训练随机数状态及其余 129 个模型状态未变。行范数最大绝对差 2.39e−7 以内。原训练词表上两组提取与初始化分别用时 0.082、0.209 秒。
+
+| 组 | 总参数 | 初始 → 末步验证 KL | 训练 KL | 回合末 / 开局 AUC | 墙钟秒 / 最大 RSS KiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 既有随机码 · `b3e2ba5` | 8165898 | 1.150956 → 0.924001 | 0.935596 | 0.570115 / 0.5625 | 34.44 / 1771252 |
+| 基础属性 | 8165898 | 1.151414 → 0.915819 | 0.931410 | 0.587356 / 0.5625 | 36.08 / 1772196 |
+| 英文词法 | 8165898 | 1.152386 → 0.920910 | 0.934039 | 0.551724 / 0.5000 | 34.14 / 1772228 |
+
+两组末轮权重均在内存重载，130 项状态逐位相同。验证只有两个种子，无法据此选型。正式比较应固定新严格轨迹和训练预算，在已见与相似组留出上分别报告同种子的配对差值，再用其余训练种子复核。跨版本效果仍需对应版本独立数据。
+
+[新增测试](../../exp/test_card_semantics.py)连同旧回归 101 项通过，11.78 秒、最大 RSS 1162752 KiB。`card_init`、`card_source`、`card_seed` 写入检查点配置、恢复设置、指标及导出元数据。`card_seed` 是初始随机身份码的种子。版本 `violet-hold-2026-09/37.0.0.254477/bag-v1` 使用上述固定投影。`--resume` 还对重建后的实际向量逐位核对，同版本卡表发生影响向量的修改也会拒绝。加载、评估和自更新从已保存的权重取得向量，牌码解码仍使用原卡表。`--card-init` 不能和权重迁移、`--from-collector` 或特权构筑标签同时请求。后续自更新直接继承，不再指定初始化。省略选项保留旧行为。导出器的 `--expect-card-init none` 只表示未启用本地卡表初始化，不能单独证明训练来源。
+
+```bash
+for mode in stats lexical; do
+    uv run --active python exp/train_distill.py "${split[@]}" "${v4[@]}" --card-init "$mode" --out "$out/$mode"
+    uv run --active python exp/train_distill.py "${split[@]}" --collector "$r12a" --device cpu \
+        --batch-games 1 --evaluate "$out/$mode/final.pt" --card-init "$mode"
+    uv run --active python exp/export_native_policy.py "$out/$mode/final.pt" "$paired/rollout-0.jsonl.zst" \
+        "$out/$mode/export" --device cpu --expect-student multideck --expect-action-head flat \
+        --expect-public-history public_counts --expect-aux-task none --expect-card-init "$mode"
+done
+uv run --active python -m pytest -q exp/test_card_semantics.py exp/test_train_distill.py
+```
+
+### 导出与真实输入
+
+16:34:56–16:35:25，以 `19df314` 对上述属性、词法、E2 公开、E2 特权、E3、E4 六组执行 CPU BF16 导出及[协议核对](../../exp/check_multideck_policy.py)。E3 采用上一节小样训练后的权重，其余五组用对应的种子 42 未训练权重。按原尺寸模型和真实压缩轨迹检查 1、8、32、128、256、512 行的策略及价值，并对前四局的 1 个单决策、8 个开局、32 个回合末、32 个批决策核对静态编码、掩码和输出。六组均逐位一致。权重及 TorchScript 在内存写读，未保存整批张量。各组连同准备耗时依次为 5.046、4.962、4.702、4.593、4.677、4.764 秒，整项 29.85 秒、最大 RSS 1965760 KiB。只测 Python 与 TorchScript，未占用 GPU。原生服务、推理吞吐、正式训练和对战另行验证。
