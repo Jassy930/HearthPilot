@@ -22,7 +22,10 @@ namespace SabberStoneCore.CardSets.Client.Sets
                     var actor = Enchantment.GetInstance(c, (IPlayable)s, s, Cards.FromId("JAIL_303e"));
                     actor[DiscoverRealRules.BoundEntity] = chosen.Id;
                     actor[DiscoverRealRules.WatchedController] = chosen.Controller.Id;
-                    actor[DiscoverRealRules.WatchedTurn] = g.HistoryFacts.Query.Residences(chosen.Id, Zone.HAND).Count();
+                    if (g.HistoryFacts.IsProjected)
+                        actor[DiscoverRealRules.Residence] = checked((int)g.HistoryFacts.Sequence);
+                    else
+                        actor[DiscoverRealRules.WatchedTurn] = g.HistoryFacts.Query.Residences(chosen.Id, Zone.HAND).Count();
                 })) };
         }
         internal static void ConfigureDeathrattle(Card card)
@@ -32,8 +35,21 @@ namespace SabberStoneCore.CardSets.Client.Sets
                 var actor = t as Enchantment ?? s as Enchantment;
                 if (actor == null || !g.IdEntityDic.TryGetValue(actor[DiscoverRealRules.BoundEntity], out var chosen)) return;
                 var owner = g.ControllerById(actor[DiscoverRealRules.WatchedController]);
-                if (chosen.Zone == owner.HandZone && g.HistoryFacts.Query.Residences(chosen.Id, Zone.HAND).Count() == actor[DiscoverRealRules.WatchedTurn])
-                    Generic.DiscardBlock(owner, chosen);
+                if (chosen.Zone != owner.HandZone || chosen is Unknown) return;
+                if (g.HistoryFacts.IsProjected)
+                {
+                    // 展示只确认此刻在手。对方驻留事实不带实体号，后续入手事实仍能识别同一张牌。
+                    long start = actor[DiscoverRealRules.Residence];
+                    if (start == 0) return;
+                    for (long i = start; i <= g.HistoryFacts.RecordCount; i++)
+                    {
+                        var fact = g.HistoryFacts.RecordAt(i);
+                        if (fact is HandEnteredFact hand && hand.EntityId == chosen.Id ||
+                            fact is ResidenceChangedFact { Zone: Zone.HAND } move && move.EntityId == chosen.Id) return;
+                    }
+                }
+                else if (g.HistoryFacts.Query.Residences(chosen.Id, Zone.HAND).Count() != actor[DiscoverRealRules.WatchedTurn]) return;
+                Generic.DiscardBlock(owner, chosen);
             }) };
         }
     }
