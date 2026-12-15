@@ -87,7 +87,7 @@ struct Reader {
     }
 
     static void check_public_history(const Row& r, int n) {
-        constexpr std::array<int, 9> kinds{1, 2, 3, 4, 6, 7, 9, 12, 13};
+        constexpr std::array<int, 8> kinds{1, 2, 3, 4, 6, 7, 9, 13};
         auto visible = [&](int kind) { return std::ranges::find(kinds, kind) != kinds.end(); };
         auto nonzero = [](auto value) { return std::bit_cast<uint32_t>(value) != 0; };
         if (std::ranges::any_of(r.ev_src, nonzero) || std::ranges::any_of(r.ev_tgt, nonzero) ||

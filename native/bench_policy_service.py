@@ -26,7 +26,7 @@ from multideck import load_decks
 from train_autostone import AutoConfig, encode_events, encode_state
 
 SIZES = (1, 8, 32, 128, 256)
-PUBLIC_EVENTS = (1, 2, 3, 4, 6, 7, 9, 12, 13)
+PUBLIC_EVENTS = (1, 2, 3, 4, 6, 7, 9, 13)
 
 
 def samples(path):
@@ -131,7 +131,8 @@ def query(op, selected, vocab, decks, *, public=False):
 
 def prepare(pools, path, info):
     public = info["history_mode"] == "public"
-    if public and (not info.get("use_deck_context") or info.get("public_history") not in ("recent", "turns", "decay")):
+    modes = ("public_counts", "recent", "turns", "decay")
+    if public and (not info.get("use_deck_context") or info.get("public_history") not in modes):
         raise ValueError("公开历史需要 deck_v2 和支持的 public_history")
     if info["history_mode"] not in ("none", "public") or not info["static_weights"] or info["arch_version"] != 3:
         raise ValueError("需要固定权重的无历史 V3、deck_v1 或公开历史 deck_v2 导出包")

@@ -90,13 +90,17 @@ int main() {
     limit[events + 4 * 11] = 1;
     reject(limit, public_events);
     limit[events + 4 * 11] = 0;
+    limit[events + 4 * 12] = 1;
+    reject(limit, public_events);
+    req.decode(limit, multi);
+    limit[events + 4 * 12] = 0;
     limit[history] = 1;
     reject(limit, public_events);
     reject(legacy, public_events);
     reject(burn.substr(0, burn.size() - 1), public_events);
     for (auto [offset, value] : initializer_list<pair<size_t, char>>{
             {history + 4, 1}, {history + 12, 1}, {meta + 2, 1}, {meta + 3, 1}, {meta + 4, 64},
-            {meta, 5}, {meta, 11}, {meta + 1, 0}, {events + 22 * 4, 2}, {events + 13 * 4, 0},
+            {meta, 5}, {meta, 11}, {meta, 12}, {meta + 1, 0}, {events + 22 * 4, 2}, {events + 13 * 4, 0},
             {delta + 3, 0x40}}) {
         auto bad = burn;
         bad[offset] = value;

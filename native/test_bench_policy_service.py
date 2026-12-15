@@ -70,7 +70,7 @@ def test_public_history(monkeypatch, tmp_path):
     step = game["Steps"][0]
     a, b = game["EventsSeat2"][:2]
     a = a | dict(EventType=1, SourceCardId="secret", TargetCardId="secret", TargetSide=2, Delta6=[1.] * 6)
-    hidden = [a | {"EventType": k} for k in (0, 5, 8, 10, 11, 14, 15)]
+    hidden = [a | {"EventType": k} for k in (0, 5, 8, 10, 11, 12, 14, 15)]
     prefix = [a] * 255 + hidden
     rows = [(step, "O", prefix + [b, a]), (step, "O", prefix + [a, b])]
     decks = {"O": ((1, 1, 0, 1),)}
@@ -83,7 +83,7 @@ def test_public_history(monkeypatch, tmp_path):
     info["history_mode"] = "public"
     with pytest.raises(ValueError, match="public_history"):
         bench.prepare(pools, tmp_path, info)
-    for mode in ("recent", "turns", "decay"):
+    for mode in ("public_counts", "recent", "turns", "decay"):
         info["public_history"] = mode
         x, y = bench.prepare(pools, tmp_path, info)["Steps", 2]
         assert x.payload[4:8] == b"\x83\0\x02\0"
