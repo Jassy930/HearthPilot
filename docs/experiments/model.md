@@ -2201,3 +2201,19 @@ python -m pytest -q exp/test_transfer_flat.py exp/test_transfer_v4.py exp/test_d
 沿用 `3 none_v2`，词表保留 `history_mode=none` 并标注 `action_head=flat`。旧 t-base 可指定 `--expect-action-head v3`。原生固定输入与逐字节核对沿用主线 `ee3368c` 的方法，估值仍需发送事件以判定回合末。三种子使用上节 `distill_repeats.py`，参照和候选分别为 t-base、t-flat。`decision_probe_modules --base-run` 的主干分解仍只接受原始 V3 头，t-flat 也不能冒充原始 `--init-v3`。
 
 [合成回归](../../exp/test_transfer_flat.py) 使用四卡、16 维、初始化与采集器种子 41 和 43、学生种子 42，测试初值与随机态、可变合法动作和重复平分、分支学习率、两步训练中途恢复及 CPU BF16 导出重载。本次仅静态检查，主线代测，尚无 t-flat 离线或实战结果。
+
+### 2026-12-16 · 用实际训练目录核对三层留出规模
+
+基于 `a574408`，与主线 `fcb6b08` 的索引、训练和切分代码一致。三层预排的 5 万和 10 万局都得到相同的 86 套公开候选。若把 5 万局的排表、留出清单和索引整套拿来解释 10 万局权重，原来的文件检查仍可通过。按已公布的预排表，1,024 个独立种子中训练未见配对会从 14 个误计为 47 个。
+
+在原有 [holdout_audit.py](../../exp/holdout_audit.py) 命令上追加可选的 `--runs`。采集前和开训前仍按原命令执行。两个随机学生都完成后，在解盲前用同一组实际采集目录、预注册标签与当期索引复核。下例的 `plans` 是全部实际目录中的 `plan.json`，顺序与训练完全相同。预注册两臂为 C、lexquery，种子 42，批量 4，单轮，均延期计分。
+
+```bash
+python exp/holdout_audit.py --training "${plans[@]}" "${labels[@]}" --out "$split" \
+    --data-index "$index" --runs "$runC" "$runLex"
+python -m pytest -q exp/test_holdout_audit.py exp/test_distill_curve.py exp/test_bound_attacks.py
+```
+
+成功时额外返回 `verified_runs=2`。两侧 `resume.pt` 必须与索引的分片、排表、留出种子、预处理及三个切分局数相符。检查采集器记录、训练种子、学习率、轮数、批量、设备、精度和末轮策略目标数一致。[末步检查](../../exp/distill_curve.py)比较实际的 `final.pt` 与恢复权重，两侧的 `dense_mean`、`dense_std` 各自对照索引。原审计继续独立重读双座、偏移和更新局统计。单次合并检查只解码一次分片，不给留出计分。迁移和自更新保留来源统计，不适用于这项检查。它不能证明实战服务加载了哪一份导出包，也不能发现整套材料连同两份权重都选错了规模，仍需核对预注册的局数与范围。
+
+[合成回归](../../exp/test_holdout_audit.py)按两座生成种子 10–17，再追加 18–20，候选不变，新增留出 19。覆盖旧前缀、仅留出清单或仅分片不同、两臂同错的均值或标准差、错用另一臂末步及未延期训练。本线仅做静态检查，由主线在 dt 代测，未读取正式对局和盲留出成绩。

@@ -66,7 +66,35 @@ def partition(pairs, decks, exact, groups, archetypes):
     return held, report
 
 
-def verify_index(paths, pairs, held, index, *, bound_attacks=False):
+def verify_runs(runs, data):
+    import torch
+    from distill_curve import read_run
+
+    if len(runs) != 2 or runs[0].resolve() == runs[1].resolve():
+        raise ValueError("Expected two distinct training runs")
+    games = tuple(map(len, data["splits"]))
+    budget = None
+    for path in runs:
+        settings, history = read_run(path, final_key="defer_holdout")
+        if settings["source"] != data["source"]:
+            raise ValueError(f"{path.name}: training sources or held seeds differ from index")
+        if settings.get("from_v3") or settings.get("from_collector") or not settings.get("defer_holdout"):
+            raise ValueError(f"{path.name}: expected a random student with deferred holdout")
+        if any(tuple(row[k] for k in ("train_games", "val_games", "holdout_games")) != games for row in history):
+            raise ValueError(f"{path.name}: training split sizes differ from index")
+        current = {k: settings[k] for k in ("collector", "seed", "epochs", "batch_games", "device", "bf16", "lr")}
+        current["search_policy_steps"] = history[-1]["search_policy_steps"]
+        if budget is not None and current != budget:
+            raise ValueError("Different collectors, training seeds or budgets")
+        budget = current
+        # 两个学生可能同时沿用同一组错误统计，须分别对照本次索引。
+        state = torch.load(path / "final.pt", map_location="cpu", weights_only=True, mmap=True)["state_dict"]
+        for key in ("mean", "std"):
+            if not torch.equal(state["dense_" + key], data[key]):
+                raise ValueError(f"{path.name}: final.pt dense_{key} differs from training index")
+
+
+def verify_index(paths, pairs, held, index, *, bound_attacks=False, runs=None):
     import torch
     import train_autostone as auto
     from distill_data import file_stamp
@@ -79,6 +107,8 @@ def verify_index(paths, pairs, held, index, *, bound_attacks=False):
         expected["bound_attacks"] = True
     if data["source"] != expected:
         raise ValueError("Index sources, held seeds or strict preprocessing differ")
+    if runs:
+        verify_runs(runs, data)
     remaining = {(s, seat) for s in pairs for seat in (1, 2)}
     splits = [[], [], []]
 
@@ -107,6 +137,9 @@ def verify_index(paths, pairs, held, index, *, bound_attacks=False):
 
 def run(args):
     paths, out = args.training, args.out
+    runs = getattr(args, "runs", None)
+    if runs and not args.data_index:
+        raise ValueError("--runs requires --data-index")
     decks = {}
     pairs = read_plans(paths, decks)
     held, report = partition(pairs, decks, args.exact, args.group, args.archetype)
@@ -120,7 +153,9 @@ def run(args):
             saved = directory / "population.json"
             if not saved.is_file() or json.loads(saved.read_text()) != population:
                 raise ValueError(f"Missing or mismatched training population in {directory}")
-        verify_index(paths, pairs, held, args.data_index, bound_attacks=getattr(args, "bound_attacks", False))
+        verify_index(paths, pairs, held, args.data_index, bound_attacks=getattr(args, "bound_attacks", False), runs=runs)
+        if runs:
+            report["verified_runs"] = len(runs)
     else:
         out.mkdir(parents=True)
         (out / "held.json").write_text(json.dumps(sorted(held)) + "\n")
@@ -136,5 +171,7 @@ if __name__ == "__main__":
     parser.add_argument("--archetype", action="append", default=[], help="留出整个流派及其相似组")
     parser.add_argument("--out", type=Path, required=True, help="采集前新建的切分目录")
     parser.add_argument("--data-index", type=Path, help="给出时仅复核实际采集目录及既有索引")
+    parser.add_argument("--runs", type=Path, nargs=2, metavar=("BASE", "CANDIDATE"),
+                        help="与 --data-index 同用，核对两个随机学生的来源、切分、末步权重与训练统计")
     parser.add_argument("--bound-attacks", action="store_true", help="核对攻击限幅索引与训练局统计")
     print(json.dumps(run(parser.parse_args()), sort_keys=True))
