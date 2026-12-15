@@ -1338,20 +1338,25 @@ public sealed class FairBotState
                 if (copy.IdEntityDic.TryGetValue(card[SabberStoneCore.Actions.PayloadRules.Owner], out var ship)
                     && ship.Card.Id == "TSC_660t" && crewSources.Contains(ship[GameTag.CREATOR])) knownCrew.Add(card.Id);
         }
-        // carried-cards: a stored payload its owner's own hand/board card displays by identity (the card text names it, e.g.
-        // a carved Treant's "Battlecry: Cast {0}" = TAG_SCRIPT_DATA_NUM_1 of the stored spell's dbf) is the owner's
-        // knowledge. Live 2026-11-01 (tater96): masking it made the search play a carved Typhoon Treant as a plain 2/2.
-        // The identity must match exactly, so any other stored actor, and every opponent payload, stays private.
+        // 本人可读的储存牌要保留给模拟结算。公开龙蛋只在场上展示龙，退手或洗回后须重新遮罩。
         bool showCarried = !exact && options?.ShowOwnCarriedCards == true;
+        bool showPublic = exact || options?.ShowPublicCaptures == true;
         var displayedPayloads = new HashSet<int>();
-        if (showCarried)
+        if (showCarried || showPublic)
             for (int id = 0; id < copy.IdEntityDic.Capacity; id++)
             {
                 var card = copy.IdEntityDic.At(id);
-                if (card == null || card.Controller.PlayerId != owner || card.Card.AssetId == 0
-                    || !SabberStoneCore.Actions.PayloadRules.IsStored(card)
-                    || !copy.IdEntityDic.TryGetValue(card[SabberStoneCore.Actions.PayloadRules.Owner], out var host)
-                    || host.Controller.PlayerId != owner) continue;
+                if (card == null || !PayloadRules.IsStored(card)
+                    || !copy.IdEntityDic.TryGetValue(card[PayloadRules.Owner], out var host)) continue;
+                bool own = showCarried && card.Controller.PlayerId == owner && host.Controller.PlayerId == owner;
+                if (!(host is Enchantment) && (card[PayloadRules.Policy] & (int)PayloadPolicy.ShowAll) != 0)
+                {
+                    if ((own || showPublic) && host.Zone?.Type == EngineZone.PLAY && PayloadRules.SharedWith(card, owner)
+                        && FairCard.UsesEntityNumber(host.Card) && host[GameTag.TAG_SCRIPT_DATA_NUM_1] == id)
+                        displayedPayloads.Add(id);
+                    continue;
+                }
+                if (!own || card.Card.AssetId == 0) continue;
                 if ((host.Zone?.Type == EngineZone.HAND || host.Zone?.Type == EngineZone.PLAY
                     || host is Spell aura && SabberStoneCore.Actions.AuraSpellRules.IsActive(aura) && PayloadRules.SharedWith(card, owner)
                     || host is EngineWeapon && ReferenceEquals(host.Controller.Hero.Weapon, host))
@@ -1367,7 +1372,8 @@ public sealed class FairBotState
             if (actor != null && !(actor is Enchantment)
                 && (actor.Zone?.Type == EngineZone.SETASIDE || actor[GameTag.ZONE] == (int)EngineZone.REMOVEDFROMGAME)
                 && (!exact || actor.Controller.PlayerId != owner && (actor[PayloadRules.Key] == PayloadRules.WeaponSpell
-                    || (actor[PayloadRules.Policy] & (int)PayloadPolicy.ShowOwner) != 0 && !PayloadRules.SharedWith(actor, owner)))
+                    || (actor[PayloadRules.Policy] & (int)(PayloadPolicy.ShowOwner | PayloadPolicy.ShowAll)) != 0
+                        && !PayloadRules.SharedWith(actor, owner)))
                 && !offered.Contains(id) && !knownCrew.Contains(id) && !displayedPayloads.Contains(id)
                 && (SabberStoneCore.Actions.PayloadRules.IsStored(actor) || !visibleOffboard.Contains(id)))
                 privateActors.Add(id);
@@ -1463,7 +1469,7 @@ public sealed class FairBotState
 #if ENGINE_SOURCE
                 foreach (var card in copy.IdEntityDic.Values.Where(c => c.Controller == player && !(c is Enchantment)
                     && (c.Zone?.Type == EngineZone.SETASIDE || c[GameTag.ZONE] == (int)EngineZone.REMOVEDFROMGAME)
-                    && (SabberStoneCore.Actions.CardStateBoundary.HasPrivateAttachments(c)
+                    && (SabberStoneCore.Actions.CardStateBoundary.HasPrivateAttachments(c) && !displayedPayloads.Contains(c.Id)
                         || c[SabberStoneCore.Actions.Generic.PrivateDecisionOfferTag] == player.PlayerId)).ToArray()) MaskInBatch(player, card);
 #endif
             }

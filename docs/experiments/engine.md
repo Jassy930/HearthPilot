@@ -405,6 +405,14 @@ dt 单核、nice 18、2 GiB、.NET 10.0.402 Release，无模型。内置经典�
 
 修后 `--fair-hand-links-only`、`--fair-script-data-only`、`--b14-f2-paladin-auras-cards-only` 均退出 0，标准错误为空，峰值 1,101,713,408 字节。仅测试已列牌面，未使用未知手牌恢复对方效果。独立原生版和实战轨迹由集成端另验。
 
+## 2026-12-15 · 对手搜索保留公开龙蛋
+
+17:39–17:49，基于 `48ed1cf`，复用 `7f50e0b` 对应的普通版核心，在 dt 用 .NET 10.0.402 单核、nice 18、2 GiB 上限重编 EngineProof。无模型、轨迹或外部导出。Wild 双方各 30 张 `CS2_231`，固定先手，跳过换牌，历史开启。种子 41 召唤 `EX1_043`、实际打出并激活 `EDR_454`，对手搜索用种子 37。
+
+旧版 `--fair-script-data-only` 在 `opponent search retains the public Dragon` 退出 134。实测场上蛋 71 指向 72，`SharedWith` 允许对手读取。仅修正首次可见性筛选后，场外私有附件检查仍将 72 换成 Unknown，导致搜索无法触发龙蛋亡语。现在两处共用已授权的集合。仅对在场、展示引用匹配且允许公开的存储项放行，私有候选仍遮罩。AutoStone 的 `CreateTemplate` 打开 `ShowPublicCaptures`，该改动会改变模拟结算与终点评估输入。
+
+阴性对照先用普通场上到手牌的复制，发现这本就会清掉存储项。改为用 `PayloadRules.Store` 后保留状态复制，断言权威手牌确实携带龙。对方搜索根及换边回复均只能读取场上龙，关闭公开选项时维持旧行为。搜索和原局各击杀一次场上蛋，各有两条龙。修复后 `fair-script-data`、`fair-hand-links`、`payload-egg`、`taught-spell-target` 和 `shared-fixtures` 五个 `--*-only` 入口均退出 0，标准错误为空，峰值 1,109,364,736 字节。原 `payload-egg` 的私有客户端导出比对仍跳过。未测新原生整包或真实对战频率。
+
 ## 2026-12-15 · 新种子、跨版本重放与克隆续打
 
 本节两版都是修复前的 `69465e8`，分别为 .NET 10 Release 和独立 C++20 包，在同一台 dt 上以 nice 15 运行，最多两个逻辑核。使用 HsSim 随机策略，无神经网络或对战日志输入。牌池为内置 `offline-standard/2`，匹配随机池 `match-random/1`。结果独立于原有 2,250 局与 339 组验收。
