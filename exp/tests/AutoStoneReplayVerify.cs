@@ -20,10 +20,11 @@ internal static partial class TurnValueExperiment
         var options = V7Options(args);
         var plan = MatchPlan.Read(options) ?? throw new ArgumentException("Expected matchups=plan.json");
         var run = new AutoRun(options, 1, plan);
-        bool verifyUnvisited = options.GetValueOrDefault("verify_unvisited", "0") switch
+        bool Flag(string name) => options.GetValueOrDefault(name, "0") switch
         {
-            "0" => false, "1" => true, _ => throw new InvalidDataException("Expected verify_unvisited=0 or 1.")
+            "0" => false, "1" => true, _ => throw new InvalidDataException($"Expected {name}=0 or 1.")
         };
+        bool verifyUnvisited = Flag("verify_unvisited"), verifyUnusual = Flag("verify_unusual");
         int games = 0;
         foreach (var line in File.ReadLines(V7Path(V7Required(options, "in"))))
         {
@@ -34,7 +35,7 @@ internal static partial class TurnValueExperiment
             var (primary, opponent) = run.DeckPair(item.Seed);
             if (primary.Label != item.Primary || opponent.Label != item.Opponent)
                 throw new InvalidDataException("Recorded decks do not match the plan.");
-            ReplayRollout(run, item, primary, opponent, verifyUnvisited);
+            ReplayRollout(run, item, primary, opponent, verifyUnvisited, verifyUnusual);
             games++;
         }
         if (games == 0) throw new InvalidDataException("Empty replay input.");
@@ -42,7 +43,7 @@ internal static partial class TurnValueExperiment
     }
 
     private static void ReplayRollout(AutoRun run, AutoRolloutGame item, ImportedDeck primary, ImportedDeck opponent,
-        bool verifyUnvisited)
+        bool verifyUnvisited, bool verifyUnusual)
     {
         var (deck1, deck2) = item.Seat == 1 ? (primary, opponent) : (opponent, primary);
         string opening = JsonSerializer.Serialize(item.Turn0Samples, AutoJson);
@@ -65,7 +66,7 @@ internal static partial class TurnValueExperiment
             limit = combinations;
             trace.BeforeDecision(game);
             if (JsonSerializer.Serialize(trace.Openings, AutoJson) != opening) continue;
-            int aliases = 0, unvisited = 0, attempts = 0;
+            int aliases = 0, unvisited = 0, unusual = 0, attempts = 0;
             string failure = null;
             error = null;
             for (int i = 0; i < item.Steps.Length; i++)
@@ -77,16 +78,22 @@ internal static partial class TurnValueExperiment
                 var tasks = AutoFilterActions(legal, trace.Facts(game, ctrl), ctrl.Choice != null);
                 var expected = item.Steps[i];
                 if ((uint)expected.ChosenIdx >= tasks.Length) { error = $"chosen index at {i}"; break; }
-                if (verifyUnvisited && tasks.Length > 1 && failure == null)
+                if ((verifyUnvisited || verifyUnusual) && tasks.Length > 1 && failure == null)
                 {
                     var visits = expected.SearchVisits;
                     if (visits == null || visits.Length != tasks.Length || visits.Any(v => v < 0))
                         failure = $"invalid visits at {i}";
-                    else if (visits.All(v => v == 0))
+                    else if (verifyUnusual && (expected.SearchQ?.Length != visits.Length || expected.SearchQ.Any(q => !double.IsFinite(q))))
+                        failure = $"invalid search Q at {i}";
+                    else
                     {
-                        unvisited++;
-                        // 只有原局完整匹配后才报告，避免将换牌歧义误报为搜索故障。
-                        failure = ProbeUnvisitedRoot(game, trace, tasks, item.Seed, i, ref attempts);
+                        bool empty = visits.All(v => v == 0);
+                        if (empty ? verifyUnvisited : verifyUnusual && UnusualVisits(visits, expected.SearchQ))
+                        {
+                            if (empty) unvisited++; else unusual++;
+                            // 只有原局完整匹配后才报告，避免将换牌歧义误报为搜索故障。
+                            failure = ProbeReplayRoot(game, trace, tasks, item.Seed, i, ref attempts);
+                        }
                     }
                 }
                 var task = tasks[expected.ChosenIdx];
@@ -116,14 +123,31 @@ internal static partial class TurnValueExperiment
                 || JsonSerializer.Serialize(item.EventsSeat2, AutoJson) != JsonSerializer.Serialize(trace.Log(2).All(), AutoJson))
             { error = "end-of-turn states or events"; continue; }
             if (failure != null) throw new InvalidDataException($"Seed {item.Seed} seat {item.Seat}: {failure}");
-            if (verifyUnvisited) Console.WriteLine($"PROBE seed={item.Seed} seat={item.Seat} unvisited={unvisited} attempts={attempts}");
+            if (verifyUnvisited || verifyUnusual)
+            {
+                string counts = (verifyUnvisited ? $" unvisited={unvisited}" : "") + (verifyUnusual ? $" unusual={unusual}" : "");
+                Console.WriteLine($"PROBE seed={item.Seed} seat={item.Seat}{counts} attempts={attempts}");
+            }
             Console.WriteLine($"PASS seed={item.Seed} seat={item.Seat} trial={trial + 1}/{limit} steps={item.Steps.Length} eot={trace.EotSamples.Count} aliases={aliases}");
             return;
         }
         throw new InvalidDataException($"Seed {item.Seed} seat {item.Seat} mismatch: {error}");
     }
 
-    private static string ProbeUnvisitedRoot(Game game, AutoMatchTrace trace, PlayerTask[] tasks, int seed, int index, ref int attempts)
+    // 与 check_matchups.py 的 K16/K64 审计一致。只有已访问的动作可能提供提前获胜的证据。
+    private static bool UnusualVisits(int[] visits, double[] q)
+    {
+        long total = 0;
+        bool high = false;
+        for (int i = 0; i < visits.Length; i++)
+        {
+            total += visits[i];
+            high |= visits[i] > 0 && q[i] == 12;
+        }
+        return total is not (0 or 16 or 64) && (total > 64 || !high);
+    }
+
+    private static string ProbeReplayRoot(Game game, AutoMatchTrace trace, PlayerTask[] tasks, int seed, int index, ref int attempts)
     {
         int actor = tasks[0].Controller.PlayerId, world = 0, action = -1;
         try
