@@ -77,6 +77,9 @@ def run(args):
             actual = getattr(model.config, key)
             if actual != expected:
                 raise ValueError(f"Expected {key}={expected}, got {actual}")
+    elif args.init_v3:
+        from transfer_v4 import initialize
+        model = initialize(args.init_v3, vocab, args.seed, args.student == "multideck", **options).to(args.device)
     elif args.from_collector:
         if not collector.config.use_deck_context or collector.priv_critic is not None:
             raise ValueError("Self-update requires a public multi-deck collector")
@@ -97,6 +100,8 @@ def run(args):
             if args.token_init in ("positions", "both"):
                 model.slot_emb.weight.mul_(.25)
     init = model.config.variants()
+    if args.init_v3:
+        init["from_v3"] = True
     if args.mask_hand_age or model.config.mask_hand_age or collector.config.mask_hand_age:
         model.config = replace(model.config, mask_hand_age=True)
         collector.config = replace(collector.config, mask_hand_age=True)
@@ -110,7 +115,7 @@ def run(args):
     if model.config.use_deck_context:
         from multideck import load_decks
         args.decks = load_decks(args.offline_dirs, vocab)
-    train, val, holdout, source = prepare_data(args, model, keep_stats=args.from_collector)
+    train, val, holdout, source = prepare_data(args, model, keep_stats=bool(args.from_collector or args.init_v3))
 
     def validate(rows, prefix="val"):
         metrics = auto.validate_own_games(model, collector, rows, vocab, args, prior_models={None: collector})
@@ -147,6 +152,8 @@ def run(args):
                     lr=args.lr, bf16=args.bf16, device=args.device, source=source, collector=file_stamp(args.collector))
     if args.from_collector:
         settings["from_collector"] = True
+    if args.init_v3:
+        settings["initial_weights"] = file_stamp(args.init_v3)
     optimizer = auto.online_optimizer(model, args.lr)
     rng = random.Random(args.seed)
     per_epoch = math.ceil(len(train) / args.batch_games)
@@ -239,6 +246,7 @@ def main():
     mode.add_argument("--evaluate", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--from-collector", action="store_true", help="C 自博弈从本轮采样参数和归一化统计接续更新")
+    parser.add_argument("--init-v3", type=Path, help="迁移无历史 V3 的公开决策参数及归一化，搜索先验仍来自 --collector")
     parser.add_argument("--token-init", choices=("attributes", "positions", "both"),
                         help="仅随机学生初始化。属性投影权重乘 4、位置向量乘 0.25，或两者同时使用。默认保持原样。")
     parser.add_argument("--action-head", choices=auto.ACTION_HEADS, help="学生动作头，默认 v3，评估时仅核对")
@@ -257,11 +265,16 @@ def main():
     parser.add_argument("--batch-games", type=int, default=4)
     parser.add_argument("--workers", type=int, default=0, help="并行读取和编码训练批次的 CPU 进程数，0 为串行")
     parser.add_argument("--epochs", type=int, default=1)
-    parser.add_argument("--lr", type=float, default=3e-4)
+    parser.add_argument("--lr", type=float)
     parser.set_defaults(in_turn_vf_weight=0.25, eot_vf_weight=2.5, turn0_weight=1.5,
                         gumbel_cvisit=10., gumbel_cscale=0.5, q_norm="none", q_norm_eps=0.01,
                         delta_teacher="search_q", delta_teacher_lambda=0., delta_max_groups_per_step=24)
     args = parser.parse_args()
+    if args.lr is None:
+        args.lr = 3e-6 if args.init_v3 else 3e-4
+    if args.init_v3 and (args.from_collector or args.evaluate or args.token_init or args.resource_encoder
+                         or args.aux_task or args.action_head == "hierarchical"):
+        parser.error("--init-v3 supports only a base or deck student with the original or flat policy")
     if args.student and args.out is None:
         parser.error("--student requires --out")
     if args.workers < 0:
