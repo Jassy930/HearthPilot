@@ -1327,11 +1327,12 @@ public sealed class FairBotState
         bool directDeckChoice = false;
         // 直接展示的赠礼牌保留选择编号。展示代理只能证明牌面，不能锁定同名牌中的某张实牌。
         var choices = copyChooser.Choice?.Choices;
+        var visibleChoices = !exact && choices != null ? FairChoiceOrder.For(copyChooser) ?? choices : choices;
         var offered = new HashSet<int>();
         if (copyChooser.Choice?.SourceId > 0) offered.Add(copyChooser.Choice.SourceId);
         if (choices != null)
         {
-            foreach (int id in choices)
+            foreach (int id in visibleChoices)
             {
                 offered.Add(id);
                 var offer = copy.IdEntityDic[id];
@@ -1387,13 +1388,16 @@ public sealed class FairBotState
         List<IPlayable> handOffers = null;
         List<int> enemyDeckOffers = null;
         if (!exact && choices != null)
-            foreach (int id in choices)
+            foreach (int id in visibleChoices)
             {
                 var offer = copy.IdEntityDic[id];
                 int bound = offer[DiscoverRealRules.BoundEntity];
                 if (bound == 0 || !copy.IdEntityDic.TryGetValue(bound, out var target)) continue;
                 if (target.Zone == copyChooser.Opponent.HandZone && offered.Remove(bound))
+                {
+                    offer.NativeTags.Remove(DiscoverRealRules.BoundEntity);
                     (handOffers ??= new List<IPlayable>()).Add(offer);
+                }
                 else if (target.Zone == copyChooser.Opponent.DeckZone && offered.Remove(bound))
                 {
                     offer.NativeTags.Remove(DiscoverRealRules.BoundEntity);
@@ -1468,7 +1472,14 @@ public sealed class FairBotState
                         if (id != 0 && copy.IdEntityDic.TryGetValue(id, out var offer) && offer.Zone == copyChooser.SetasideZone &&
                             offer[GameTag.DISPLAYED_CREATOR] == effect.Creator.Id) visibleOffboard.Add(id);
                 if (exact || effect.Card.Id is not ("TLC_515e" or "TLC_464e")) continue;
-                foreach (int id in new[] { effect[DiscoverRealRules.RetainedFirst], effect[DiscoverRealRules.RetainedSecond] })
+                var rejected = new[] { effect[DiscoverRealRules.RetainedFirst], effect[DiscoverRealRules.RetainedSecond] };
+                if (effect.Card.Id == "TLC_515e" && rejected.All(id => id > 0 && copy.IdEntityDic.TryGetValue(id, out var saved)
+                    && saved.Zone == copyChooser.SetasideZone && saved[GameTag.DISPLAYED_CREATOR] == effect.Creator.Id))
+                {
+                    // 只整理模拟槽的分配顺序，保留地图效果记录的原始拒选顺序。
+                    rejected = FairChoiceOrder.Order(copy, rejected).ToArray();
+                }
+                foreach (int id in rejected)
                 {
                     if (id == 0 || !copy.IdEntityDic.TryGetValue(id, out var offer) || offer.Zone != copyChooser.SetasideZone
                         || offer[GameTag.DISPLAYED_CREATOR] != effect.Creator.Id) continue;
@@ -1702,26 +1713,18 @@ public sealed class FairBotState
                 ReplaceUnknown(copy, actor.Controller, actor, pair.Value.Id);
                 copy.IdEntityDic[pair.Key][GameTag.COST] = pair.Value.Cost;
             }
+        var canonicalIds = exact ? null : CanonicalizePrivateActors(copy, retainedSlots.Select(s => s.Id));
         if (handOffers != null)
         {
+            // 公开位保持不动，未展示位置的选项只能占用重新编号后的匿名槽。
             var enemy = copyChooser.Opponent;
-            var hand = enemy.HandZone;
-            if (publicHand?.Count > 0) BindObservedHandOffers(enemy, handOffers, publicHand);
+            publicHand ??= new Dictionary<int, PublicHandKnowledge.Card>();
+            BindObservedHandOffers(enemy, handOffers, publicHand);
             foreach (var offer in handOffers)
             {
                 if (offer is EngineUnknown) continue;
                 var slot = copy.IdEntityDic[offer[DiscoverRealRules.BoundEntity]];
-                if (slot is EngineUnknown)
-                {
-                    // 真实槽位未展示。按选项顺序占用匿名槽，不移动已公开的手牌。
-                    var first = hand.First(c => c is EngineUnknown);
-                    if (first != slot)
-                    {
-                        hand.Swap(first, slot);
-                        first[GameTag.ZONE_POSITION] = first.ZonePosition + 1;
-                    }
-                    ReplaceUnknown(copy, enemy, slot, offer.Card);
-                }
+                if (slot is EngineUnknown) ReplaceUnknown(copy, enemy, slot, offer.Card);
                 else if (slot.Card.Id != offer.Card.Id)
                 {
                     // 所有匿名位已用完，旧观察与新展示冲突，不能沿用旧牌的附件。
@@ -1731,7 +1734,6 @@ public sealed class FairBotState
                 DiscoverRealRules.CopyDisplay(copy.IdEntityDic[slot.Id], offer);
             }
         }
-        var canonicalIds = exact ? null : CanonicalizePrivateActors(copy, retainedSlots.Select(s => s.Id));
         if (!exact)
         {
             if (choices != null) copyChooser.Choice.Choices = offered.ToList();
@@ -1914,7 +1916,7 @@ public sealed class FairBotState
                 if (materialize && directDeckChoice)
                 {
                     // 展示牌按选项次序，匿名样本按模拟编号。保留选择和赠礼，不让展示牌的实体号决定抽序。
-                    var order = deck.OrderBy(c => choices.IndexOf(c.Id)).ThenBy(c => c.Id).ToArray();
+                    var order = deck.OrderBy(c => visibleChoices.IndexOf(c.Id)).ThenBy(c => c.Id).ToArray();
                     for (int i = order.Length - 1; i > 0; i--)
                     {
                         int j = random.Next(i + 1);
@@ -2003,8 +2005,7 @@ public sealed class FairBotState
     {
         var game = player.Game;
         var deck = player.DeckZone;
-        bool dredge = player.Choice != null && game.IdEntityDic.TryGetValue(player.Choice.SourceId, out var source)
-            && source.Card.Id == "TSC_030";
+        bool dredge = FairChoiceOrder.IsDredge(player);
         for (int i = 0; i < offers.Count; i++)
         {
             var (id, retained) = offers[i];
@@ -3180,6 +3181,11 @@ public sealed class FairBotState
             }
         if (task is ChooseTask choice)
         {
+            // 置底的随机排列和依次摧毁会消费拒选次序。仅整理这两种模拟结算。
+            if (clone.HistoryFacts.IsProjected &&
+                clone.Resolution.SuspendedEffect?.RecipeKey is "client/TIME_701/v1" or "client/CATA_591e/v1" &&
+                FairChoiceOrder.For(player) is { } order)
+                player.Choice.Choices = order;
             var decision = clone.GetPendingDecisions().Single(d => d.ControllerId == player.Id);
             if (!clone.TryAnswer(new SabberStoneCore.Model.Decisions.DecisionAnswer(decision.Id, decision.ControllerId, choice.Choices), out var error))
                 throw new InvalidOperationException(error);
