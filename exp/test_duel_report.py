@@ -1,0 +1,258 @@
+from collections import Counter
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from deck_holdout import held_seeds, independent_pool, public_population
+from deck_pool import Deck, read_holdout, read_plan, similar_groups
+from duel_report import analyze, compare_run, exposure, paired_rates, training_pairs
+
+
+def deck(cards, hero="MAGE", sides=()):
+    return Deck(2, hero, Counter(cards), Counter(), Counter(sides))
+
+
+class DuelReportTests(unittest.TestCase):
+    def test_holdout_closes_groups_and_excludes_either_side(self):
+        decks = {"A #1": deck("aabbcc"), "B #2": deck("bbccdd"), "B #3": deck("ccddee"),
+                 "C #4": deck("aaabbb", "DRUID"), "C #5": deck("cccddd", "DRUID")}
+        pairs = {8: ("A #1", "C #5"), 9: ("C #5", "B #2"), 10: ("B #3", "B #3"), 11: ("C #4", "C #5")}
+        self.assertEqual(held_seeds(pairs, decks, ["A #1"], []), [8, 9, 10])
+        self.assertEqual(held_seeds(pairs, decks, [], ["C"]), [8, 9, 11])
+        for labels in ([], ["D"], ["A", "C"]):
+            with self.assertRaises(ValueError):
+                held_seeds(pairs, decks, [], labels)
+        with patch("deck_holdout.decode_deck", side_effect=deck):
+            tsv = independent_pool({"A #1": decks["A #1"]}, ["bbccdd", "ccddee", "xxxxxx", "xxxxxy", "zzzzzz"])
+            self.assertEqual(tsv.splitlines()[1:], ["3\tunclassified\t1\txxxxxx", "5\tunclassified\t1\tzzzzzz"])
+
+    def test_holdout_file_and_report_exclude_training_and_validation_seeds(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "held.json"
+            for invalid in ([], [1, 1], [1, True], [-1], {"seed": 2}):
+                path.write_text(json.dumps(invalid))
+                with self.assertRaises(ValueError):
+                    read_holdout(path)
+            path.write_text("[8, 10]")
+            pairs = {8: ("a", "b"), 9: ("b", "b"), 10: ("a", "a")}
+            with patch("duel_report.read_plans", return_value=pairs):
+                self.assertEqual(training_pairs([], {}, {}, read_holdout(path)), {9: ("b", "b")})
+                with self.assertRaisesRegex(ValueError, "missing"):
+                    training_pairs([], {}, {}, {11})
+
+    def test_similarity_connects_indirect_neighbors_without_splitting_sideboards(self):
+        decks = dict(a=deck("aabbcc"), b=deck("bbccdd"), c=deck("ccddee"),
+                     d=deck("aabbcc", "DRUID"), e=deck("aabbcc", sides=[("a", "x")]),
+                     f=deck("abcxyz"), g=deck("ccbbaa"))
+        self.assertEqual(similar_groups(decks), dict(a="a", b="a", c="a", d="d", e="a", f="f", g="a"))
+        self.assertNotEqual(decks["a"].key(), decks["e"].key())
+        self.assertEqual(decks["a"].key(), decks["g"].key())
+        classify, known, k = exposure({1: ("a", "d"), 2: ("b", "d")}, {x: d.key() for x, d in decks.items()})
+        self.assertEqual((len(known), k), (3, 2))
+        self.assertEqual(classify("d", "g"), "seen_pair")
+        self.assertEqual(classify("a", "b"), "new_pair")
+        self.assertEqual(classify("a", "e"), "unseen_deck")
+
+    def test_train_does_not_include_validation_or_evaluation_seeds(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "plan.json"
+            data = (Path(__file__).resolve().parents[1] / "native/hsguru-37.2.2-20261214.tsv").read_text()
+            a, b = data.splitlines()[1:3]
+            labels = [dict(Label=l, Code=row.split()[-1]) for l, row in zip("ab", (a, b))]
+            plan = dict(First=9, Decks=labels, Pairs=[[1, 0], [1, 1]])
+            path.write_text(json.dumps(plan))
+            self.assertEqual(training_pairs([path], {}, {}), {9: ("b", "a")})
+            plan.update(First=9, Pairs=[[1, 1], [0, 0], [0, 1]])
+            path.write_text(json.dumps(plan))
+            self.assertEqual(public_population([path], {11}), {"b": labels[1]["Code"]})
+            self.assertEqual(set(public_population([path], set())), {"a", "b"})
+            for paths, evaluation in (([path, path], {}), ([path], {10: ("a", "b")})):
+                with self.assertRaises(ValueError):
+                    training_pairs(paths, {}, evaluation)
+            plan["Pairs"][1][1] = -1
+            path.write_text(json.dumps(plan))
+            with self.assertRaises(ValueError):
+                read_plan(path, {})
+
+    def setUp(self):
+        self.plan = {1: ("A #1", "B #2"), 2: ("A #1", "B #2")}
+        self.train = {5: ("B #2", "A #1")}
+        self.decks = {"A #1": deck("aba"), "B #2": deck("abb", "DRUID")}
+        self.primary = [dict(Seed=seed, Seat=seat, Winner=seat if seed == 1 else 3 - seat,
+                             Primary="A #1", Opponent="B #2", Turns=2, Steps=seat, AvgDecisionMs=seat)
+                        for seed in (1, 2) for seat in (1, 2)]
+        self.swapped = [dict(r, Winner=3 - r["Winner"], AvgDecisionMs=4) for r in self.primary]
+        self.swapped[-1]["Winner"] = 0
+
+    def run_report(self):
+        return analyze(self.plan, self.train, self.decks, self.primary, self.swapped)
+
+    def test_candidate_seat_swaps_but_time_is_always_for_primary(self):
+        report = self.run_report()
+        self.assertEqual(report["total"], dict(seeds=2, games=8, wins=4, draws=1, losses=3, winrate=.5, ci95=[0, 1]))
+        self.assertEqual(report["timing"]["candidate"], dict(decisions=6, avg_decision_ms=5/3))
+        self.assertEqual(report["timing"]["baseline"]["avg_decision_ms"], 4)
+        self.assertEqual(report["archetype_matrix"]["B"]["A"]["draws"], 1)
+        self.assertEqual(report["class_matrix"]["MAGE"]["DRUID"]["draws"], 0)
+        self.assertEqual(report["exact"]["seen_pair"], report["total"])
+
+    def test_aya_keeps_deck_second_after_swapping_seats(self):
+        self.assertNotIn("initiative", self.run_report())
+        self.decks["A #1"].main["JAIL_504"] = 1
+        for row in self.primary + self.swapped:
+            row["FirstSeat"] = 3 - row["Seat"]
+        report = self.run_report()
+        self.assertEqual(report["initiative"]["first"], report["round"]["baseline"])
+        self.assertEqual(report["initiative"]["second"], report["round"]["candidate"])
+        self.assertEqual(report["order_rule"]["aya"], report["total"])
+        self.swapped[-1]["FirstSeat"] = 2
+        with self.assertRaisesRegex(ValueError, "Inconsistent first"):
+            self.run_report()
+        self.primary[-1]["FirstSeat"] = 2
+        with self.assertRaisesRegex(ValueError, "starting player with Aya"):
+            self.run_report()
+        del self.primary[1]["FirstSeat"]
+        with self.assertRaisesRegex(ValueError, "Incomplete first"):
+            self.run_report()
+
+    def test_paired_difference_rechecks_both_rounds_and_matches_by_seed(self):
+        current = {}
+        analyze(self.plan, self.train, self.decks, self.primary, self.swapped, by_seed=current)
+        self.assertEqual(current["total"], {1: 4, 2: 0})
+        with tempfile.TemporaryDirectory() as tmp, patch("duel_report.read_plan", return_value=self.plan) as plan:
+            directory = Path(tmp)
+            for name, rows in (("primary", self.primary), ("opponent", self.swapped)):
+                (directory / f"{name}-0.jsonl").write_text("\n".join(map(json.dumps, reversed(rows))))
+            result = compare_run(directory, self.plan, self.train, self.decks, current, None)
+            self.assertEqual(result["total"], dict(seeds=2, reference_winrate=.5, delta=0., ci95=[0., 0.]))
+            (directory / "opponent-0.jsonl").write_text("")
+            with self.assertRaisesRegex(ValueError, "Missing duels"):
+                compare_run(directory, self.plan, self.train, self.decks, current, None)
+            plan.return_value = {1: ("B #2", "A #1")}
+            with self.assertRaisesRegex(ValueError, "Different evaluation pairs"):
+                compare_run(directory, self.plan, self.train, self.decks, current, None)
+        self.assertEqual(paired_rates({1: 3}, {1: 2})["delta"], .25)
+        self.assertIsNone(paired_rates({1: 3}, {1: 2})["ci95"])
+        with self.assertRaisesRegex(ValueError, "seeds"):
+            paired_rates({1: 3}, {2: 3})
+
+    def test_unclassified_external_pool_does_not_claim_new_archetypes(self):
+        self.decks["unclassified #1"] = deck("uvwxyz")
+        report = self.run_report()
+        self.assertNotIn("archetype", report["exposure"])
+        self.assertNotIn("archetype_matrix", report)
+        self.assertIn("class_matrix", report)
+
+    def test_mulligan_trial_uses_candidate_hand_in_both_directions(self):
+        for swapped, rows in enumerate((self.primary, self.swapped)):
+            for row in rows:
+                seat = row["Seat"]
+                row["MulliganTrial"] = dict(Seat=3-seat if swapped else seat, Cards=["a", "a"], Kept=[True, False])
+        current, hands = {}, {}
+        result = analyze(self.plan, self.train, self.decks, self.primary, self.swapped, by_seed=current, openings=hands)
+        self.assertEqual(result["mulligan_only"], dict(games=8, offered=16, kept=8))
+        with tempfile.TemporaryDirectory() as tmp, patch("duel_report.read_plan", return_value=self.plan):
+            for name, rows in (("primary", self.primary), ("opponent", self.swapped)):
+                (Path(tmp) / f"{name}-0.jsonl").write_text("\n".join(map(json.dumps, rows)))
+            with self.assertRaisesRegex(ValueError, "full and mulligan"):
+                compare_run(Path(tmp), self.plan, self.train, self.decks, current, None)
+            trial = self.swapped[-1]["MulliganTrial"]
+            trial["Kept"].reverse()
+            delta = compare_run(Path(tmp), self.plan, self.train, self.decks, current, None, openings=hands)
+            self.assertEqual(delta["changed_hands"], 1)
+            trial["Cards"][0] = "b"
+            with self.assertRaisesRegex(ValueError, "Different mulligan offers"):
+                compare_run(Path(tmp), self.plan, self.train, self.decks, current, None, openings=hands)
+            trial["Seat"] = self.swapped[-1]["Seat"]
+            with self.assertRaisesRegex(ValueError, "Invalid mulligan"):
+                self.run_report()
+            del self.swapped[-1]["MulliganTrial"]
+            with self.assertRaisesRegex(ValueError, "Mixed full"):
+                self.run_report()
+
+    def test_new_deck_side_follows_holder_across_rounds(self):
+        self.train = {5: ("B #2", "B #2")}
+        report = self.run_report()
+        for kind in ("exact", "similar", "archetype"):
+            self.assertEqual(report[kind]["unseen_deck"], report["total"])
+            sides = report[kind + "_unseen_side"]
+            self.assertEqual(sides["candidate"], report["round"]["candidate"])
+            self.assertEqual(sides["opponent"], report["round"]["baseline"])
+        self.decks["C #3"] = deck("xyz", "PRIEST")
+        self.train = {5: ("C #3", "C #3")}
+        report = self.run_report()
+        self.assertEqual(report["similar_unseen_side"], {"both": report["total"]})
+
+    def test_clock_keeps_full_result_and_charges_first_timeout_after_swapping(self):
+        for row in self.primary + self.swapped:
+            seat = row["Seat"]
+            row["DecisionTimes"] = [dict(Seat=s, Turn=0, Ms=10) for s in (1, 2)]
+            row["DecisionTimes"] += [dict(Seat=seat, Turn=1, Ms=5) for _ in range(seat)]
+            row["DecisionTimes"].append(dict(Seat=3 - seat, Turn=2, Ms=1))
+        # 首轮候选两次决策累计 11 ms，随后对手也超时。换牌轮同一座位变成基线。
+        self.primary[1]["DecisionTimes"][2]["Ms"] = 6
+        self.primary[1]["DecisionTimes"][-1]["Ms"] = 20
+        self.swapped[-1]["DecisionTimes"][2]["Ms"] = 6
+        scores = {}
+        report = analyze(self.plan, self.train, self.decks, self.primary, self.swapped, 10, by_seed=scores)
+        self.assertEqual(scores["turn_budget"], {1: 3, 2: 1})
+        self.assertEqual(report["total"], self.run_report()["total"])
+        clocks = report["turn_budget"]
+        self.assertEqual(clocks["mode"], "posthoc")
+        self.assertEqual(clocks["candidate"]["first_timeouts"], 1)
+        self.assertEqual(clocks["baseline"]["first_timeouts"], 1)
+        self.assertEqual(clocks["baseline"]["p99_ms"], 20)
+        self.assertEqual(clocks["candidate"]["decisions"], 10)
+        self.assertEqual(clocks["candidate"]["avg_decision_ms"], 3.5)
+        self.assertEqual(clocks["baseline"]["avg_decision_ms"], 5.4)
+        self.assertEqual(clocks["total"]["wins"], 4)
+        self.assertEqual(clocks["total"]["draws"], 0)
+        self.assertEqual(clocks["total"]["seeds"], 2)
+        self.assertNotIn("turn_budget", self.run_report())
+        for row in self.primary + self.swapped:
+            row["ScheduledTurnMs"] = 10
+        self.primary[0]["DecisionTimes"][2]["StoppedForTime"] = True
+        self.swapped[1]["DecisionTimes"][2]["StoppedForTime"] = True
+        scheduled = self.run_report()["turn_budget"]
+        self.assertEqual(scheduled["mode"], "scheduled")
+        self.assertEqual(scheduled["candidate"]["search_stops"], 1)
+        self.assertEqual(scheduled["baseline"]["search_stops"], 1)
+        self.assertEqual(scheduled["total"], clocks["total"])
+        self.assertEqual(scheduled["class_matrix"]["MAGE"]["DRUID"]["wins"], 1)
+        self.assertEqual(scheduled["archetype_matrix"]["B"]["A"]["wins"], 3)
+        with tempfile.TemporaryDirectory() as tmp, patch("duel_report.read_plan", return_value=self.plan):
+            path = Path(tmp)
+            for name, rows in (("primary", self.primary), ("opponent", self.swapped)):
+                (path / f"{name}-0.jsonl").write_text("\n".join(map(json.dumps, rows)))
+            with self.assertRaisesRegex(ValueError, "Different search time controls"):
+                compare_run(path, self.plan, self.train, self.decks, scores, 10, mode="posthoc")
+        with self.assertRaisesRegex(ValueError, "budgets"):
+            analyze(self.plan, self.train, self.decks, self.primary, self.swapped, 9)
+        del self.swapped[-1]["ScheduledTurnMs"]
+        with self.assertRaisesRegex(ValueError, "budgets"):
+            self.run_report()
+        self.swapped[-1]["ScheduledTurnMs"] = 10
+        self.swapped[-1]["DecisionTimes"].pop(0)
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            analyze(self.plan, self.train, self.decks, self.primary, self.swapped, 10)
+
+    def test_clock_rejects_legacy_incomplete_or_invalid_timing(self):
+        for budget in (0, float("nan"), 10):
+            with self.assertRaises(ValueError):
+                analyze(self.plan, self.train, self.decks, self.primary, self.swapped, budget)
+        for ms in (-1, None, float("inf"), 1):
+            self.primary[0]["DecisionTimes"] = [dict(Seat=1, Turn=1, Ms=ms)]
+            with self.assertRaisesRegex(ValueError, "Invalid decision time" if ms != 1 else "Incomplete"):
+                analyze(self.plan, self.train, self.decks, self.primary, self.swapped, 10)
+
+    def test_incomplete_or_invalid_round_is_rejected(self):
+        for field, value in (("Seat", 2), ("Error", "bad"), ("Winner", -1), ("Primary", "B #2"),
+                             ("AvgDecisionMs", float("nan"))):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.swapped[0] = dict(self.primary[0], **{field: value})
+                self.run_report()
+        self.swapped.pop(0)
+        with self.assertRaises(ValueError):
+            self.run_report()

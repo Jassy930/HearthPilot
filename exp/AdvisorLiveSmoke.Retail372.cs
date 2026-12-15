@@ -74,6 +74,7 @@ internal static partial class TurnValueExperiment
         VerifyAmirdrassilLiveUses();
         VerifyEliseLiveCompositeLocation();
         VerifyHandManaLiveProgress();
+        VerifyBranchHandCondition();
         VerifyGlobalLiveProgress();
         VerifyTargetChoiceSimulation();
 
@@ -362,9 +363,25 @@ internal static partial class TurnValueExperiment
             }
         }
 
+        void VerifyBranchHandCondition()
+        {
+            var game = Build(Request("MAGE", [Hand(improvisor), Hand("GAME_005", 101)]));
+            Play(game, game.Player1.HandZone.Single(c => c.Card.Id == "GAME_005").Id);
+            var hand = game.Player1.HandZone.Single();
+            Assert(PoweredUp.IsMet(hand), "the spell cast this turn must highlight Tricksy Improviser");
+            var branch = game.CloneExact(history: false, suppressPowerHistory: true, lazyDormant: true);
+            Assert(branch.Process(EndTurnTask.Any(branch.Player1)), "the branch must pass the turn");
+            var state = FairBotState.FromSampledWorld(branch, 1, DeckStyle.Control);
+            Assert(branch.IdEntityDic.RawAt(hand.Id) == hand, "the branch must initially borrow the player's card");
+            var token = Encode(state).Tokens.Single(t => t.Zone == 3 && t.CardId == improvisor);
+            Assert(token.Attrs[35] == 0 && PoweredUp.IsMet(hand),
+                "the branch must check its own turn without changing the parent's hand condition");
+        }
+
         void VerifyGlobalLiveProgress()
         {
             var request = Request("DRUID", []);
+            request.EnemyHandCount = 4;
             request.OwnHeraldProgress = 3;
             request.OwnHeraldProfile = (int)CardClass.DRUID;
             request.OwnImbue = 2;
@@ -400,6 +417,16 @@ internal static partial class TurnValueExperiment
                 "live spell casts did not reconstruct the distinct schools and total");
 
             var fair = Fair(game);
+            var trace = new AutoMatchTrace(17, null, null, new BrainOptions(), false, false);
+            trace.BeforeDecision(game);
+            var supplied = Enumerable.Range(1, 12).Select(n => n / 16.0).ToArray();
+            var encodedLive = EncodeAutoState(fair.FingerprintGame, fair.FingerprintGame.Player1,
+                fair.Facts, [], supplied, 0, out _);
+            Assert(game.Player2.HandZone.Count == 4 && trace.TemporalBase(game, game.Player1, [])[..5].All(x => x == 0) &&
+                trace.ForkReplay().Temporal(game, game.Player1, fair.Facts, [], supplied)[..5].All(x => x == 0) &&
+                encodedLive.Dense128[84..89].All(x => x == 0) &&
+                encodedLive.Dense128[89..96].SequenceEqual(supplied[5..].Select(x => (float)x)),
+                "AutoStone must ignore hidden hand identities while preserving public temporal features");
             var cache = new TurnEvalCache(fair, fair.FingerprintGame.Player1, null, new BrainOptions());
             var encoded = Encode(fair, cache);
             var dense = encoded.Dense128;

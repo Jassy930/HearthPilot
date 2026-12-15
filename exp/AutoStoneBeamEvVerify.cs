@@ -1109,13 +1109,16 @@ internal static partial class TurnValueExperiment
                 history.Definition(secret.Card), secret.Card, true, 1, HistoryCastKind.Player, HistoryCastOutcome.Completed));
 
             var brain = new BrainOptions();
-            var cache = new TurnEvalCache(root, own, null, brain);
-            Require(cache.TryRead(game, own, out var played, out _, out _, out _) && played.Length == 2,
-                "The projected root should cache both visible opponent plays.");
+            string[] played = ["CS2_029"];
+            var cache = new TurnEvalCache(root, own, played, brain);
+            Require(cache.TryRead(game, own, played, out var counts, out _, out _) &&
+                counts.SequenceEqual([new CountAtom("CS2_029", 1)]), "Only public plays belong to the posterior.");
+            Require(cache.TryRead(game, own, [.. played, "CS2_029"], out counts, out var changed, out _) &&
+                counts == null && changed == null, "A new public play reused an old posterior.");
             var ended = root.Apply(BotAction.From(Pass(game))).FingerprintGame;
             var endedOwn = Seat(ended, own.PlayerId);
             Require(ended.Turn == game.Turn + 1 &&
-                cache.TryRead(ended, endedOwn, out _, out _, out var temporal, out _) &&
+                cache.TryRead(ended, endedOwn, played, out _, out var temporal, out _) &&
                 temporal is { OppPlays: 2 }, "The next turn's recent plays must include the root turn.");
 
             var hiddenGame = game.CloneExact();
@@ -1123,11 +1126,11 @@ internal static partial class TurnValueExperiment
             var hiddenEnemy = hiddenOwn.Opponent;
             hiddenEnemy.HandZone.Add(hiddenEnemy.GraveyardZone.Remove(hiddenGame.IdEntityDic[fireball.Id]));
             hiddenEnemy.SecretZone.Add((Spell)hiddenEnemy.GraveyardZone.Remove(hiddenGame.IdEntityDic[secret.Id]));
-            Require(!cache.TryRead(hiddenGame, hiddenOwn, out _, out _, out _, out _),
+            Require(!cache.TryRead(hiddenGame, hiddenOwn, played, out _, out _, out _),
                 "A previously public play becoming hidden must invalidate the cached prefix.");
             var oracle = hiddenGame.HistoryFacts.ProjectForFairView(hiddenGame, hiddenOwn.PlayerId);
-            Require(AutoPublicPlays(hiddenGame, hiddenOwn).Length == 0 &&
-                !oracle.Query.Casts().Last().DefinitionKnown, "The returned card and active secret must drop out of play evidence.");
+            Require(oracle.Query.Plays().All(play => !play.OriginKnown) &&
+                !oracle.Query.Casts().Last().DefinitionKnown, "Hidden cards must lose origin links and active secrets their identity.");
             var (raw, hidden) = ReadableAutoHistory(hiddenGame, hiddenOwn);
             AutoHistoryProgress fastOwn = default, fastEnemy = default, oracleOwn = default, oracleEnemy = default;
             ReadHistoryProgress(raw, hiddenOwn, hidden, 0, ref fastOwn, ref fastEnemy);

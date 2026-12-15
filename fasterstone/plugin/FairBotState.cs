@@ -318,7 +318,8 @@ public sealed class FairCard
         else if (!Unknown && (card.AppliedEnchantments?.Count ?? 0) > 0 && DeathMeasures.Holds(card.Card.Id)) {
             var held = new List<string>();
             foreach (var effect in card.AppliedEnchantments)
-                if (effect.CapturedCard != null && effect.CapturedCard.Type == CardType.MINION) held.Add(effect.CapturedCard.Id);
+                if (effect.CapturedCard?.Type == CardType.MINION &&
+                    SabberStoneCore.Actions.DiscoverRealRules.VisibleBase(effect.CapturedCard) is Card visible) held.Add(visible.Id);
             if (held.Count != 0) Held = held.ToArray();
         }
 #endif
@@ -499,7 +500,7 @@ public sealed class FairPlayer
         Fatigue = player[GameTag.FATIGUE];
         Corpses = player[GameTag.CORPSES];
 #if ENGINE_SOURCE
-        CoinReplacement = player[SabberStoneCore.Actions.PayloadRules.CoinReplacement];
+        CoinReplacement = own ? player[PayloadRules.CoinReplacement] : 0;
         JadeGolem = player.JadeGolem;
 #endif
         Class = player.BaseClass;
@@ -532,6 +533,9 @@ public sealed class FairPlayer
 
         PublicTags = SnapshotPublicTags(player);
 #if ENGINE_SOURCE
+        // 两个视角共用控制者的快照。硬币私选只对本人开放，公开打出的硬币由事件记录。
+        if (!own && PublicTags.ContainsKey(PayloadRules.CoinReplacement))
+            PublicTags = new FairTags(PublicTags.Where(t => t.Key != PayloadRules.CoinReplacement), 0, 0, false);
         // A full hand defers a publicly specified payout. Read only its public creator link, never queued card data.
         if (player.PendingQuestRewards.Count == 0) PendingQuestRewards = Array.Empty<string>();
         else {
@@ -1502,6 +1506,7 @@ public sealed class FairBotState
                     }
 #if ENGINE_SOURCE
                 SabberStoneCore.Actions.TurnQueueRules.RedactOpening(player);
+                player.NativeTags.Remove(PayloadRules.CoinReplacement);
 #endif
                 foreach (var card in player.HandZone.ToArray()) if (!offered.Contains(card.Id)) MaskInBatch(player, card);
 #if ENGINE_SOURCE
@@ -2465,14 +2470,16 @@ public sealed class FairBotState
                     (offers ??= new Dictionary<int, string>())[show.Entity.Id] = show.Entity.Name;
             }
         }
-        if (offers == null) return known;
         var history = player.Game.HistoryFacts;
         Dictionary<string, int> updated = null;
         for (long i = cursor + 1; i <= history.RecordCount; i++)
         {
             if (history.RecordAt(i) is not ResidenceChangedFact { Zone: EngineZone.DECK, Entered: true } move ||
-                move.ControllerId != player.Id || !offers.Remove(move.EntityId, out string definition) ||
+                move.ControllerId != player.Id || move.EntityId == 0 ||
                 !player.Game.IdEntityDic.TryGetValue(move.EntityId, out var entity) || entity.Zone != player.DeckZone) continue;
+            if (history.BoardReturns?.TryGetValue(move.Sequence, out var definition) != true &&
+                (offers == null || !offers.Remove(move.EntityId, out definition))) continue;
+            if (history.Query.LatestResidence(move.EntityId, EngineZone.DECK) != move) continue;
             updated ??= new Dictionary<string, int>(known ?? ownDeckKnowledge, StringComparer.Ordinal);
             updated.TryGetValue(definition, out int count);
             updated[definition] = count + 1;
@@ -2717,7 +2724,7 @@ public sealed class FairBotState
         int dbf = deckRoots != null && action.Type == PlayerTaskType.PLAY_CARD &&
             game.IdEntityDic.TryGetValue(action.Source, out var played) ? played.Card.AssetId : 0;
         int nab = dbf == 125571 ? action.Source : 0;
-        bool observe = opaqueQuestRewards.Count != 0 || nab != 0 || dbf == 116495 || OwnDeckLedger.IsSpellCopy(dbf);
+        bool observe = opaqueQuestRewards.Count != 0 || nab != 0 || dbf is 116495 or 119928 || OwnDeckLedger.IsSpellCopy(dbf);
         consume = consume && !game._hasLazyChildren && (allowEndTurn || action.Type != PlayerTaskType.END_TURN) && RewindKeep == null && !observe
             && (game.PowerHistory == null || !game.PowerHistory.CapturesPackets);
         var clone = consume ? game : observe ? game.CloneExact(history: true) :
@@ -2747,6 +2754,7 @@ public sealed class FairBotState
         }
         var offers = deckRoots == null ? null : VisibleReturns(player, task);
         long cursor = clone.HistoryFacts.RecordCount;
+        var boardReturns = clone.HistoryFacts.BoardReturns;
 #else
         task = action.Resolve(player.Options());
 #endif
@@ -2812,13 +2820,29 @@ public sealed class FairBotState
 #endif
         if (!consume) known = AfterDepartures(clone);
 #if ENGINE_SOURCE
-        if (offers != null || nab != 0) known = AfterReturns(player, cursor, offers, nab, known);
+        if (offers != null || nab != 0 || (deckRoots != null && clone.HistoryFacts.BoardReturns != boardReturns))
+            known = AfterReturns(player, cursor, offers, nab, known);
         if (OwnDeckLedger.IsSpellCopy(dbf)) known = AfterSpellCopies(player, action.Source, dbf, Bot.DeckZone.Count, known);
-        if (dbf == 116495 && clone.PowerHistory.Full.Any(entry =>
+        if (dbf is 116495 or 119928 && clone.PowerHistory.Full.Any(entry =>
             entry is SabberStoneCore.Kettle.PowerHistoryBlockStart { BlockType: BlockType.POWER } power && power.Source == action.Source))
-            known = new SortedOwnDeckKnowledge((known ?? ownDeckKnowledge)
-                .Where(pair => Cards.FromId(pair.Key).Class != CardClass.NEUTRAL)
-                .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal));
+        {
+            var remaining = known ?? ownDeckKnowledge;
+            if (dbf == 116495)
+                known = new SortedOwnDeckKnowledge(remaining.Where(pair => Cards.FromId(pair.Key).Class != CardClass.NEUTRAL)
+                    .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal));
+            else
+            {
+                string location = OwnDeckLedger.EmpoweredLocation(OwnDeckLedger.AzsharaOption(action.ChooseOne));
+                if (remaining.TryGetValue(location, out int count))
+                {
+                    var updated = new Dictionary<string, int>(remaining, StringComparer.Ordinal);
+                    updated.Remove(location);
+                    updated.TryGetValue(location + "t", out int prior);
+                    updated[location + "t"] = prior + count;
+                    known = new SortedOwnDeckKnowledge(updated);
+                }
+            }
+        }
 #endif
         var result = WithDeckKnowledge(clone, known);
 #if ENGINE_SOURCE

@@ -6,8 +6,10 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include <condition_variable>
+#include <cstdlib>
 #include <deque>
 #include <iostream>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -96,8 +98,20 @@ struct ExactWorker {
         });
     }
 
-    void submit(Job job) {
+    void submit(Job job, Engine& engine) {
         lock_guard lock(guard);
+        // deck_v1 全部走原尺寸前向。只合并仍在排队的请求，不延迟空闲 GPU 或改动 R12a 重算。
+        if (engine.masks.deck_context && !pending.empty() && job.batches.size() == 1) {
+            auto& tail = pending.back();
+            auto& rows = tail.batches.back();
+            const auto& next = job.batches.front();
+            if (rows.size() + next.size() <= 256) {
+                rows.insert(rows.end(), next.begin(), next.end());
+                tail.clients.insert(tail.clients.end(), job.clients.begin(), job.clients.end());
+                --engine.batches;
+                return;
+            }
+        }
         pending.push_back(std::move(job));
         work.notify_one();
     }
@@ -132,9 +146,11 @@ static string control(string command, const string& vocab, const Engine& engine)
     if (command == R"({"op":"vocab","slot":0})" || command == R"({"op":"vocab"})")
         return vocab;
     if (command == R"({"op":"stats"})") {
+        if (engine.prepared != deck_inputs::Mode::off)
+            cerr << "Deck prepared rows=" << engine.prepared_rows << '\n';
         ostringstream out;
         out << R"({"rows":)" << engine.rows << R"(,"batches":)" << engine.batches
-            << R"(,"graphs":)" << engine.cache.size() << R"(,"ties":)" << engine.ties
+            << R"(,"graphs":)" << engine.cache.size() + engine.graph_count << R"(,"ties":)" << engine.ties
             << R"(,"fallback":)" << engine.fallback << '}';
         return out.str();
     }
@@ -146,13 +162,27 @@ int main(int argc, char** argv) try {
     c10::InferenceMode inference_mode;
     torch::jit::setGraphExecutorOptimize(false);
     c10::cuda::CUDAStreamGuard guard(c10::cuda::getStreamFromPool());
-    torch::jit::ExtraFilesMap meta{{"vocab.json", ""}, {"preprocess", ""}, {"eot_v3", ""}};
+    torch::jit::ExtraFilesMap meta{{"vocab.json", ""}, {"preprocess", ""}, {"prepared", ""}, {"eot_v3", ""}};
     auto model = torch::jit::load(argv[1], at::kCUDA, meta);
     model.eval();
     wire::Masks masks(meta.at("preprocess").empty() ? "3 none " + meta.at("eot_v3") : meta.at("preprocess"));
     Engine engine{std::move(model), masks, {}};
+    if (auto* value = getenv("HEARTHPILOT_DECK_GRAPHS"))
+        engine.enable_deck_graphs = string_view(value) == "1";
     if (meta.at("vocab.json").empty() || !engine.model.find_method("values"))
         throw runtime_error("Missing model metadata or values method, re-export policy.pt");
+    if (masks.deck_context != bool(engine.model.find_method("encode_decks")))
+        throw runtime_error("Inconsistent deck_v1 metadata and encoder, re-export policy.pt");
+
+    const char* prepare = getenv("HEARTHPILOT_DECK_PREP");
+    if (prepare && string_view(prepare) == "1") {
+        auto mode = deck_inputs::mode(masks, meta.at("prepared"));
+        if (mode != deck_inputs::Mode::off && engine.model.find_method("prepared_policy") &&
+                engine.model.find_method("prepared_values")) {
+            engine.prepared = mode;
+            cerr << "Deck preparation " << meta.at("prepared") << '\n';
+        } else cerr << "No supported deck preparation, using original methods\n";
+    }
 
     int listener = checked(socket(AF_INET, SOCK_STREAM, 0));
     sockaddr_in addr{};
@@ -236,7 +266,7 @@ int main(int argc, char** argv) try {
                 job.clients.push_back(fd);
             } else send_frame(fd, request.response());
         }
-        if (!job.batches.empty()) exact.submit(std::move(job));
+        if (!job.batches.empty()) exact.submit(std::move(job), engine);
     }
 } catch (const exception& e) {
     cerr << e.what() << endl;

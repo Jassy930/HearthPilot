@@ -18,24 +18,6 @@ internal static partial class TurnValueExperiment
         return (history, hidden);
     }
 
-    private static bool IsOpponentDeckPlay(CardPlayedFact fact, Controller owner) =>
-        fact.ControllerId == owner.Opponent.Id && fact.DefinitionKnown && fact.OriginKnown && fact.StartedInDeck;
-
-    private static string[] CollectOpponentPlays(HistoryFacts history, Controller owner, HashSet<int> hidden)
-    {
-        HashSet<int> seen = null;
-        List<string> cards = null;
-        for (int i = 0, count = history.Count; i < count; i++)
-        {
-            if (history.RecordAt(i + 1L) is not CardPlayedFact play || !IsOpponentDeckPlay(play, owner) ||
-                hidden?.Contains(play.EntityId) == true)
-                continue;
-            if ((seen ??= []).Add(play.EntityId))
-                (cards ??= []).Add(Cards.FromAssetId(play.DbfId).Id);
-        }
-        return cards?.ToArray() ?? [];
-    }
-
     private struct AutoHistoryProgress
     {
         internal int DrSummons, SpellsCast, SchoolMask, MinionsDied, DrDied;
@@ -149,7 +131,7 @@ internal static partial class TurnValueExperiment
             tokens = null;
         }
 
-        internal TurnEvalCache(FairBotState root, Controller owner, string[] liveOppPlayed, BrainOptions brain)
+        internal TurnEvalCache(FairBotState root, Controller owner, string[] played, BrainOptions brain)
         {
             var game = root.FingerprintGame;
             // World materialization can append residence records for the sampled deck slots.
@@ -168,7 +150,6 @@ internal static partial class TurnValueExperiment
                 {
                     CountRecent(play, rootTurn, owner, ref recentThisTurn);
                     CountRecent(play, rootTurn + 1, owner, ref recentNextTurn);
-                    if (IsOpponentDeckPlay(play, owner)) sensitiveIds.Add(play.EntityId);
                 }
                 // A previously public identity can return to a hidden zone during a simulated action.
                 else if (fact is SpellCastFact { DefinitionKnown: true } cast &&
@@ -182,16 +163,15 @@ internal static partial class TurnValueExperiment
             rootReusable = !hidden.Overlaps(sensitiveIds);
             if (!rootReusable) return;
 
-            rootOppPlayed = WithLivePlays(CollectOpponentPlays(rootHistory, owner, hidden), liveOppPlayed);
+            rootOppPlayed = played ?? [];
             rootOppPlayedAtoms = AutoCounts(rootOppPlayed);
             rootMaxPosterior = MaxDeckPosterior(opponentClass, rootOppPlayed, brain);
             ReadHistoryProgress(rootHistory, owner, hidden, 0, ref rootOwnProgressBase, ref rootEnemyProgressBase);
         }
 
-        internal bool TryRead(Game game, Controller owner, out string[] played, out CountAtom[] playedAtoms,
+        internal bool TryRead(Game game, Controller owner, string[] played, out CountAtom[] playedAtoms,
             out AutoTemporalHistory? temporal, out (AutoHistoryProgress Own, AutoHistoryProgress Enemy) progress)
         {
-            played = null;
             playedAtoms = null;
             temporal = null;
             progress = default;
@@ -203,19 +183,13 @@ internal static partial class TurnValueExperiment
             foreach (int id in sensitiveIds)
                 if (HistoryFacts.IsHiddenInFairView(game, owner, id)) return false;
             var recent = game.Turn == rootTurn ? recentThisTurn : recentNextTurn;
-            bool newOpponentPlay = false;
             for (int i = rootCount, count = history.Count; i < count; i++)
                 if (history.RecordAt(i + 1L) is CardPlayedFact play)
-                {
                     CountRecent(play, game.Turn, owner, ref recent);
-                    if (IsOpponentDeckPlay(play, owner) && !HistoryFacts.IsHiddenInFairView(game, owner, play.EntityId))
-                        newOpponentPlay = true;
-                }
             progress = (rootOwnProgressBase, rootEnemyProgressBase);
             ReadHistoryProgress(history, owner, null, rootCount, ref progress.Own, ref progress.Enemy, checkResidence: true);
-            if (!newOpponentPlay)
+            if (ReferenceEquals(played, rootOppPlayed))
             {
-                played = rootOppPlayed;
                 playedAtoms = rootOppPlayedAtoms;
                 if (owner.Opponent.BaseClass == opponentClass)
                     temporal = new AutoTemporalHistory(recent.Opp, recent.Own, rootMaxPosterior);
@@ -237,9 +211,6 @@ internal static partial class TurnValueExperiment
             else if (fact.ControllerId == owner.Opponent.Id) counts.Opp++;
         }
     }
-
-    private static string[] WithLivePlays(string[] simulated, string[] live) =>
-        live == null ? simulated : simulated.Length == 0 ? live : live.Concat(simulated).ToArray();
 
     private static CountAtom[] EncodeOwnDeck(IReadOnlyDictionary<string, int> knowledge, bool sorted = false)
     {
@@ -264,7 +235,7 @@ internal static partial class TurnValueExperiment
         {
             var prior = turnEvalCache;
             turnEvalCache = root?.CanExpand == true
-                ? new TurnEvalCache(root, Seat(root.FingerprintGame, actor), liveOppPlayed, trace.Brain)
+                ? new TurnEvalCache(root, Seat(root.FingerprintGame, actor), liveOppPlayed ?? trace.Log(actor).OpponentPlays, trace.Brain)
                 : null;
             return new TurnEvalScope(this, prior);
         }

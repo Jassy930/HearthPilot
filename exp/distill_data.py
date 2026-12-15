@@ -1,0 +1,157 @@
+"""两种学生共享的离线分片索引与训练集归一化统计。"""
+
+import argparse
+from functools import partial
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import torch
+
+import train_autostone as auto
+from deck_pool import read_holdout
+
+
+def file_stamp(path):
+    stat = path.stat()
+    return str(path.resolve()), stat.st_size, stat.st_mtime_ns
+
+
+def _pack_cpu(entries, *, args, vocab, config):
+    games = auto.load_indexed_games(entries)
+    encoded = (auto.encode_trajectory(g, vocab, args, config=config) for g in games)
+    return auto.pack_trajectories(encoded, "cpu", config=config, defer_event_log=True)
+
+
+def training_batches(entries, args, vocab, config):
+    if not args.workers:
+        for group in auto.batches(entries, args.batch_games):
+            yield auto.trajectory_batch(auto.load_indexed_games(group), vocab, args.device, args, config=config)
+        return
+
+    # 独立生成器避免预读进程的种子消耗训练的随机数，断点恢复仍按原批序。
+    loader = torch.utils.data.DataLoader(
+        entries, batch_size=args.batch_games, num_workers=args.workers, multiprocessing_context="spawn",
+        # Unix 套接字路径过长时，子进程传输张量的后台线程可能报错后永久无响应。
+        pin_memory=torch.device(args.device).type == "cuda", prefetch_factor=1, timeout=120,
+        generator=torch.Generator().manual_seed(args.seed),
+        collate_fn=partial(_pack_cpu, args=args, vocab=vocab, config=config))
+
+    def move(t):
+        return t.to(args.device, non_blocking=True) if torch.is_tensor(t) else t
+
+    for (states, history, indices, cursors), targets in loader:
+        for fields in (states, history, targets):
+            for key, value in fields.items():
+                fields[key] = move(value)
+        # CPU 和 CUDA 的 log1p 有舍入差异，与串行路径保持同一计算设备。
+        if config.use_deck_context:
+            states["event_counts"] = states["event_counts"].log1p()
+        yield (states, history, move(indices), move(cursors)), targets
+
+
+def _index_rows(path, config, held):
+    for offset, game in auto.indexed_games(path):
+        if game["Winner"] not in (0, 1, 2):
+            continue
+        seed = game["Seed"]
+        key = seed, game["Seat"], game.get("GroupId", 0)
+        stats = list(auto.dense_moments(game, config)) if seed % 10 and seed not in held else ()
+        yield offset, key, stats
+
+
+def _index_shard(path, *, config, held):
+    return list(_index_rows(path, config, held))
+
+
+def data_files(directories):
+    shards = list(dict.fromkeys(p.resolve() for root in directories for p in auto.offline_rollout_shards(root)))
+    if not shards:
+        raise ValueError("No training shards found")
+    plans = [root / "plan.json" for root in directories if (root / "plan.json").is_file()]
+    return shards, list(map(file_stamp, shards + plans))
+
+
+def prepare_data(args, model, *, keep_stats=False, index_workers=0):
+    fit = not keep_stats and not args.evaluate
+    shards, files = data_files(args.offline_dirs)
+    held = read_holdout(args.holdout_seeds)
+    source = dict(files=files, held=sorted(held),
+                  dense_dim=model.config.dense_dim, eot=auto.eot_mask_settings(model.config))
+    if model.config.mask_hand_age:
+        source["mask_hand_age"] = True
+    index = args.data_index
+    if index and index.is_file():
+        data = torch.load(index, map_location="cpu", weights_only=True)
+        if data.get("source") != source:
+            raise ValueError("Shards, plans, holdout or preprocessing changed; use a fresh data index")
+        train, val, holdout = ([auto.OfflineGame(shards[i], offset, seed, None) for i, offset, seed in rows]
+                               for rows in data["splits"])
+        if fit:
+            model.dense_mean.copy_(data["mean"])
+            model.dense_std.copy_(data["std"])
+        return train, val, holdout, source
+
+    train, val, holdout = [], [], []
+
+    def training_moments():
+        seen = set()
+        if index_workers:
+            # 每次只预读一个分片。逐局按分片原顺序相加，避免并行归约改变模型初值。
+            parts = torch.utils.data.DataLoader(
+                shards, batch_size=None, num_workers=index_workers, multiprocessing_context="spawn",
+                generator=torch.Generator(), prefetch_factor=1, timeout=120,
+                collate_fn=partial(_index_shard, config=model.config, held=held))
+        else:
+            parts = (_index_rows(path, model.config, held) for path in shards)
+        for path, rows in zip(shards, parts, strict=True):
+            for offset, key, stats in rows:
+                seed = key[0]
+                if key in seen:
+                    raise ValueError(f"Duplicate training game {key}")
+                seen.add(key)
+                split = holdout if seed in held else train if seed % 10 else val
+                split.append(auto.OfflineGame(path, offset, seed, None))
+                yield from stats
+        if not train:
+            raise ValueError("No training games after holdout")
+
+    if index and fit:
+        # 集成训练器提供逐局物理偏移，可在单次解压中同时完成索引和统计。
+        auto.apply_dense_moments(model, training_moments())
+    else:
+        train, val = auto.index_offline_games([(path, None) for path in args.offline_dirs])
+        train, val, holdout = auto.split_holdout(train, val, held)
+        if train and fit:
+            auto.set_dense_stats(model, (auto.load_indexed_games([entry])[0] for entry in train))
+
+    if held != {entry.seed for entry in holdout}:
+        raise ValueError("Held-out seeds missing from training shards")
+    if not val or (not train and not args.evaluate):
+        raise ValueError("Need validation and training games after holdout")
+    if index and fit:
+        numbers = {path: i for i, path in enumerate(shards)}
+        splits = [[(numbers[e.path], e.offset, e.seed) for e in group] for group in (train, val, holdout)]
+        index.parent.mkdir(parents=True, exist_ok=True)
+        tmp = index.with_suffix(index.suffix + ".tmp")
+        torch.save(dict(source=source, splits=splits, mean=model.dense_mean.cpu(), std=model.dense_std.cpu()), tmp)
+        tmp.replace(index)
+    return train, val, holdout, source
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    auto.add_hand_age_option(parser)
+    parser.add_argument("--offline-dirs", nargs="+", type=Path, required=True)
+    parser.add_argument("--data-index", type=Path, required=True)
+    parser.add_argument("--workers", type=int, default=0, help="并行解压和统计分片的进程数，0 为串行流式读取")
+    parser.add_argument("--holdout-seeds", type=Path)
+    parser.set_defaults(evaluate=None)
+    args = parser.parse_args()
+    if args.workers < 0:
+        parser.error("--workers must be non-negative")
+    config = auto.AutoConfig(history_mode="none", mask_eot_dead_features=True, eot_mask_version=3,
+                             mask_hand_age=args.mask_hand_age)
+    stats = SimpleNamespace(config=config, dense_mean=torch.zeros(config.dense_dim), dense_std=torch.ones(config.dense_dim))
+    train, val, holdout, _ = prepare_data(args, stats, index_workers=args.workers)
+    print(json.dumps(dict(train_games=len(train), val_games=len(val), holdout_games=len(holdout))))

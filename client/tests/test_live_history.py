@@ -197,6 +197,9 @@ class LiveHistoryTests(unittest.TestCase):
         req = self.tracker.build_advise_request()
         self.assertEqual(req["ownLastTurnPlayedCards"], ["CS2_024", "CORE_CS2_042"])
         self.assertEqual(req["ownPlayedCards"], ["CORE_CS2_042", "CS2_024"])
+        self.assertEqual(req["oppPlayed"], sorted(
+            ["CS2_029", "CS2_182", "CS2_182", "CATA_584", "CS2_106", "CS2_231"]))
+        self.assertEqual([e["sourceCardId"] for e in self.history if e["eventType"] == 10], [""])
         self.assertEqual(req["opponentLastTurnOtherPlayedCards"],
                          ["CS2_029", "CS2_182", "CATA_584", "CS2_106", "CS2_231"])
         self.assertEqual([m["entityId"] for m in req["enemyBoard"] if m["playedByOpponentLastTurn"]], [42])
@@ -314,6 +317,23 @@ class LiveHistoryTests(unittest.TestCase):
         self.tracker.pending_choice = {"entities": [(20, "GAME_005")]}
         self.assertEqual(self.tracker.build_choice_request()["historyEvents"], self.history)
 
+    def test_opponent_plays_survive_private_moves_and_history_window(self):
+        self.tracker.local_player_id = 1
+        self.begin_turn(2, 2)
+        self.entity(40, "BE_733", 2, "HAND", "MINION", CREATOR=27)
+        self.start("PLAY", 40)
+        self.power("TAG_CHANGE Entity=40 tag=ZONE value=PLAY", "BLOCK_END",
+                   "TAG_CHANGE Entity=40 tag=ZONE value=HAND")
+        self.assertEqual(self.tracker.build_advise_request()["oppPlayed"], ["BE_733"])
+        self.start("PLAY", 40)
+        self.power("TAG_CHANGE Entity=40 tag=ZONE value=PLAY", "BLOCK_END",
+                   "CHANGE_ENTITY - Updating Entity=40 CardID=CS2_182")
+        for i in range(256):
+            self.tracker._record_event(2, i, 2, 2, "CS2_182")
+        req = self.tracker.build_advise_request()
+        self.assertTrue(all(e["eventType"] == 2 for e in req["historyEvents"]))
+        self.assertEqual(req["oppPlayed"], ["BE_733", "BE_733"])
+
     def test_start_of_game_actions_and_late_secret_reveal(self):
         start_ref = "[entityName=UNKNOWN ENTITY [cardType=INVALID] id=25 zone=DECK zonePos=0 cardId=REV_018 player=2]"
         self.start("TRIGGER", start_ref, keyword="START_OF_GAME_KEYWORD")
@@ -350,6 +370,7 @@ class LiveHistoryTests(unittest.TestCase):
         self.power("SHOW_ENTITY - Updating Entity=30 CardID=EX1_287", "tag=SECRET value=1",
                    "TAG_CHANGE Entity=30 tag=ZONE value=SECRET", "BLOCK_END")
         self.assertEqual(self.history[-1]["sourceCardId"], "UNKNOWN_SECRET")
+        self.assertEqual(self.tracker.build_advise_request()["oppPlayed"], [])
         self.entity(31, "", 2, "HAND", "MINION")
         self.start("PLAY", 31)
         self.power("SHOW_ENTITY - Updating Entity=31 CardID=CS2_182",

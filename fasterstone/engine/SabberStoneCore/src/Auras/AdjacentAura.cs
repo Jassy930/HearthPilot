@@ -75,7 +75,8 @@ namespace SabberStoneCore.Auras
 				_left = null;
 				_right = null;
 				_board.AdjacentAuras.Remove(this);
-				_owner.OngoingEffect = null;
+				// An in-place transform may have installed the next aura before this deferred cleanup.
+				if (_owner.OngoingEffect == this) _owner.OngoingEffect = null;
 				_owner.Game.RemoveAura(this);
 				return;
 			}

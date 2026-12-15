@@ -793,7 +793,7 @@ internal static partial class TurnValueExperiment
         private V63Turn CreateV63Turn(Game game, FairBotState root, bool finalistTeacher = false)
         {
             var ctrl = Seat(game, actor);
-            var played = AutoPublicPlays(game, ctrl);
+            var played = PolicyPublicPlays(trace.Log(actor), ctrl);
             var evaluator = CreateV63Evaluator(root, played);
             if (!finalistTeacher && search.EotEval != "v63_deep" && search.ReplyMode != "v63_minimax")
                 return new V63Turn(evaluator, played, null, 0, 0, 0, 0);
@@ -922,9 +922,22 @@ internal static partial class TurnValueExperiment
         private static string V63EotKey(FairBotState state, FairBotState beforeEnd) =>
             beforeEnd == null ? V7EotKey(state) : V7EotKey(state) + "|pre:" + V7EotKey(beforeEnd);
 
+        // 同一个根的起始牌表固定，但到达相同局面的行动前缀可能不同。
+        private string WithPublicCounts(string key, AutoEventLog log)
+        {
+            if (startingCards == null) return key;
+            if (!publicHistory) return key + "|events:" + string.Join(",", log.VisibleCounts());
+            var (counts, window) = log.PublicContext();
+            return key + "|events:" + string.Join(",", counts) + "|recent:" + string.Join(",", window);
+        }
+
+        private AutoEndpointKey NeuralEndpointKey(FairBotState state, AutoEventLog log, int world = -1) =>
+            startingCards == null ? FastV7EotKey(state, world, turnEvalCache?.EndpointCards)
+                : new AutoEndpointKey(WithPublicCounts(V7EotKey(state), log), world);
+
         public AutoSearchResult ChooseGumbelSearch(Game game, PlayerTask[] legal, float rootValue, float[] rootLogits,
             bool lethalPlausible, bool recordPolicy, int requiredRoot = -1, Action<AutoTurnCandidate> collect = null,
-            AutoState rootSample = null, bool capturePath = false)
+            AutoState rootSample = null, bool capturePath = false, long deadline = 0)
         {
             search.RequireClockHead(model);
             bool useClock = search.UseClock;
@@ -941,9 +954,10 @@ internal static partial class TurnValueExperiment
             {
                 var ctrl = Seat(game, actor);
                 var facts = trace.Facts(game, ctrl);
-                var played = AutoPublicPlays(game, ctrl);
+                var played = PolicyPublicPlays(rootLog, ctrl);
                 rootSample = EncodeAutoState(game, ctrl, facts, played, trace.Temporal(game, ctrl, facts, played),
                     rootLog.TurnStep, out _);
+                WithContext(rootSample, rootLog, ctrl.PlayerId == actor);
             }
             int turnSeed = Salt(seed, actor, game.Turn);
             FairBotState.FairWorldTemplate template = null;
@@ -1054,10 +1068,22 @@ internal static partial class TurnValueExperiment
             };
             int currentPhase = -1;
             int budgetLeft = totalK;
+            long phaseStart = 0;
             Span<int> rolloutNumbers = stackalloc int[2];
             var rootActiveSnapshot = string.IsNullOrEmpty(search.EvDiagLog) ? null : active;
             for (int phase = 0; phase < phases && budgetLeft > 0; phase++)
             {
+                // 限时对战只在阶段之间停。下一轮按上一轮耗时估算，保留同轮候选的完整比较。
+                if (deadline != 0)
+                {
+                    long now = System.Diagnostics.Stopwatch.GetTimestamp();
+                    if (deadline - now <= (phase == 0 ? 0 : now - phaseStart))
+                    {
+                        StoppedForTime = true;
+                        break;
+                    }
+                    phaseStart = now;
+                }
                 currentPhase = phase;
                 bool spendRemaining = phase == phases - 1 || active.Length == 1;
                 int perAction = spendRemaining ? budgetLeft / active.Length
@@ -1658,7 +1684,7 @@ internal static partial class TurnValueExperiment
                             var position = valid[i].Lane.Position;
                             int keyWorld = worldCount > 1 ? world : -1;
                             var key = deltaEot ? new AutoEndpointKey(V63EotKey(position.State, position.BeforeEnd), keyWorld)
-                                : FastV7EotKey(position.State, keyWorld, turnEvalCache?.EndpointCards);
+                                : NeuralEndpointKey(position.State, position.Log, keyWorld);
                             return eotCache.TryGetValue(key, out var entry) ? ScoreToProb(entry.Score) : null;
                         });
                     for (int i = 0; i < valid.Length; i++)
@@ -1826,11 +1852,11 @@ internal static partial class TurnValueExperiment
                 {
                     int world = worldCount > 1 ? lane.WorldIndex : -1;
                     return lane.Node is { } node && ObserveEndpointKey == null
-                        ? node.EndpointKey ??= FastV7EotKey(lane.State, world, turnEvalCache?.EndpointCards)
-                        : FastV7EotKey(lane.State, world, turnEvalCache?.EndpointCards);
+                        ? node.EndpointKey ??= NeuralEndpointKey(lane.State, lane.Log, world)
+                        : NeuralEndpointKey(lane.State, lane.Log, world);
                 }
                 string key = search.EotEval == "neural" ? V7EotKey(lane.State) : V63EotKey(lane.State, lane.BeforeEnd);
-                return new AutoEndpointKey(key, worldCount > 1 ? lane.WorldIndex : -1);
+                return new AutoEndpointKey(WithPublicCounts(key, lane.Log), worldCount > 1 ? lane.WorldIndex : -1);
             }
 
             void AddTrailingHeroPowerSiblings(List<SearchLane> completed)

@@ -26,6 +26,9 @@ from torch import nn
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
+from action_heads import HierarchicalPolicy, action_groups, split_duplicates
+from check_matchups import indexed_lines, offline_rollout_shards
+from deck_pool import read_holdout
 from eval_autostone import add_reply_search_options, nondefault_search_options, run_sharded_workers
 from experiment_worker import default_worker, is_dll, worker_prefix
 
@@ -35,8 +38,13 @@ DEFAULT_EMBEDDINGS = EXP / "runs/v82-assets/card_text_emb_256.json"
 DEFAULT_WORKER = default_worker(EXP / "bin/snap-v8-3/Experiment.dll")
 DEFAULT_DOTNET = Path.home() / ".dotnet/dotnet.exe"
 END_TURN = 5
+HAND_AGE = slice(84, 89)
 ACTION_FLAGS = ("HasTarget", "TargetIsOwnHero", "TargetIsEnemyHero", "IsMinionPlayWithBoard")
 HISTORY_MODES = ("full", "prev_turns", "none")
+ACTION_HEADS = ("v3", "flat", "hierarchical")
+RESOURCE_ENCODERS = ("mean", "set", "cross")
+PUBLIC_HISTORIES = ("counts", "public_counts", "recent", "turns", "decay")
+CARD_INITS = ("stats", "lexical")
 GLOBAL_DEAD_COUNTER_TAGS = ("TAG_394", "TAG_418")
 GLOBAL_DEAD_COUNTER_TAGS_V3 = (*GLOBAL_DEAD_COUNTER_TAGS, "GLOBAL_SPELLS_PLAYED", "GLOBAL_SPELL_SCHOOLS")
 EOT_DEAD_TURN_TAGS = ("TAG_406", "TAG_417", "TAG_368", "TAG_398", "TAG_821")
@@ -70,12 +78,44 @@ class AutoConfig:
     use_clock_head: bool = False
     history_mode: str = "full"
     eot_mask_version: int = 1
+    use_deck_context: bool = False
+    mask_hand_age: bool = False
+    action_head: str = "v3"
+    resource_encoder: str = "mean"
+    public_history: str = "counts"
+    token_init: str | None = None
+    aux_task: str | None = None
+    aux_weight: float = .1
+    card_init: str | None = None
+    card_source: str | None = None
+    card_seed: int | None = None
+    match_c_init: bool = False
 
     def __post_init__(self):
+        if self.match_c_init and (self.use_deck_context or self.arch_version != 3 or self.history_mode != "none"):
+            raise ValueError("Matching C initialization requires a base V3 student without history")
+        if self.card_init is not None and (self.card_init not in CARD_INITS or not self.card_source
+                                           or self.card_seed is None or self.aux_task == "opponent-privileged"):
+            raise ValueError("Card initialization needs public features, their source and seed")
+        if self.aux_task is not None:
+            from distill_aux import TASKS
+            if not self.use_deck_context or self.aux_task not in TASKS:
+                raise ValueError("Distillation supervision requires a supported task and deck context")
+            if not math.isfinite(self.aux_weight) or self.aux_weight <= 0:
+                raise ValueError("Expected a finite positive auxiliary weight")
+        if self.public_history not in PUBLIC_HISTORIES or (
+                self.public_history != "counts" and (not self.use_deck_context or self.max_events != 256)):
+            raise ValueError("Expected deck context and a 256-event wire window for public history")
+        if self.action_head not in ACTION_HEADS or (self.action_head != "v3" and not self.use_deck_context):
+            raise ValueError("Expected a supported action head and deck context for V4")
+        if self.resource_encoder not in RESOURCE_ENCODERS or (self.resource_encoder != "mean" and not self.use_deck_context):
+            raise ValueError("Expected a supported resource encoder and deck context for V4")
         if self.eot_mask_version not in (1, 2, 3):
             raise ValueError(f"Unsupported eot_mask_version: {self.eot_mask_version}")
         if self.eot_mask_version in (2, 3) and not self.mask_eot_dead_features:
             raise ValueError(f"eot_mask_version {self.eot_mask_version} requires mask_eot_dead_features")
+        if self.use_deck_context and (self.history_mode != "none" or self.arch_version != 3):
+            raise ValueError("Deck context requires V3 without the sequence history encoder")
         if self.history_mode not in HISTORY_MODES:
             raise ValueError(f"Unsupported history_mode: {self.history_mode}")
         if self.arch_version not in (1, 2, 3):
@@ -92,6 +132,25 @@ class AutoConfig:
         if (self.dense_dim, self.tok_attr_dim, self.max_comp, self.event_delta_dim, self.ev_type_vocab) != widths:
             raise ValueError(f"Feature widths must match AutoStone architecture {self.arch_version}")
 
+    def variants(self):
+        fields = {}
+        if self.action_head != "v3":
+            fields["action_head"] = self.action_head
+        if self.resource_encoder != "mean":
+            fields["resource_encoder"] = self.resource_encoder
+        if self.public_history != "counts":
+            fields["public_history"] = self.public_history
+        if self.token_init:
+            fields["token_init"] = self.token_init
+        if self.match_c_init:
+            fields["match_c_init"] = True
+        if self.card_init:
+            fields.update(card_init=self.card_init, card_source=self.card_source, card_seed=self.card_seed)
+        if self.aux_task:
+            fields.update(aux_task=self.aux_task, aux_weight=self.aux_weight,
+                          privileged_supervision=self.aux_task == "opponent-privileged")
+        return fields
+
 
 def model_config(settings):
     settings = dict(settings)
@@ -102,8 +161,18 @@ def model_config(settings):
     return AutoConfig(**settings)
 
 
+def add_hand_age_option(parser):
+    parser.add_argument("--mask-hand-age", action="store_true",
+                        help="在归一化前清零对手手牌年龄五列。已启用的检查点始终保留此设置。")
+
+
+def warn_legacy_search():
+    print("已屏蔽手牌年龄并重算采样策略和根价值。旧轨迹的搜索分数、访问量、选择和结果仍可能受原输入影响。",
+          file=sys.stderr)
+
+
 class Attention(nn.Module):
-    def __init__(self, config, cross=False):
+    def __init__(self, config, cross=False, memory_width=None):
         super().__init__()
         d = config.d_model
         self.heads = config.n_heads
@@ -111,7 +180,7 @@ class Attention(nn.Module):
         self.cross = cross
         self.qkv = nn.Linear(d, (1 if cross else 3) * d)
         if cross:
-            self.kv = nn.Linear(d, 2 * d)
+            self.kv = nn.Linear(memory_width or d, 2 * d)
         self.out = nn.Linear(d, d)
 
     def forward(self, x, memory=None, mask=None, causal=False):
@@ -151,6 +220,50 @@ class PreLNBlock(nn.Module):
         if self.cross is not None and memory is not None:
             x = x + self.dropout(self.cross(self.cross_norm(x), memory, hist_mask))
         return x + self.dropout(self.ffn(self.ffn_norm(x)))
+
+
+class RecentEvents(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        small = replace(config, d_model=64, n_heads=4, ffn_dim=128, dropout=0.)
+        self.event = nn.Embedding(32, 64, padding_idx=0)
+        self.position = nn.Parameter(torch.empty(1, 32, 64))
+        nn.init.normal_(self.position, std=.1)
+        self.block = PreLNBlock(small)
+        self.output = nn.Sequential(nn.LayerNorm(64), nn.Linear(64, config.d_model, bias=False))
+        self.register_buffer("causal", torch.ones(33, 33, dtype=torch.bool).tril(), persistent=False)
+
+    def forward(self, codes):
+        x = F.pad(self.event(codes) + self.position, (0, 0, 1, 0))
+        keep = F.pad(codes.ne(0), (1, 0), value=True)
+        x = self.block(x, mask=self.causal & keep[:, None, None, :])
+        return self.output(x[:, -1]).masked_fill(codes[:, -1:].eq(0), 0)
+
+
+class ResourceSet(nn.Module):
+    """本人已知的每种剩余牌占一行。数量同时进入集合注意力和最终汇总。"""
+
+    def __init__(self, config):
+        super().__init__()
+        width = config.d_model // 2 if config.d_model % (2 * config.n_heads) == 0 else config.d_model
+        # 新分支不消耗共享主干的 dropout 随机流。
+        small = replace(config, d_model=width, ffn_dim=2 * width, dropout=0.)
+        self.input = nn.Linear(config.emb_dim + 1, width)
+        self.block = PreLNBlock(small)
+        self.output = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, config.emb_dim, bias=False))
+        self.cross = None
+        if config.resource_encoder == "cross":
+            self.cross_norm = nn.LayerNorm(width)
+            self.cross = Attention(small, cross=True, memory_width=config.d_model)
+
+    def forward(self, cards, counts, memory, mask):
+        x = self.input(torch.cat((cards, counts.log1p().unsqueeze(-1)), -1))
+        # 全空牌库也保留一个有效键，汇总只给有数量的卡分配权重。
+        x = self.block(F.pad(x, (0, 0, 1, 0)), mask=F.pad(counts > 0, (1, 0), value=True))
+        if self.cross is not None:
+            x = x + self.cross(self.cross_norm(x), memory, mask)
+        enriched = cards + self.output(x[:, 1:])
+        return (enriched * counts.unsqueeze(-1)).sum(1) / counts.sum(1, keepdim=True).clamp_min(1)
 
 
 class DeltaTokenCrossAttn(nn.Module):
@@ -302,6 +415,35 @@ class AutoStoneNet(nn.Module):
                 nn.GELU(), nn.Dropout(c.value_dropout), nn.Linear(c.value_hidden, 1))
         self.delta_xattn = DeltaTokenCrossAttn(c) if c.use_delta_head and c.delta_arch == 2 else None
         self.clock_head = ClockMeasureHead(c) if c.use_clock_head else None
+        if c.use_deck_context:
+            self.deck_role = nn.Embedding(4, e, padding_idx=0)
+            self.deck_count = nn.Linear(1, e)
+            self.event_counts = nn.Linear(2 * c.ev_type_vocab, d)
+        if c.action_head != "v3":
+            # 隔离新增模块的 CPU 随机流，保留 C 随后生成的随机语义表和训练随机状态。
+            with torch.random.fork_rng(devices=[]):
+                torch.random.default_generator.manual_seed(torch.initial_seed() ^ 0xD2)
+                if c.action_head == "flat":
+                    self.pol_interaction = nn.Linear(3 * d, c.policy_hidden, bias=False)
+                else:
+                    self.pol_hierarchy = HierarchicalPolicy(d)
+        if c.resource_encoder != "mean":
+            with torch.random.fork_rng(devices=[]):
+                torch.random.default_generator.manual_seed(torch.initial_seed() ^ 0xD3)
+                self.resources = ResourceSet(c)
+        if c.public_history != "counts":
+            from multideck import public_kind
+            self.register_buffer("public_mask", public_kind(torch.arange(32) % 16), persistent=False)
+        if c.public_history not in ("counts", "public_counts"):
+            with torch.random.fork_rng(devices=[]):
+                torch.random.default_generator.manual_seed(torch.initial_seed() ^ 0xE1)
+                self.public_events = (RecentEvents(c) if c.public_history == "recent" else
+                                      nn.Linear(256 if c.public_history == "turns" else 32, d, bias=False))
+        if c.aux_task:
+            from distill_aux import make_head
+            with torch.random.fork_rng(devices=[]):
+                torch.random.default_generator.manual_seed(torch.initial_seed() ^ 0xE2)
+                self.aux_head = make_head(c)
 
     def predict_clock(self, state_rep):
         if self.clock_head is None:
@@ -388,12 +530,58 @@ class AutoStoneNet(nn.Module):
     def embed_pointer(self, ids):
         return self.tok_proj(self.embed_card(ids))
 
-    def score_states(self, batch, memory, hist_last, hist_mask, privileged=False, return_aux=False, return_rep=False):
-        own = self.mean_cards(batch["deck"], batch["deck_counts"])
+    def encode_starting_decks(self, cards):
+        ids, counts, owners, roles = cards.unbind(-1)
+        features = (self.embed_card(ids) + self.deck_role(roles) + self.deck_count(counts.float().unsqueeze(-1))
+                    + self.comp_proj(self.embed_card(owners)) * owners.ne(0).unsqueeze(-1))
+        x = self.hist_proj(features)
+        x = torch.cat((self.hist_bos.to(x.dtype).expand(x.size(0), -1, -1), x), dim=1)
+        mask = F.pad(ids.ne(0), (1, 0), value=True)
+        for block in self.history_blocks:
+            x = block(x, mask=mask)
+        return self.history_norm(x), mask
+
+    def normalized_dense(self, dense):
+        # 线上和导出模型可直接收到未经过 encode_state 的原始张量。
+        if self.config.mask_hand_age:
+            dense = dense.clone()
+            dense[:, HAND_AGE] = 0
+        return (dense - self.dense_mean) / self.dense_std
+
+    def score_states(self, batch, memory, hist_last, hist_mask, privileged=False, return_aux=False, return_rep=False,
+                     *, prepared=None):
+        if self.config.use_deck_context:
+            if "start_memory" in batch:
+                decks, mask = batch["start_memory"], batch["start_mask"]
+            elif "start_cards" in batch:
+                decks, mask = self.encode_starting_decks(batch["start_cards"])
+            else:
+                raise ValueError("Multi-deck inference requires the acting player's starting deck and event counts")
+            index = batch["start_rows"]
+            memory, hist_mask = decks[index], mask[index]
+            counts = batch["event_counts"]
+            if self.config.public_history != "counts":
+                counts = counts.masked_fill(~self.public_mask, 0)
+            hist_last = memory[:, 0] + self.event_counts(counts)
+            if self.config.public_history not in ("counts", "public_counts"):
+                if prepared:
+                    history = batch["public_summary"]
+                    if self.config.public_history != "recent":
+                        history = history.float().log1p()
+                else:
+                    from multideck import public_summary
+                    history = public_summary(batch["ev_meta"], batch["ev_lengths"], self.config.public_history)
+                hist_last = hist_last + self.public_events(history)
+        if self.config.resource_encoder == "mean":
+            own = self.mean_cards(batch["deck"], batch["deck_counts"])
+        else:
+            ids = self._map_unknown_card_ids(batch["deck"])
+            counts = batch["deck_counts"].masked_fill(ids.eq(0), 0).clamp_min(0)
+            own = self.resources(self.embed_card(ids), counts, memory, hist_mask)
         if hist_last is None:
             hist_last = own.new_zeros((own.shape[0], self.config.d_model))
         played = self.mean_cards(batch["played"], batch["played_counts"])
-        dense = (batch["dense"] - self.dense_mean) / self.dense_std
+        dense = self.normalized_dense(batch["dense"])
         cls = self.cls_proj(torch.cat((dense, own, played, hist_last), dim=-1))
         cls = cls + self.zone_emb.weight[0].to(cls.dtype)
         base = self.embed_card(batch["tok_ids"])
@@ -420,10 +608,14 @@ class AutoStoneNet(nn.Module):
         state_rep = torch.cat((cls, hist_last), dim=-1)
         value = self.value_head(state_rep).float()
         output = dict(zip(("value_logit", "aux_hp_diff", "aux_turns_left"), value.unbind(-1)))
+        if prepared == "values":
+            return output
         if return_rep:
             output["state_rep"] = state_rep
             output["tok_rep"] = state[:, 1:1 + tok.shape[1]]
             output["tok_mask"] = valid
+            if self.config.aux_task == "resources":
+                output["start_rep"] = memory[:, 1:]
         if batch["act_info"].shape[1]:
             kind, src, tgt, pos, choice = batch["act_info"].unbind(-1)
             src_id, tgt_id = batch["act_ids"].unbind(-1)
@@ -438,12 +630,26 @@ class AutoStoneNet(nn.Module):
 
             feature = torch.cat((F.one_hot(kind, 12), pos.unsqueeze(-1) / 7.0,
                                  choice.unsqueeze(-1) / 3.0, batch["act_flags"]), dim=-1)
-            action = self.pol_act(torch.cat((feature.to(state.dtype), pointer(src, src_id),
-                                             pointer(tgt, tgt_id)), dim=-1)).relu()
+            source, target = pointer(src, src_id), pointer(tgt, tgt_id)
+            action = self.pol_act(torch.cat((feature.to(state.dtype), source, target), dim=-1))
             plan_summary = state[:, -n_plan:].mean(1) if n_plan else cls
-            context = torch.cat((cls, plan_summary), dim=-1).unsqueeze(1).expand(-1, action.shape[1], -1)
-            action_context = self.pol_head1(torch.cat((context, action), dim=-1)).relu()
+            if self.config.action_head == "flat":
+                interactions = torch.cat((source * target, source * cls[:, None], target * plan_summary[:, None]), -1)
+                action = action + self.pol_interaction(interactions)
+            summary = torch.cat((cls, plan_summary), dim=-1)
+            context = summary.unsqueeze(1).expand(-1, action.shape[1], -1)
+            action_context = self.pol_head1(torch.cat((context, action.relu()), dim=-1)).relu()
             logits = self.pol_head2(action_context).squeeze(-1)
+            if prepared == "policy":
+                logits = logits.float() - batch["duplicate_counts"].log()
+            elif self.config.action_head != "v3":
+                hierarchical = self.config.action_head == "hierarchical"
+                groups = action_groups(batch["act_info"], self._map_unknown_card_ids(batch["act_ids"]),
+                                       batch["act_flags"], hierarchical=hierarchical)
+                if hierarchical:
+                    logits = self.pol_hierarchy(summary, kind, source, target, logits, groups, batch["act_mask"])
+                else:
+                    logits = split_duplicates(logits, groups, batch["act_mask"])
             output["policy_logits"] = logits.float().masked_fill(~batch["act_mask"], -torch.inf)
             if return_aux and self.delta_head is not None:
                 output["pred_delta6"] = self.delta_head(action_context).float()
@@ -499,6 +705,18 @@ class AutoStoneNet(nn.Module):
                 selected = selected.index_copy(0, late, torch.cat(encoded)[inverse])
         row = torch.arange(len(cursors), device=memory.device)
         return self.score_states(batch, selected, selected[row, cursors], valid, privileged, return_aux)
+
+
+def random_student(vocab_size, config):
+    # B 比 C 多两个未使用的历史层。独立构造 B 后，从同一个随机起点重建 C，
+    # 使共享参数、下方固定随机码和随后训练的随机流都与 C 一致。
+    with torch.random.fork_rng(devices=[], enabled=config.match_c_init):
+        model = AutoStoneNet(vocab_size, config)
+    if config.match_c_init:
+        source = replace(config, match_c_init=False, use_deck_context=True, history_layers=1)
+        model.load_state_dict(AutoStoneNet(vocab_size, source).state_dict(), strict=False)
+    model.sem_emb[1:].normal_(std=config.sem_dim ** -0.5)
+    return model
 
 
 def load_semantic(path):
@@ -590,6 +808,24 @@ def save_checkpoint(path, model, vocab, **extra):
         del config["eot_mask_version"]
     if not model.config.use_clock_head:
         del config["use_clock_head"]
+    if not model.config.use_deck_context:
+        del config["use_deck_context"]
+    if not model.config.mask_hand_age:
+        del config["mask_hand_age"]
+    if model.config.action_head == "v3":
+        del config["action_head"]
+    if model.config.resource_encoder == "mean":
+        del config["resource_encoder"]
+    if model.config.public_history == "counts":
+        del config["public_history"]
+    if model.config.token_init is None:
+        del config["token_init"]
+    if not model.config.match_c_init:
+        del config["match_c_init"]
+    if model.config.card_init is None:
+        del config["card_init"], config["card_source"], config["card_seed"]
+    if model.config.aux_task is None:
+        del config["aux_task"], config["aux_weight"]
     if model.config.history_mode == "full":
         del config["history_mode"]
     if model.unknown_card_id_start is not None:
@@ -599,7 +835,7 @@ def save_checkpoint(path, model, vocab, **extra):
 
 
 def load_checkpoint(path, device, *, attach_delta_head=False, delta_arch=None, mask_eot_dead_features=None,
-                    attach_clock_head=False, history_mode=None, eot_mask_version=None):
+                    attach_clock_head=False, history_mode=None, eot_mask_version=None, mask_hand_age=False):
     if history_mode is not None and history_mode not in HISTORY_MODES:
         raise ValueError(f"Unsupported history_mode: {history_mode}")
     if delta_arch is not None and delta_arch not in (1, 2):
@@ -610,7 +846,9 @@ def load_checkpoint(path, device, *, attach_delta_head=False, delta_arch=None, m
     vocab = checkpoint["vocab"]
     if sorted(vocab.values()) != list(range(1, len(vocab) + 1)):
         raise ValueError("AutoStone vocabulary must use consecutive positive IDs")
-    config = model_config({"arch_version": 1, **checkpoint["config"]})
+    config = model_config({"arch_version": 1, "token_init": checkpoint.get("token_init"), **checkpoint["config"]})
+    if mask_hand_age:
+        config = replace(config, mask_hand_age=True)
     if history_mode is not None:
         config = replace(config, history_mode=history_mode)
     if eot_mask_version is not None:
@@ -902,7 +1140,10 @@ def mask_eot_dead_features_row(row, tag406_id=0, *, version=1, strip_ids=None, g
 
 def encode_state(sample, vocab, actions=True, privileged=False, config=AutoConfig()):
     state = sample["State"]
-    deck, deck_counts = encode_counts(state["OwnDeck"], vocab)
+    remaining = state["OwnDeck"]
+    if config.use_deck_context:
+        remaining = sorted(remaining, key=lambda card: card["Id"])
+    deck, deck_counts = encode_counts(remaining, vocab)
     played, played_counts = encode_counts(state["OppPlayed"], vocab)
     tokens = state["Tokens"]
     row = dict(dense=np.asarray(feature_vector(dense_features(state), config.dense_dim), dtype=np.float32),
@@ -910,6 +1151,8 @@ def encode_state(sample, vocab, actions=True, privileged=False, config=AutoConfi
                played=played, played_counts=played_counts, tok_ids=[vocab.get(t["CardId"], 0) for t in tokens],
                tok_zone=[t["Zone"] for t in tokens], tok_slot=[t["Slot"] for t in tokens],
                tok_attrs=[feature_vector(t["Attrs"], config.tok_attr_dim) for t in tokens])
+    if config.mask_hand_age:
+        row["dense"][HAND_AGE] = 0
     if config.max_comp:
         row["tok_comp_ids"] = [feature_vector([vocab.get(card, 0) for card in t.get("CompIds", ())],
                                               config.max_comp) for t in tokens]
@@ -936,8 +1179,14 @@ def encode_events(events, vocab):
 
 def game_directory_files(path):
     combined = path / "games.jsonl"
-    return ([combined] if combined.is_file()
-            else sorted(path.glob("shard-*.jsonl")) or sorted(path.glob("*.jsonl")))
+    return ([combined] if combined.is_file() else sorted(path.glob("shard-*.jsonl"))
+            or offline_rollout_shards(path) or [p for p in sorted(path.glob("*.jsonl")) if p.name != "warm.jsonl"])
+
+
+def indexed_games(path):
+    for offset, line in indexed_lines(path):
+        if line.strip():
+            yield offset, json.loads(line)
 
 
 def read_games(paths):
@@ -946,13 +1195,10 @@ def read_games(paths):
         files = game_directory_files(path) if is_dir else [path]
         found = False
         for file in files:
-            with file.open(encoding="utf-8-sig") as stream:
-                for line in stream:
-                    if line.strip():
-                        game = json.loads(line)
-                        if game["Winner"] in (0, 1, 2):
-                            found = True
-                            yield game
+            for _, game in indexed_games(file):
+                if game["Winner"] in (0, 1, 2):
+                    found = True
+                    yield game
         if not found and is_dir:
             raise ValueError(f"No game records found in {path} (expected games.jsonl or JSONL shards)")
 
@@ -962,11 +1208,6 @@ class OfflineGame(NamedTuple):
     offset: int
     seed: int
     prior_key: Path | None
-
-
-def offline_rollout_shards(directory):
-    return sorted(path for pattern in ("rollout-*.jsonl", "sibling-*.jsonl")
-                  for path in directory.glob(pattern) if path.is_file())
 
 
 def parse_offline_pair(value):
@@ -994,39 +1235,34 @@ def index_offline_games(pairs):
 
     train, val = [], []
     for path, prior_key in shards.items():
-        with path.open("rb") as stream:
-            while True:
-                offset = stream.tell()
-                raw = stream.readline()
-                if not raw:
-                    break
-                line = raw.decode("utf-8-sig" if offset == 0 else "utf-8")
-                if not line.strip():
-                    continue
-                game = json.loads(line)
-                if game["Winner"] in (0, 1, 2):
-                    seed = game["Seed"]
-                    (train if seed % 10 else val).append(OfflineGame(path, offset, seed, prior_key))
-                del game
+        for offset, game in indexed_games(path):
+            if game["Winner"] in (0, 1, 2):
+                seed = game["Seed"]
+                (train if seed % 10 else val).append(OfflineGame(path, offset, seed, prior_key))
     return train, val
 
 
 def load_indexed_games(entries):
-    games = []
-    for path, offset, _, _ in entries:
-        with path.open("rb") as stream:
-            stream.seek(offset)
-            line = stream.readline().decode("utf-8-sig" if offset == 0 else "utf-8")
-            games.append(json.loads(line))
-    return games
+    return [json.loads(next(indexed_lines(path, offset))[1]) for path, offset, _, _ in entries]
+
+
+def split_holdout(train, val, held):
+    if not held:
+        return train, val, []
+    holdout = [entry for split in (train, val) for entry in split if entry.seed in held]
+    if held != {entry.seed for entry in holdout}:
+        raise ValueError("Held-out seeds missing from training shards")
+    return ([entry for entry in train if entry.seed not in held],
+            [entry for entry in val if entry.seed not in held], holdout)
 
 
 def value_game_shards(paths):
     shards = {}
     for path in paths:
         if path.is_dir():
-            files = (file for file in sorted(path.glob("*.jsonl")) if file.is_file())
-        elif path.is_file() and path.suffix.lower() == ".jsonl":
+            files = offline_rollout_shards(path) or (
+                file for file in sorted(path.glob("*.jsonl")) if file.is_file() and file.name != "warm.jsonl")
+        elif path.is_file() and path.name.lower().endswith((".jsonl", ".jsonl.zst")):
             files = (path,)
         else:
             raise ValueError(f"Expected a directory or JSONL file: {path}")
@@ -1040,24 +1276,14 @@ def index_value_games(paths, val_mod, *, val_paths=None):
     val_shards = train_shards if val_paths is None else value_game_shards(val_paths)
     train, val = [], []
     for path in dict.fromkeys((*train_shards, *val_shards)):
-        with path.open("rb") as stream:
-            while True:
-                offset = stream.tell()
-                raw = stream.readline()
-                if not raw:
-                    break
-                line = raw.decode("utf-8-sig" if offset == 0 else "utf-8")
-                if not line.strip():
-                    continue
-                game = json.loads(line)
-                if isinstance(game, dict) and game.get("Winner") in (0, 1, 2) and game.get("EotSamples"):
-                    seed = game["Seed"]
-                    if seed % val_mod:
-                        if path in train_shards:
-                            train.append(OfflineGame(path, offset, seed, None))
-                    elif path in val_shards:
-                        val.append(OfflineGame(path, offset, seed, None))
-                del game
+        for offset, game in indexed_games(path):
+            if isinstance(game, dict) and game.get("Winner") in (0, 1, 2) and game.get("EotSamples"):
+                seed = game["Seed"]
+                if seed % val_mod:
+                    if path in train_shards:
+                        train.append(OfflineGame(path, offset, seed, None))
+                elif path in val_shards:
+                    val.append(OfflineGame(path, offset, seed, None))
     if not train:
         raise ValueError(f"No usable value-ft training games with Seed % {val_mod} != 0")
     if not val:
@@ -1121,23 +1347,35 @@ def compute_hierarchical_matchup_offsets(games):
     return offset
 
 
+def dense_moments(game, config):
+    for key in ("Steps", "EotSamples", "Turn0Samples"):
+        values = np.asarray([feature_vector(dense_features(s["State"]), config.dense_dim)
+                             for s in game.get(key, ())], dtype=np.float64)
+        if not len(values):
+            continue
+        if config.mask_hand_age:
+            values[:, HAND_AGE] = 0
+        if key == "EotSamples" and config.mask_eot_dead_features:
+            values[:, 76] = 0
+            if config.eot_mask_version in (2, 3):
+                values[:, 107] = 0
+        yield values.sum(0), np.square(values).sum(0), len(values)
+
+
 def set_dense_stats(model, games):
-    width = model.config.dense_dim
-    total = np.zeros(width, dtype=np.float64)
+    apply_dense_moments(model, (part for game in games for part in dense_moments(game, model.config)))
+
+
+def apply_dense_moments(model, moments):
+    total = np.zeros(model.config.dense_dim, dtype=np.float64)
     squares = np.zeros_like(total)
     count = 0
-    for game in games:
-        for key in ("Steps", "EotSamples", "Turn0Samples"):
-            values = np.asarray([feature_vector(dense_features(s["State"]), width)
-                                 for s in game.get(key, ())], dtype=np.float64)
-            if len(values):
-                if key == "EotSamples" and model.config.mask_eot_dead_features:
-                    values[:, 76] = 0
-                    if model.config.eot_mask_version in (2, 3):
-                        values[:, 107] = 0
-                total += values.sum(0)
-                squares += np.square(values).sum(0)
-                count += len(values)
+    for sums, squared, n in moments:
+        total += sums
+        squares += squared
+        count += n
+    if not count:
+        raise ValueError("No training samples for dense statistics")
     mean = total / count
     std = np.sqrt(np.maximum(0, squares / count - mean**2))
     model.dense_mean.copy_(torch.from_numpy(mean))
@@ -1145,6 +1383,9 @@ def set_dense_stats(model, games):
 
 
 def encode_trajectory(game, vocab, args, offsets=None, privileged=False, config=AutoConfig()):
+    if config.public_history != "counts" or getattr(args, "public_collector", False):
+        from multideck import check_public_turns
+        check_public_turns(game)
     seat_events = [game[f"EventsSeat{seat}"] for seat in (1, 2)]
     histories = [encode_events(events, vocab) for events in seat_events]
     for history in histories:
@@ -1164,6 +1405,8 @@ def encode_trajectory(game, vocab, args, offsets=None, privileged=False, config=
             if not 0 <= cursor <= len(histories[seat - 1]["ev_src"]):
                 raise ValueError(f"Invalid EventCursor in seed {game['Seed']}, seat {seat}")
             state = encode_state(sample, vocab, actions=kind == 0, privileged=privileged, config=config)
+            if config.use_deck_context:
+                state["start_cards"] = args.decks[game["Primary" if seat == game["Seat"] else "Opponent"]]
             if kind == 1 and config.mask_eot_dead_features:
                 state = mask_eot_dead_features_row(state, version=config.eot_mask_version, strip_ids=eot_strip_ids)
             elif kind != 1 and (global_strip_ids or config.eot_mask_version == 3):
@@ -1207,6 +1450,9 @@ def encode_trajectory(game, vocab, args, offsets=None, privileged=False, config=
             rows.append((state, seat, cursor, outcome(game, seat), hp, turns, weight,
                          max(0, sample["State"].get("Turn", 0)),
                          offset, kind, step_index, chosen, soft, delta6, search))
+    if getattr(args, "training_aux", None):
+        from distill_aux import labels
+        return histories, rows, labels(game, rows, args)
     return histories, rows
 
 
@@ -1337,19 +1583,26 @@ def eot_mask_settings(config):
 
 
 def reference_trajectory_inputs(reference, config, inputs, games, vocab, args, *, privileged=False):
-    if eot_mask_settings(reference.config) == eot_mask_settings(config):
+    ref = reference.config
+    if (eot_mask_settings(ref) == eot_mask_settings(config)
+            and (not ref.use_deck_context or (config.use_deck_context and
+                 (ref.public_history == "counts") == (config.public_history == "counts")))):
         return inputs
     return trajectory_batch(games, vocab, args.device, args, privileged=privileged, config=reference.config)[0]
 
 
-def pack_trajectories(games, device, privileged=False, config=AutoConfig()):
+def pack_trajectories(games, device, privileged=False, config=AutoConfig(), *, defer_event_log=False):
     rows, histories, history_rows, cursors = [], [], [], []
     targets, hp, turns, state_turns, weights, offsets_by_row, kinds = [], [], [], [], [], [], []
     step_rows, eot_rows, policy_rows, chosen, soft_targets, private_rows = [], [], [], [], [], []
     searches = []
     delta_rows, delta_chosen, delta_targets = [], [], []
     row_offsets = [0]
-    for game_index, (game_histories, game_rows) in enumerate(games):
+    aux = []
+    for game_index, encoded in enumerate(games):
+        game_histories, game_rows = encoded[:2]
+        if len(encoded) == 3:
+            aux.append(encoded[2])
         history_base = len(histories)
         histories.extend(game_histories)
         for (state, seat, cursor, target, hp_target, turn_target, weight, state_turn, offset, kind,
@@ -1402,8 +1655,11 @@ def pack_trajectories(games, device, privileged=False, config=AutoConfig()):
             has_search_q[i] = q is not None and sum(visits) > 0
         if root is not None:
             root_v_logit[i] = root
-    return (batch, pack_history(histories, device), tensor(history_rows, torch.long),
-            tensor(cursors, torch.long)), {
+    inputs = batch, pack_history(histories, device), tensor(history_rows, torch.long), tensor(cursors, torch.long)
+    if config.use_deck_context:
+        from multideck import add_context
+        add_context(inputs, rows, defer_log=defer_event_log, public_history=config.public_history)
+    packed = {
         "outcome": tensor(targets), "hp": tensor(hp), "turns": tensor(turns),
         "state_turns": tensor(state_turns, torch.long), "weights": tensor(weights),
         "offsets": tensor(offsets_by_row), "kind": tensor(kinds, torch.long),
@@ -1413,9 +1669,21 @@ def pack_trajectories(games, device, privileged=False, config=AutoConfig()):
         "soft": tensor(soft), "private_rows": tensor(private_rows, torch.long),
         "search_q": tensor(search_q), "search_visits": tensor(search_visits, torch.long),
         "root_v_logit": tensor(root_v_logit), "has_search_q": tensor(has_search_q, torch.bool),
+        "mask_hand_age": config.mask_hand_age,
         "delta_rows": tensor(delta_rows, torch.long), "delta_chosen": tensor(delta_chosen, torch.long),
         "delta6": tensor(np.asarray(delta_targets, dtype=np.float32).reshape(-1, 6)),
     }
+    if aux:
+        if config.aux_task == "resources":
+            width = batch["start_cards"].size(1)
+            aux = [np.pad(a, ((0, 0), (0, width - a.shape[1])), constant_values=-1)
+                   if a.shape[1] != width else a for a in aux]
+        labels = np.concatenate(aux)
+        if len(labels) != len(rows):
+            raise ValueError("Missing auxiliary labels in a training batch")
+        packed["aux_labels"] = tensor(labels, torch.int8)
+        packed["aux_rows"] = int((labels >= 0).any(axis=1).sum())
+    return inputs, packed
 
 
 def weighted_mean(values, weights):
@@ -1546,6 +1814,8 @@ def train_bc(args):
         settings["eot_mask_version"] = eot_mask_version
     if getattr(args, "mask_eot_dead_features", None) or eot_mask_version in (2, 3):
         settings["mask_eot_dead_features"] = True
+    if getattr(args, "mask_hand_age", False):
+        settings["mask_hand_age"] = True
     config = model_config(settings)
     model = AutoStoneNet(len(vocab) + 1, config, semantic).to(args.device)
     train, val = [], []
@@ -1752,6 +2022,12 @@ def apply_eot_td_targets(fair, games, eot_rows, old_values, args):
 
 def prepare_online_targets(games, targets, args, group_adv, private_values, rollout_value_logits=None):
     is_exit = getattr(args, "mode", "grpo") == "exit"
+    recompute = is_exit and targets.get("mask_hand_age", False)
+    if recompute and rollout_value_logits is None:
+        raise ValueError("Masked ExIt needs the collector's recomputed values")
+    use_eot = is_exit and rollout_value_logits is not None and targets["eot_rows"]
+    if recompute or use_eot:
+        old_values = rollout_value_logits.detach().float().sigmoid().tolist()
     fair = targets["outcome"].clone()
     policy = np.zeros(len(fair), dtype=np.float32)
     by_game_seat = defaultdict(list)
@@ -1762,8 +2038,11 @@ def prepare_online_targets(games, targets, args, group_adv, private_values, roll
         game = games[game_index]
         rows, steps = zip(*entries)
         reward = outcome(game, seat)
-        base = np.array([0.5 if step.get("OldValueProb") is None else step["OldValueProb"]
-                         for step in steps], dtype=np.float32)
+        if recompute:
+            base = np.array([old_values[row] for row in rows], dtype=np.float32)
+        else:
+            base = np.array([0.5 if step.get("OldValueProb") is None else step["OldValueProb"]
+                             for step in steps], dtype=np.float32)
         baseline = np.array([private_values.get(row, value) for row, value in zip(rows, base)], dtype=np.float32)
         unshaped = turn_gae(steps, base, reward, args.lam_turn, 0.0) + base
         fair[list(rows)] = torch.as_tensor((1 - args.td_weight) * reward + args.td_weight * unshaped,
@@ -1774,8 +2053,7 @@ def prepare_online_targets(games, targets, args, group_adv, private_values, roll
             shaped = turn_gae(
                 steps, baseline, reward, args.lam_turn, args.pbrs_coef)
             policy[[rows[i] for i in recorded]] = paired_adv + args.gae_weight * shaped[recorded]
-    if is_exit and rollout_value_logits is not None and targets["eot_rows"]:
-        old_values = rollout_value_logits.detach().float().sigmoid().tolist()
+    if use_eot:
         apply_eot_td_targets(fair, games, targets["eot_rows"], old_values, args)
     return fair, torch.from_numpy(policy).to(args.device)
 
@@ -1940,9 +2218,11 @@ def validate_own_games(model, rollout_policy, games, vocab, args, *, prior_model
 
 def search_policy_target(rollout_output, batch, targets, select, args):
     rows = targets["policy_rows"][select]
+    root = (rollout_output["value_logit"][rows] if targets.get("mask_hand_age")
+            else targets["root_v_logit"][select])
     return completed_q_target(rollout_output["policy_logits"][rows], batch["act_mask"][rows],
                               targets["search_q"][select], targets["search_visits"][select],
-                              targets["root_v_logit"][select], args.gumbel_cvisit, args.gumbel_cscale,
+                              root, args.gumbel_cvisit, args.gumbel_cscale,
                               args.q_norm, args.q_norm_eps)
 
 
@@ -2080,8 +2360,11 @@ def online_update(model, anchor, rollout_policy, optimizer, group, vocab, args, 
                  if len(rows) and args.kl_self_weight else None)
     pi_target = search_policy_target(rollout, batch, targets, select[search_idx], args) if search_idx else None
     if is_exit:
-        old_values = [proposals[i][1].get("OldValueProb") for i in legacy_idx]
-        awr = mask.new_tensor([1 - (0.5 if value is None else value) for value in old_values], dtype=torch.float32)
+        if model.config.mask_hand_age:
+            awr = 1 - rollout["value_logit"][rows[legacy_idx]].float().sigmoid()
+        else:
+            old_values = [proposals[i][1].get("OldValueProb") for i in legacy_idx]
+            awr = mask.new_tensor([1 - (0.5 if value is None else value) for value in old_values], dtype=torch.float32)
         awr = (awr / args.awr_temperature).exp().clamp_max(20)
     else:
         old_logp = torch.tensor([step["OldLogProb"] for _, step in proposals], device=args.device)
@@ -2365,7 +2648,8 @@ def value_ft_targets(games, targets, init_value_logit, args):
     for (game_index, seat), entries in by_game_seat.items():
         rows, steps = zip(*entries)
         reward = outcome(games[game_index], seat)
-        base = np.array([old_values[row] if step.get("OldValueProb") is None else step["OldValueProb"]
+        base = np.array([old_values[row] if targets.get("mask_hand_age") or step.get("OldValueProb") is None
+                         else step["OldValueProb"]
                          for row, step in entries], dtype=np.float32)
         td = turn_gae(steps, base, reward, args.lam_turn, 0.0) + base
         fair[list(rows)] = fair.new_tensor((1 - args.td_weight) * reward + args.td_weight * td)
@@ -2426,6 +2710,7 @@ def train_value_ft(args):
     eot_mask_version = getattr(args, "eot_mask_version", None)
     mask_override = True if eot_mask_version in (2, 3) or getattr(args, "mask_eot_dead_features", False) else None
     model, vocab = load_checkpoint(args.init, args.device,
+                                   mask_hand_age=getattr(args, "mask_hand_age", False),
                                    mask_eot_dead_features=mask_override,
                                    eot_mask_version=eot_mask_version)
     if args.omniscient_critic is True and model.priv_critic is None:
@@ -2437,7 +2722,7 @@ def train_value_ft(args):
                 parameter.requires_grad_(False)
     elif args.freeze_policy_delta:
         for name, parameter in model.named_parameters():
-            if name.startswith(("pol_act.", "pol_head1.", "pol_head2.",
+            if name.startswith(("pol_act.", "pol_head1.", "pol_head2.", "pol_interaction.", "pol_hierarchy.",
                                 "delta_head.", "delta_adv_head.", "delta_xattn.")):
                 parameter.requires_grad_(False)
     privileged = model.priv_critic is not None and args.omniscient_critic is not False
@@ -2633,23 +2918,13 @@ def index_delta_games(paths, args):
         files = game_directory_files(path) if is_dir else [path]
         found = False
         for file in files:
-            with file.open("rb") as stream:
-                while True:
-                    offset = stream.tell()
-                    raw = stream.readline()
-                    if not raw:
-                        break
-                    line = raw.decode("utf-8-sig" if offset == 0 else "utf-8")
-                    if not line.strip():
-                        continue
-                    game = json.loads(line)
-                    if game["Winner"] in (0, 1, 2):
-                        found = True
-                        n_groups = sum(1 for _ in delta_groups(game, args))
-                        if n_groups or (aux_teacher and any(delta_groups(game, args, teacher=aux_teacher))):
-                            seed = game["Seed"]
-                            (train if seed % 10 else val).append(DeltaGame(file, offset, seed, n_groups))
-                    del game
+            for offset, game in indexed_games(file):
+                if game["Winner"] in (0, 1, 2):
+                    found = True
+                    n_groups = sum(1 for _ in delta_groups(game, args))
+                    if n_groups or (aux_teacher and any(delta_groups(game, args, teacher=aux_teacher))):
+                        seed = game["Seed"]
+                        (train if seed % 10 else val).append(DeltaGame(file, offset, seed, n_groups))
         if not found and is_dir:
             raise ValueError(f"No game records found in {path} (expected games.jsonl or JSONL shards)")
     return train, val
@@ -2840,6 +3115,7 @@ def train_delta_ft(args):
     eot_mask_version = getattr(args, "eot_mask_version", None)
     mask_override = True if eot_mask_version in (2, 3) or getattr(args, "mask_eot_dead_features", False) else None
     model, vocab = load_checkpoint(args.init, args.device, attach_delta_head=True, delta_arch=args.delta_arch,
+                                   mask_hand_age=getattr(args, "mask_hand_age", False),
                                    mask_eot_dead_features=mask_override,
                                    eot_mask_version=eot_mask_version)
     aux_teacher = delta_aux_teacher(args)
@@ -2937,23 +3213,49 @@ def train_delta_ft(args):
     save_checkpoint(args.out / "final.pt", model, vocab, epoch=args.epochs)
 
 
+def offline_resume_settings(args, pairs):
+    from distill_data import data_files, file_stamp
+    _, files = data_files([directory for directory, _ in pairs])
+    for path in (args.init, args.anchor, args.expand_vocab_embeddings, args.data_index, args.holdout_seeds,
+                 *(prior for _, prior in pairs)):
+        if path is not None:
+            files.append(file_stamp(path))
+    if args.bc_aux_weight:
+        for path in args.bc_aux_dirs:
+            files.extend(file_stamp(p) for p in (game_directory_files(path) if path.is_dir() else [path]))
+    options = {k: v for k, v in vars(args).items() if k not in ("out", "resume", "save_every")}
+    return json.dumps(dict(options=options, files=files), default=str, sort_keys=True)
+
+
 def train_exit_offline(args):
     pairs = args.offline_pairs or [(directory, None) for directory in args.offline_dirs]
-    train_index, val_index = index_offline_games(pairs)
-    if not train_index and not val_index:
-        raise ValueError("No usable games in offline rollout shards")
     history_override = getattr(args, "history_mode", None)
     eot_mask_version = getattr(args, "eot_mask_version", None)
     mask_override = True if eot_mask_version in (2, 3) or getattr(args, "mask_eot_dead_features", False) else None
     model, vocab = load_checkpoint(args.init, args.device, delta_arch=args.delta_arch,
+                                   mask_hand_age=getattr(args, "mask_hand_age", False),
                                    mask_eot_dead_features=mask_override, history_mode=history_override,
                                    eot_mask_version=eot_mask_version)
+    if model.config.mask_hand_age:
+        warn_legacy_search()
+    if getattr(args, "data_index", None):
+        from distill_data import prepare_data
+        # 只复用分片偏移与切分。续训必须保留初始策略的归一化参数。
+        train_index, val_index, holdout, _ = prepare_data(args, model, keep_stats=True)
+    else:
+        held = read_holdout(getattr(args, "holdout_seeds", None))
+        train_index, val_index, holdout = split_holdout(*index_offline_games(pairs), held)
+        if held and (not train_index or not val_index):
+            raise ValueError("Need validation and training games after holdout")
+        if not train_index and not val_index:
+            raise ValueError("No usable games in offline rollout shards")
     base_vocab = vocab
     require_exit_delta_head(model, args)
     if history_override is None:
         init_policy = deepcopy(model).eval().requires_grad_(False)
     else:
         init_policy, init_vocab = load_checkpoint(args.init, args.device, delta_arch=args.delta_arch,
+                                                   mask_hand_age=model.config.mask_hand_age,
                                                    mask_eot_dead_features=mask_override,
                                                    eot_mask_version=eot_mask_version)
         if init_vocab != vocab:
@@ -2964,7 +3266,9 @@ def train_exit_offline(args):
         if key is None:
             prior_models[key] = init_policy
         else:
-            prior, prior_vocab = load_checkpoint(key, args.device)
+            prior, prior_vocab = load_checkpoint(key, args.device, mask_hand_age=model.config.mask_hand_age)
+            if prior.config.mask_hand_age != model.config.mask_hand_age:
+                raise ValueError("Masked collector requires --mask-hand-age for the learner")
             try:
                 prior = align_reference_vocab(prior, prior_vocab, base_vocab)
             except ValueError as error:
@@ -2986,7 +3290,7 @@ def train_exit_offline(args):
         raise ValueError("--omniscient-critic requires a checkpoint with the auxiliary head")
     anchor = init_policy
     if args.anchor_mode != "self" and args.anchor is not None:
-        anchor, anchor_vocab = load_checkpoint(args.anchor, args.device)
+        anchor, anchor_vocab = load_checkpoint(args.anchor, args.device, mask_hand_age=model.config.mask_hand_age)
         try:
             anchor = align_reference_vocab(anchor, anchor_vocab, base_vocab)
         except ValueError as error:
@@ -3000,25 +3304,52 @@ def train_exit_offline(args):
     ids = list(range(len(train_index)))
     epoch_args = SimpleNamespace(**vars(args))
     epoch_args.update_epochs = 1
-    pre = validate_own_games(model, init_policy, val_index, vocab, args, prior_models=prior_models)
-    best = math.inf
+    resume = args.out / "resume.pt"
+    save_every = args.save_every
+    cuda = torch.device(args.device).type == "cuda"
+    if save_every or args.resume:
+        settings = offline_resume_settings(args, pairs)
+    first, updates, history, best = 1, [], [], math.inf
+    if args.resume:
+        saved = torch.load(resume, map_location="cpu", weights_only=True)
+        if saved.get("settings") != settings or saved["vocab"] != vocab:
+            raise ValueError("Resume requires the same training options, data, initial policy and references")
+        save_every = save_every or saved["save_every"]
+        model.load_state_dict(saved["state_dict"])
+        optimizer.load_state_dict(saved["optimizer"])
+        first, ids, updates = saved["epoch"], saved["ids"], saved["updates"]
+        pre, best, history = saved["pre"], saved["best"], saved["history"]
+        rng.setstate(saved["shuffle_rng"])
+        torch.set_rng_state(saved["rng"])
+        if cuda:
+            torch.cuda.set_rng_state(saved["cuda_rng"], args.device)
+        del saved
+    else:
+        pre = validate_own_games(model, init_policy, val_index, vocab, args, prior_models=prior_models)
     with (args.out / "exit-log.jsonl").open("w", encoding="utf-8") as log:
-        for epoch in range(1, args.update_epochs + 1):
-            rng.shuffle(ids)
+        log.writelines(history)
+        for epoch in range(first, args.update_epochs + 1):
+            if not updates:
+                rng.shuffle(ids)
             fraction = (epoch - 1) / max(1, args.update_epochs - 1)
             lr = schedule(args.lr, args.lr * args.lr_min_frac, fraction)
             for group in optimizer.param_groups:
                 group["lr"] = lr
             kl_weight = bc_anchor_weight(args, epoch, fraction)
             bc_weight = schedule(args.bc_aux_weight, 0, fraction)
-            updates = []
-            for indices in batches(ids, args.batch_games):
+            # epoch_args 每批只更新一次，保留本轮顺序，避免恢复后重抽专家样本或重复梯度。
+            for indices in batches(ids[len(updates) * args.batch_games:], args.batch_games):
                 entries = [train_index[i] for i in indices]
                 updates.extend(online_update(model, anchor, init_policy, optimizer,
                                              load_indexed_games(entries), vocab, epoch_args, None,
                                              kl_weight, bc_weight, rng.choice(expert) if bc_weight else None,
                                              prior_keys=[entry.prior_key for entry in entries],
                                              prior_models=prior_models))
+                if save_every and (len(updates) % save_every == 0 or len(updates) * args.batch_games >= len(ids)):
+                    save_checkpoint(resume, model, vocab, settings=settings, save_every=save_every,
+                                    optimizer=optimizer.state_dict(), epoch=epoch, ids=ids, updates=updates,
+                                    pre=pre, best=best, history=history, shuffle_rng=rng.getstate(),
+                                    rng=torch.get_rng_state(), cuda_rng=torch.cuda.get_rng_state(args.device) if cuda else None)
             if not sum(u["policy_steps"] for u in updates):
                 raise RuntimeError("No eligible offline policy steps in this epoch")
             post = validate_own_games(model, init_policy, val_index, vocab, args, prior_models=prior_models)
@@ -3038,8 +3369,14 @@ def train_exit_offline(args):
                          if search_steps else None)
             metrics.update(epoch=epoch, lr=lr, target_kl=target_kl, search_policy_steps=search_steps,
                            train_games=len(train_index), val_games=len(val_index))
+            if model.config.mask_hand_age:
+                metrics["mask_hand_age"] = True
             metrics.update({f"{phase}_{key}": value for phase, data in (("pre", pre), ("post", post))
                             for key, value in data.items()})
+            if holdout:
+                unseen = validate_own_games(model, init_policy, holdout, vocab, args, prior_models=prior_models)
+                metrics.update(holdout_games=len(holdout))
+                metrics.update({key.replace("val_", "holdout_", 1): value for key, value in unseen.items()})
             if "val_aux_list_loss" in post:
                 metrics.update(val_aux_list_loss=post["val_aux_list_loss"], val_aux_pair_acc=post["val_aux_pair_acc"])
             if args.delta_turn_normalize:
@@ -3047,6 +3384,8 @@ def train_exit_offline(args):
             line = json.dumps(metrics, allow_nan=False)
             log.write(line + "\n")
             log.flush()
+            history.append(line + "\n")
+            updates = []
             print(line, flush=True)
             save_checkpoint(args.out / f"epoch-{epoch:04d}.pt", model, vocab, epoch=epoch)
             score = offline_exit_score(post, getattr(args, "best_metric", "policy_kl"))
@@ -3079,6 +3418,7 @@ def train_online(args):
     mask_override = True if eot_mask_version in (2, 3) or getattr(args, "mask_eot_dead_features", False) else None
     history_override = getattr(args, "history_mode", None)
     model, vocab = load_checkpoint(args.init, args.device, mask_eot_dead_features=mask_override,
+                                   mask_hand_age=getattr(args, "mask_hand_age", False),
                                    history_mode=history_override, eot_mask_version=eot_mask_version)
     base_vocab = vocab
     is_exit = args.mode == "exit"
@@ -3086,6 +3426,7 @@ def train_online(args):
     if is_exit:
         require_exit_delta_head(model, args)
     anchor, anchor_vocab = load_checkpoint(args.anchor or args.init, args.device,
+                                           mask_hand_age=model.config.mask_hand_age,
                                            mask_eot_dead_features=mask_override if args.anchor is None else None,
                                            eot_mask_version=eot_mask_version if args.anchor is None else None)
     if vocab != anchor_vocab:
@@ -3096,6 +3437,7 @@ def train_online(args):
     init_policy = None
     if history_override is not None:
         init_policy, init_vocab = load_checkpoint(args.init, args.device,
+                                                   mask_hand_age=model.config.mask_hand_age,
                                                    mask_eot_dead_features=mask_override,
                                                    eot_mask_version=eot_mask_version)
         if init_vocab != vocab:
@@ -3114,7 +3456,7 @@ def train_online(args):
     replay = deque(maxlen=args.replay_rounds)
     if is_exit and args.replay_rounds and args.replay_frac:
         for directory in args.replay_from[-args.replay_rounds:]:
-            files = sorted(directory.glob("rollout-*.jsonl"))
+            files = [file for file in offline_rollout_shards(directory) if file.name.startswith("rollout-")]
             if not files:
                 raise ValueError(f"No rollout shards available for replay in {directory}")
             previous_train, _ = split_own_games(list(read_games(files)))
@@ -3122,23 +3464,24 @@ def train_online(args):
     log_path = args.out / f"{args.mode}-log.jsonl"
     with ExitStack() as stack:
         learner_start = opponent_start = args.init
-        if vocab is not base_vocab:
+        if vocab is not base_vocab or model.config.mask_hand_age:
             directory = Path(stack.enter_context(TemporaryDirectory(dir=args.out)))
             learner_start = directory / "learner.pt"
             save_checkpoint(learner_start, model, vocab)
             # The rollout server keeps a fixed vocabulary for each slot across reloads.
             pool_checkpoints = {}
             for path in dict.fromkeys([args.init.resolve(), *(entry[0] for entry in pool)]):
-                opponent, opponent_vocab = load_checkpoint(path, "cpu")
-                if opponent_vocab == base_vocab:
-                    opponent, _ = expand_model_vocab(opponent, base_vocab, extra_embs, zero_new=True)
+                opponent, opponent_vocab = load_checkpoint(path, "cpu", mask_hand_age=model.config.mask_hand_age)
+                if opponent_vocab != vocab and opponent_vocab != base_vocab:
+                    raise ValueError(f"Rollout checkpoint must share the base or expanded vocabulary: {path}")
+                if opponent_vocab != vocab or model.config.mask_hand_age:
+                    if opponent_vocab != vocab:
+                        opponent, _ = expand_model_vocab(opponent, base_vocab, extra_embs, zero_new=True)
                     expanded_path = directory / f"opponent-{len(pool_checkpoints)}.pt"
                     save_checkpoint(expanded_path, opponent, vocab)
                     pool_checkpoints[path] = expanded_path
-                elif opponent_vocab == vocab:
-                    pool_checkpoints[path] = path
                 else:
-                    raise ValueError(f"Rollout checkpoint must share the base or expanded vocabulary: {path}")
+                    pool_checkpoints[path] = path
                 del opponent
             opponent_start = pool_checkpoints[args.init.resolve()]
             for entry in pool:
@@ -3226,6 +3569,7 @@ def add_delta_teacher_options(parser, default_tau):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     common = argparse.ArgumentParser(add_help=False)
+    add_hand_age_option(common)
     common.add_argument("--out", type=Path, required=True)
     common.add_argument("--device", default="cuda")
     common.add_argument("--bf16", action=argparse.BooleanOptionalAction, default=False)
@@ -3374,6 +3718,10 @@ def main():
             offline.add_argument("--offline-pairs", type=parse_offline_pair, nargs="+", default=[],
                                  metavar="DIR=PRIOR_CKPT",
                                  help="Train jointly from saved rollout shards and their collector checkpoints.")
+            online.add_argument("--holdout-seeds", type=Path, help="JSON seed list excluded from updates and model selection.")
+            online.add_argument("--data-index", type=Path, help="Use an existing distill_data.py index with --offline-dirs.")
+            online.add_argument("--save-every", type=int, default=0, help="离线 ExIt 每 N 批保存恢复点，默认关闭")
+            online.add_argument("--resume", action="store_true", help="从输出目录的离线 ExIt 恢复点接续训练")
             online.add_argument("--dry-run-target-kl", action="store_true",
                                 help="Measure offline target KL without training.")
             online.add_argument("--best-metric", choices=("policy_kl", "eot_vf", "combo"), default="policy_kl",
@@ -3448,6 +3796,18 @@ def main():
         if args.rollout_procs < 1:
             parser.error("--rollout-procs must be positive")
         if args.mode == "exit":
+            if args.save_every < 0:
+                parser.error("--save-every must be nonnegative")
+            if (args.resume or args.save_every) and (args.dry_run_target_kl or not (args.offline_dirs or args.offline_pairs)):
+                parser.error("--resume and --save-every require offline ExIt training")
+            if args.resume and not (args.out / "resume.pt").is_file():
+                parser.error("--resume requires an existing resume.pt")
+            if args.save_every and not args.resume and (args.out / "resume.pt").exists():
+                parser.error("Existing offline checkpoint, use --resume or a different --out")
+            if args.data_index and (not args.offline_dirs or not args.data_index.is_file()):
+                parser.error("--data-index requires an existing index and --offline-dirs")
+            if args.holdout_seeds and not (args.offline_dirs or args.offline_pairs):
+                parser.error("--holdout-seeds requires --offline-dirs or --offline-pairs")
             if args.dry_run_target_kl and not (args.offline_dirs or args.offline_pairs):
                 parser.error("--dry-run-target-kl requires --offline-dirs or --offline-pairs")
             for name in ("delta-w-adv", "exit-vf-weight", "eot-hist-consist-coef", "value-anchor-weight"):

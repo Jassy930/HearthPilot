@@ -1,3 +1,4 @@
+using SabberStoneCore.Actions;
 using SabberStoneCore.Auras;
 using SabberStoneCore.Enums;
 using SabberStoneCore.Model;
@@ -29,6 +30,7 @@ internal static class OwnAuraOngoingEnchantProof
     [GroupProof("own-aura-ongoing-enchant")]
     internal static void Run()
     {
+        TransformAdjacentAura();
         var (game, left, totem, right, valiant) = Inspired();
         Kill(game, totem);
         Check(left.AttackDamage == 1 && right.AttackDamage == 1, "a dead Flametongue's neighbours lose its buff");
@@ -54,5 +56,29 @@ internal static class OwnAuraOngoingEnchantProof
         Check(((Minion)copy.IdEntityDic[left.Id]).AttackDamage == 1 && ((Minion)copy.IdEntityDic[right.Id]).AttackDamage == 1,
             "in a clone, the dead Flametongue's neighbours lose its buff");
         Console.WriteLine("PASS own aura + ongoing enchant: Flametongue keeps its aura through Thunder Bluff Valiant's buff");
+    }
+
+    private static void TransformAdjacentAura()
+    {
+        foreach (bool history in new[] { false, true })
+        {
+            var game = HeraldProof.New(CardClass.SHAMAN).CloneExact(history: history);
+            var p = game.Player1;
+            var left = Summon(p, "CS2_231");
+            var soldier = Summon(p, "CATA_565t");
+            var right = Summon(p, "CS2_231");
+            var old = soldier.OngoingEffect;
+            var wolf = (Minion)Generic.ChangeEntityBlock(p, soldier, Cards.FromId("CORE_EX1_162"), true);
+            game.DeathProcessingAndAuraUpdate();
+            Check(wolf == soldier && old is AdjacentAura && wolf.OngoingEffect is AdjacentAura
+                && wolf.OngoingEffect != old && p.BoardZone.AdjacentAuras.Single() == wolf.OngoingEffect,
+                "an in-place transform keeps the replacement aura after the old one is removed");
+            Check(left.AttackDamage == 2 && right.AttackDamage == 2, "only the new aura applies");
+            Kill(game, wolf);
+            Check(left.AttackDamage == 1 && right.AttackDamage == 1 && !game.Auras.OfType<AdjacentAura>().Any()
+                && p.BoardZone.AdjacentAuras.Count == 0, "the transformed wolf leaves no buffs or aura on death");
+            Kill(game, left);
+            Kill(game, right);
+        }
     }
 }

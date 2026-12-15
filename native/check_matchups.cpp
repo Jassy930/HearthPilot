@@ -1,4 +1,7 @@
 #include <simdjson.h>
+#ifdef WITH_ZSTD
+#include "rollout_zstd.h"
+#endif
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -16,6 +19,145 @@ static void require(bool ok, const char* message) {
     if (!ok) throw invalid_argument(message);
 }
 
+static void features(element values, size_t width) {
+    auto xs = values.get_array().value();
+    require(xs.size() == width, "Wrong feature width");
+    for (element x : xs) require(x.is_number(), "Invalid feature");
+}
+
+static void public_card(element id) {
+    require(id.get_string().value() != "JAIL_EVENT_100t", "Watfin answer in model input");
+}
+
+static void counts(element cards, bool privileged = false) {
+    for (element c : cards.get_array()) {
+        require(c["Id"].is_string() && c["Count"].get_uint64().value() > 0, "Invalid card counts");
+        if (!privileged) public_card(c["Id"]);
+    }
+}
+
+// AutoOpening 没有游标，私有辅助标签只随正式采样的决策保存。
+static void training(element game) {
+    array<size_t, 2> lengths{};
+    auto steps = game["Steps"].get_array().value();
+    size_t i = 0;
+    for (auto name : {"EventsSeat1", "EventsSeat2"}) {
+        auto events = game[name].get_array().value();
+        lengths[i++] = events.size();
+        auto next = steps.begin();
+        size_t cursor = 0;
+        for (element e : events) {
+            require(e["Turn"].is_int64() && e["TurnStep"].is_int64() && e["EventType"].is_uint64() &&
+                    e["IsOwn"].is_bool() && e["TargetSide"].is_int64() &&
+                    e["SourceCardId"].is_string() && e["TargetCardId"].is_string(), "Invalid event");
+            public_card(e["SourceCardId"]);
+            public_card(e["TargetCardId"]);
+            features(e["Delta6"], 6);
+            auto kind = e["EventType"].get_uint64().value();
+            require(kind >= 1 && kind <= 13, "Invalid event type");
+            if (kind <= 11) {
+                require(next != steps.end(), "Extra action in event history");
+                element step = *next;
+                bool own = step["Seat"].get_uint64().value() == i;
+                auto chosen = step["Actions"].at(step["ChosenIdx"].get_uint64().value());
+                require(e["IsOwn"].get_bool().value() == own &&
+                        e["Turn"].get_int64().value() == step["Turn"].get_int64().value() &&
+                        chosen["ActionType"].get_uint64().value() == kind - 1 &&
+                        (!own || step["EventCursor"].get_uint64().value() == cursor), "Invalid decision cursor");
+                ++next;
+            }
+            ++cursor;
+        }
+        require(next == steps.end(), "Missing action in event history");
+    }
+    require(game["Turns"].get_uint64().value() > 0, "Invalid turn count");
+    for (string_view name : {"Turn0Samples", "EotSamples", "Steps"}) {
+        auto samples = game[name].get_array().value();
+        require(samples.size() > 0, "Empty training samples");
+        unsigned seats = 0;
+        for (element sample : samples) {
+            auto seat = sample["Seat"].get_uint64().value();
+            require(seat == 1 || seat == 2, "Invalid sample seat");
+            seats |= 1u << (seat - 1);
+            element state = sample["State"];
+            require(state["Turn"].is_int64(), "Missing state turn");
+            features(state["Dense128"], 128);
+            auto dense = state["Dense128"].get_array().value();
+            for (size_t k = 84; k < 89; ++k)
+                require(dense.at(k).get_double().value() == 0, "Unmasked opponent hand age");
+            require(dense.at(98).get_double().value() == 0, "Private Aya coin in model input");
+            counts(state["OwnDeck"]);
+            counts(state["OppPlayed"]);
+            auto tokens = state["Tokens"].get_array().value();
+            require(tokens.size() >= 2, "Missing hero tokens");
+            for (element t : tokens) {
+                require(t["CardId"].is_string() && t["Zone"].is_uint64() && t["Slot"].is_int64(), "Invalid token");
+                features(t["Attrs"], 44);
+                auto zone = t["Zone"].get_uint64().value();
+                string_view id = t["CardId"].get_string().value();
+                public_card(t["CardId"]);
+                if (zone == 7 && (id == "JAIL_504t" || id == "JAIL_504t2" || id == "JAIL_504t3"))
+                    require(t["Attrs"].get_array().at(4).get_double().value() == 0, "Private Aya coin in model input");
+                if (id == "MEND_046t" || id == "TIME_704t" || id == "BE_055t" || id == "EDR_454t" || id == "EDR_259e1") {
+                    auto attrs = t["Attrs"].get_array().value();
+                    auto zero = [&](size_t i) { return attrs.at(i).get_double().value() == 0; };
+                    if (zone == 3) require(zero(3) && zero(4), "Entity number in model input");
+                    if (zone == 4 || zone == 5) require(zero(41), "Entity number in model input");
+                    if ((zone == 6 || zone == 7) && id == "EDR_259e1") require(zero(8), "Entity number in model input");
+                }
+                if (zone == 6 || zone == 7) {
+                    bool pair = id == "BE_EVENT_103e";
+                    if (pair || id == "TLC_435e" || id == "TLC_442e" || id == "TLC_900e") {
+                        auto visible = [&](double x) {
+                            if (x == 0) return true;
+                            for (element h : tokens)
+                                if (h["Zone"].get_uint64().value() == 3 &&
+                                    abs(log1p(1. + h["Slot"].get_uint64().value()) - x) <= 1e-6) return true;
+                            return false;
+                        };
+                        auto attrs = t["Attrs"].get_array().value();
+                        double a = attrs.at(8).get_double().value(), b = attrs.at(9).get_double().value();
+                        require(zone == 6 && visible(a) && (pair ? (a == 0 || b - a > 2e-6) && visible(b) : b == 0),
+                                "Invalid private hand binding");
+                    }
+                }
+                auto ids = t["CompIds"], roles = t["CompRoles"];
+                if (!ids.error() || !roles.error()) {
+                    auto cards = ids.get_array().value(), kinds = roles.get_array().value();
+                    require(cards.size() == kinds.size() && cards.size() <= 6, "Invalid component counts");
+                    for (element id : cards) public_card(id);
+                    for (element role : kinds) {
+                        require(role.is_uint64(), "Invalid component role");
+                        if (zone == 5 || zone == 7)
+                            require(role.get_uint64().value() != 5, "Private stored spell on opponent");
+                    }
+                }
+            }
+            if (name == "Turn0Samples") continue;
+            require(sample["EventCursor"].get_uint64().value() <= lengths[seat - 1], "Invalid event cursor");
+            require(sample["Turn"].is_int64() && sample["OwnHp"].is_int64() && sample["OppHp"].is_int64(),
+                    "Missing turn or health");
+            if (name != "Steps") continue;
+            require(sample["OldLogProb"].is_number() && sample["OldValueProb"].is_number(), "Missing policy estimates");
+            for (element id : sample["OppHandIds"].get_array()) require(id.is_string(), "Invalid private card");
+            counts(sample["OppDeckCounts"], true);
+            for (element a : sample["Actions"].get_array()) {
+                for (auto key : {"SourceTokenIdx", "TargetTokenIdx"}) {
+                    auto idx = a[key].get_int64().value();
+                    require(idx >= -1 && idx <= int64_t(tokens.size()), "Invalid token index");
+                }
+                require(a["ActionType"].is_int64() && a["Position"].is_int64() && a["ChooseOne"].is_int64() &&
+                        a["SourceCardId"].is_string() && a["TargetCardId"].is_string() && a["HasTarget"].is_bool() &&
+                        a["TargetIsOwnHero"].is_bool() && a["TargetIsEnemyHero"].is_bool() &&
+                        a["IsMinionPlayWithBoard"].is_bool(), "Invalid action features");
+                public_card(a["SourceCardId"]);
+                public_card(a["TargetCardId"]);
+            }
+        }
+        if (name == "Turn0Samples") require(samples.size() == 2 && seats == 3, "Missing opening seat");
+    }
+}
+
 struct Check {
     int64_t first, groups;
     vector<pair<string_view, string_view>> pairs;
@@ -23,6 +165,7 @@ struct Check {
     set<string_view> primary, opponent;
     size_t games = 0, mirrors = 0, steps = 0, searched = 0, zero = 0;
     uint64_t search_visits = 0;
+    size_t mulligan_trials = 0;
 
     Check(element plan, int64_t k) : first(plan["First"].get_int64()), groups(k) {
         vector<string_view> labels;
@@ -48,6 +191,8 @@ struct Check {
     }
 
     void game(element g, int round) {
+        auto error = g["Error"];
+        require(error.error() == simdjson::NO_SUCH_FIELD || error.is_null(), "Game reported an error");
         int64_t seed = g["Seed"].get_int64(), seat = g["Seat"].get_int64();
         int64_t group = round < 0 ? g["GroupId"].get_int64().value() : round;
         uint64_t winner = g["Winner"].get_uint64();
@@ -61,6 +206,16 @@ struct Check {
         ++games;
         if (round >= 0) {
             require(g["Turns"].get_uint64().value() > 0 && g["Steps"].is_uint64(), "Invalid duel summary");
+            if (auto trial = g["MulliganTrial"]; trial.error() != simdjson::NO_SUCH_FIELD) {
+                require(trial["Seat"].get_int64().value() == (round == 0 ? seat : 3 - seat),
+                        "Wrong mulligan candidate seat");
+                auto cards = trial["Cards"].get_array().value(), kept = trial["Kept"].get_array().value();
+                require(cards.size() && cards.size() == kept.size(), "Invalid mulligan hand");
+                for (element c : cards) require(!c.get_string().value().empty() && c.get_string().value() != "GAME_005",
+                                                "Invalid mulligan card");
+                for (element b : kept) require(b.is_bool(), "Invalid mulligan choice");
+                ++mulligan_trials;
+            }
             return;
         }
         primary.insert(a);
@@ -136,7 +291,10 @@ struct Check {
         if (games != winners.size()) throw invalid_argument("Expected " + to_string(winners.size()) +
                                                        " games, got " + to_string(games));
         if (duel) {
-            cout << setprecision(17) << "{\"paired_seeds\":" << pairs.size() << ",\"primary\":";
+            require(!mulligan_trials || mulligan_trials == games, "Mixed full and mulligan-only duels");
+            cout << setprecision(17) << "{\"paired_seeds\":" << pairs.size();
+            if (mulligan_trials) cout << ",\"mulligan_only\":true";
+            cout << ",\"primary\":";
             report_rounds(0, 1);
             cout << ",\"opponent\":";
             report_rounds(1, 2);
@@ -158,8 +316,17 @@ struct Check {
 };
 
 int main(int argc, char** argv) try {
+#ifdef WITH_ZSTD
+    if (argc == 2 && string_view(argv[1]) == "--pack") {
+        ios::sync_with_stdio(false);
+        cin.tie(nullptr);
+        rollout::pack(cin, cout);
+        return 0;
+    }
+#endif
     int groups = 1;
     bool duel = argc >= 3 && string_view(argv[2]) == "--duel";
+    bool full = argc >= 3 && string_view(argv[2]) == "--training";
     int split = argc;
     if (duel) {
         groups = 2;
@@ -171,22 +338,30 @@ int main(int argc, char** argv) try {
         groups = value[0] - '0';
         argc -= 2;
     }
-    require(argc >= 3, "Usage: check_matchups PLAN.json ROLLOUT.jsonl... [--group-k N]");
+    require(argc >= (full ? 4 : 3), "Usage: check_matchups PLAN.json [--training] ROLLOUT.jsonl... [--group-k N]");
     // 牌组标签引用排表的解析缓冲区，轨迹另用一个解析器逐行读取。
     simdjson::dom::parser plan, rows;
     Check check(plan.load(argv[1]).value(), groups);
     string line;
     set<string_view> inputs;
-    for (int i = duel ? 3 : 2; i < argc; ++i) {
+    for (int i = duel || full ? 3 : 2; i < argc; ++i) {
         if (i == split) continue;
         if (duel) require(inputs.insert(argv[i]).second, "Repeated duel file");
         ifstream input(argv[i]);
         size_t number = 0;
         try {
-            while (getline(input, line)) {
+            auto game = [&] {
                 if (++number == 1 && line.starts_with("\xef\xbb\xbf")) line.erase(0, 3);
-                check.game(rows.parse(line).value(), duel ? int(i > split) : -1);
-            }
+                element g = rows.parse(line).value();
+                check.game(g, duel ? int(i > split) : -1);
+                if (full) training(g);
+            };
+#ifdef WITH_ZSTD
+            string_view name = argv[i];
+            if (name.ends_with(".zst") || name.ends_with(".zst.tmp")) rollout::unpack(input, line, game);
+            else
+#endif
+                while (getline(input, line)) game();
             require(input.eof() && !input.bad(), "Read error");
         } catch (const exception& e) {
             throw runtime_error(string(argv[i]) + ":" + to_string(number) + ": " + e.what());

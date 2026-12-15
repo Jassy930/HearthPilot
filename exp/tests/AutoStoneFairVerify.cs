@@ -1,4 +1,5 @@
 using System.Text.Json;
+using SabberStoneCore.Actions;
 using SabberStoneCore.Config;
 using SabberStoneCore.Enums;
 using SabberStoneCore.Model;
@@ -12,8 +13,17 @@ internal static partial class TurnValueExperiment
         FairMulligan();
         FairStartOfGame();
         FairHiddenShuffle();
+        FairHandBinding();
+        FairMapBinding();
+        FairCapturedSpell();
+        FairStoredComponents();
+        FairWatfinOffers();
+        FairAyaCoins();
         FairOpponentPlays();
         FairImportedHistory();
+        FairKnownResources();
+        FairAzshara();
+        FairBoardReturns();
         FairDeckChanges();
         FairCopySpells();
         FairNabSource();
@@ -149,6 +159,249 @@ internal static partial class TurnValueExperiment
             "A hidden shuffle changed the policy input.");
     }
 
+    private static void FairHandBinding()
+    {
+        const string binding = "BE_EVENT_103e";
+        var game = FairFixture(CardClass.WARLOCK);
+        var owner = game.CurrentPlayer;
+        owner.BaseMana = 10;
+        var fiend = Add(owner, "BE_EVENT_103", Zone.HAND);
+        var trace = FairTrace(game, privileged: true);
+        var before = owner.HandZone.Count - 1;
+        FairMove(game, trace, t => t.Source == fiend);
+        var effect = owner.AppliedEnchantments.Single(e => e.Card.Id == binding);
+        int a = effect[GameTag.TAG_SCRIPT_DATA_NUM_1], b = effect[GameTag.TAG_SCRIPT_DATA_NUM_2];
+        Require(owner.HandZone.Count == before + 2 && a == owner.HandZone[before].Id &&
+            b == owner.HandZone[before + 1].Id, "Treasure Fiend must still bind the actual draws.");
+
+        static void Check(Game game, AutoMatchTrace trace, int first, int second)
+        {
+            var opponent = SrbEncode(game, trace, 2).State;
+            Require(opponent.Tokens.All(t => t.CardId != binding), "Opponent received private hand binding.");
+            var own = SrbEncode(game, trace, 1).State.Tokens.Single(t => t.CardId == binding);
+            Require(own.Zone == 6 && own.Attrs[8] == AutoSignedLog(first) && own.Attrs[9] == AutoSignedLog(second),
+                "Owner must only receive current hand slots for the bound pair.");
+        }
+        Check(game, trace, before + 1, before + 2);
+        var copy = game.CloneExact();
+        var player = copy.Player1;
+        SabberStoneCore.Actions.Generic.DiscardBlock(player, player.HandZone[0]);
+        Check(copy, FairTrace(copy), before, before + 1);
+        SabberStoneCore.Actions.Generic.DiscardBlock(player, player.HandZone.Single(c => c.Id == b));
+        Check(copy, FairTrace(copy), 0, before);
+        Check(game, trace, before + 1, before + 2);
+        FairMove(game, trace, t => t.PlayerTaskType == PlayerTaskType.END_TURN);
+        FairMove(game, trace, t => t.PlayerTaskType == PlayerTaskType.END_TURN);
+        var recorded = trace.Steps.Last();
+        Require(recorded.OppHandIds.Length == before + 2 && recorded.State.Tokens.All(t => t.CardId != binding),
+            "Opponent hand labels must stay separate from policy inputs.");
+    }
+
+    private static void FairMapBinding()
+    {
+        foreach (var (id, hero) in new[] { ("TLC_435", CardClass.DEATHKNIGHT), ("TLC_442", CardClass.PALADIN),
+                                           ("TLC_900", CardClass.DEMONHUNTER) })
+        {
+            var game = FairFixture(hero);
+            var p = game.CurrentPlayer;
+            p.BaseMana = 10;
+            var map = Add(p, id, Zone.HAND);
+            var trace = FairTrace(game);
+            FairMove(game, trace, t => t.Source == map);
+            Require(p.Choice?.Choices.Count >= 2, $"{id}: expected a discovery.");
+            int chosen = p.Choice.Choices[1];
+            FairMove(game, trace, t => t is ChooseTask choice && choice.Choices.Contains(chosen));
+            var effect = p.AppliedEnchantments.Single(e => e.Card.Id == id + "e");
+            var own = SrbEncode(game, trace, 1).State.Tokens.Single(t => t.CardId == id + "e");
+            Require(p.HandZone.Last().Id == chosen && effect[GameTag.TAG_SCRIPT_DATA_NUM_1] == chosen &&
+                effect[GameTag.TAG_SCRIPT_DATA_NUM_2] > 0 && own.Zone == 6 &&
+                own.Attrs[8] == AutoSignedLog(p.HandZone.Count) && own.Attrs[9] == 0,
+                $"{id}: expected only the selected hand position.");
+            Require(SrbEncode(game, trace, 2).State.Tokens.All(t => t.CardId != id + "e"),
+                $"{id}: private choice exposed to opponent.");
+        }
+    }
+
+    private static void FairCapturedSpell()
+    {
+        var game = FairFixture(CardClass.DRUID);
+        var owner = game.CurrentPlayer;
+        owner.BaseMana = 10;
+        var spell = Add(owner, "CS2_029", Zone.HAND);
+        var ursol = Add(owner, "EDR_259", Zone.HAND);
+        var trace = FairTrace(game);
+        FairMove(game, trace, t => t.Source == ursol);
+        var aura = owner.SecretZone.Auras.Single(c => c.Card.Id == "EDR_259e1");
+        var stored = PayloadRules.Entries(aura, 1).Single();
+        int duration = aura[GameTag.TAG_SCRIPT_DATA_NUM_2];
+        Require(stored.Card.Id == spell.Card.Id && duration > 0, "Ursol must still capture the hand spell.");
+        foreach (var seat in new[] { 1, 2 })
+        {
+            var token = SrbEncode(game, trace, seat).State.Tokens.Single(t => t.CardId == aura.Card.Id);
+            Require(token.Attrs[8] == 0 && token.Attrs[9] == AutoSignedLog(duration),
+                "Ursol must only expose the public duration in script fields.");
+            Require((token.CompIds?.Contains(spell.Card.Id) == true) == (seat == 1),
+                "Only Ursol's owner can see the captured spell.");
+        }
+        Require(aura[GameTag.TAG_SCRIPT_DATA_NUM_1] == stored.Id, "Ursol lost the authoritative spell reference.");
+        foreach (var tag in new[] { GameTag.CREATOR, GameTag.DISPLAYED_CREATOR })
+        {
+            aura[tag] = stored.Id;
+            var token = SrbEncode(game, trace, 2).State.Tokens.Single(t => t.CardId == aura.Card.Id);
+            Require(token.CompIds?.Contains(stored.Card.Id) != true, "Hidden stored spell leaked through creator.");
+            aura[tag] = ursol.Id;
+            token = SrbEncode(game, trace, 2).State.Tokens.Single(t => t.CardId == aura.Card.Id);
+            Require(token.CompIds?.Contains(ursol.Card.Id) == true, "Public creator lost.");
+        }
+    }
+
+    private static void FairStoredComponents()
+    {
+        var game = FairFixture();
+        var owner = game.CurrentPlayer;
+        var hosts = new[] { "MEND_046t", "TIME_704t", "BE_055t", "EDR_454t" };
+        foreach (var id in hosts)
+        {
+            bool egg = id == "EDR_454t";
+            var host = Add(owner, id, egg ? Zone.PLAY : Zone.HAND);
+            var payload = PayloadRules.StoreCard(host, id == "BE_055t" ? PayloadRules.WeaponSpell : 1,
+                Cards.FromId(egg ? "EX1_043" : "CS2_005"), PayloadPolicy.Copy |
+                (egg ? PayloadPolicy.ShowAll : PayloadPolicy.ShowOwner));
+            host[GameTag.TAG_SCRIPT_DATA_NUM_1] = payload.Id;
+        }
+        var trace = FairTrace(game);
+        foreach (var seat in new[] { 1, 2 })
+        {
+            var tokens = SrbEncode(game, trace, seat).State.Tokens;
+            var egg = tokens.Single(t => t.CardId == "EDR_454t");
+            Require(egg.Attrs[41] == 0 && egg.CompIds.Contains("EX1_043"),
+                "Both players should see the stored Dragon without its entity number.");
+            if (seat == 2)
+                Require(!tokens.Any(t => t.CompIds?.Contains("CS2_005") == true), "Private stored spell exposed.");
+            else foreach (var id in hosts.Take(3))
+            {
+                var token = tokens.Single(t => t.CardId == id);
+                Require(token.Attrs[3] == 0 && token.Attrs[4] == 0 && token.CompIds.Contains("CS2_005"),
+                    $"{id}: expected the spell identity without its entity number.");
+            }
+        }
+    }
+
+    private static void FairWatfinOffers()
+    {
+        var seen = new HashSet<string>();
+        for (int seed = 1; seed <= 120 && seen.Count < 5; seed++)
+        {
+            var game = FairFixture();
+            var owner = game.CurrentPlayer;
+            owner.BaseMana = 10;
+            var source = (Minion)Add(owner, "JAIL_EVENT_100", Zone.HAND);
+            var trace = FairTrace(game);
+            game.SetRandomSeed(seed);
+            FairMove(game, trace, t => t.Source == source);
+            var chosen = owner.Choice.Choices.Select(i => game.IdEntityDic[i]).Single(e => e.Card.Id == "JAIL_EVENT_100t");
+            var card = chosen.Card;
+            var original = Cards.FromAssetId(card[GameTag.MODULAR_ENTITY_PART_1]);
+            if (!seen.Add(card.Cost != original.Cost ? "cost" : card.ATK != original.ATK ? "attack" :
+                card.Health != original.Health ? "health" : card.Name != original.Name ? "name" : "race")) continue;
+            var copy = game.CloneExact();
+            DiscoverRealRules.RedactSuspiciousOffers(copy);
+            var expected = SrbEncode(copy, FairTrace(copy), 1).State.Tokens.Where(t => t.Zone == 8);
+            var offers = SrbEncode(game, trace, 1).State.Tokens.Where(t => t.Zone == 8).ToArray();
+            Require(offers.Length == 3 && JsonSerializer.Serialize(offers, AutoJson) == JsonSerializer.Serialize(expected, AutoJson),
+                "Watfin offers must match the visible definitions without the answer marker.");
+            FairMove(game, trace, t => t is ChooseTask choice && choice.Choices.Contains(chosen.Id));
+            var step = trace.Steps.Last();
+            var action = step.Actions[step.ChosenIdx];
+            Require(action.TargetCardId == original.Id && step.State.Tokens[action.TargetTokenIdx - 1].CardId == original.Id &&
+                trace.Log(1).Recent().Last().TargetCardId == original.Id && trace.Log(2).Recent().Last().TargetCardId == "",
+                "Watfin must not disclose the answer through actions or public events.");
+            Require(chosen.Card.Id == "JAIL_EVENT_100t" && source.AttackDamage == 4 && owner.HandZone.Contains(chosen),
+                "Projecting Watfin must preserve the authoritative reward and card.");
+            var hand = SrbEncode(game, trace, 1).State.Tokens.Last(t => t.Zone == 3);
+            Require(hand.CardId == original.Id && hand.Attrs[31] == 0 && !AutoHasParts(hand.CompRoles),
+                "Watfin's chosen card should retain its public identity in hand.");
+            var shuffled = game.CloneExact(history: true);
+            var player = shuffled.CurrentPlayer;
+            var ledger = OwnDeckLedger.Observe(shuffled, player, null);
+            int before = ledger.Known(shuffled, player).GetValueOrDefault(original.Id);
+            var returned = shuffled.IdEntityDic[chosen.Id];
+            Generic.ShuffleIntoDeck(player, player.Hero, player.HandZone.Remove(returned));
+            ledger = OwnDeckLedger.Observe(shuffled, player, ledger);
+            var deck = ledger.Known(shuffled, player);
+            Require(!deck.ContainsKey(WatfinAnswer) && deck.GetValueOrDefault(original.Id) == before + 1,
+                "A shuffled Watfin card must be tracked by its visible definition.");
+            Generic.Draw(player, returned);
+            var after = OwnDeckLedger.Observe(shuffled, player, ledger).Known(shuffled, player);
+            Require(!after.ContainsKey(WatfinAnswer) && after.GetValueOrDefault(original.Id) == before,
+                "Drawing the card must remove the visible definition.");
+            owner.HandZone.Remove(chosen);
+            Generic.SummonBlock(game, (Minion)chosen, -1, null);
+            foreach (var seat in new[] { 1, 2 })
+            {
+                var token = SrbEncode(game, trace, seat).State.Tokens.Single(t =>
+                    t.Zone == (seat == 1 ? 4 : 5) && t.CardId == original.Id);
+                Require(!AutoHasParts(token.CompRoles), "Watfin answer leaked through a board component.");
+            }
+            var holder = Add(owner, "CAP_805t", Zone.HAND);
+            Enchantment.GetInstance(owner, source, holder, Cards.FromId("CAP_805e")).CapturedCard = card;
+            var held = SrbEncode(game, trace, 1).State.Tokens.Single(t => t.CardId == "CAP_805t");
+            Require(held.CompIds[0] == original.Id && held.CompRoles[0] == CompHeldMinion &&
+                !held.CompIds.Contains(WatfinAnswer), "Captured minion must retain only its visible identity.");
+        }
+        Require(seen.Count == 5, "Missing Watfin mutations.");
+    }
+
+    private static void FairAyaCoins()
+    {
+        string[] deck = ["JAIL_504", .. Enumerable.Repeat("CS2_182", 29)];
+        var ordinary = Enumerable.Repeat("CS2_182", 30).ToArray();
+        foreach (bool firstAya in new[] { false, true })
+        foreach (bool secondAya in new[] { false, true })
+        {
+            var opening = FairFixture(CardClass.ROGUE, firstAya ? deck : ordinary, secondAya ? deck : ordinary,
+                mulligan: true);
+            int first = firstAya && !secondAya ? 2 : 1;
+            Require(FairTrace(opening).FirstSeat == first && Seat(opening, first)[GameTag.FIRST_PLAYER] == 1 &&
+                Seat(opening, 3 - first)[GameTag.FIRST_PLAYER] == 0, "Missing or duplicated starting seat.");
+            Require(Seat(opening, first).HandZone.Count == 3 && Seat(opening, 3 - first).HandZone.Count == 5 &&
+                Seat(opening, 3 - first).HandZone.Count(c => c.Card.Id == "GAME_005") == 1,
+                "Aya must preserve the opening hand and second player's Coin.");
+            opening.FirstPlayer = Seat(opening, 3 - first);
+            Require(opening.FirstPlayer.PlayerId == 3 - first && Seat(opening, first)[GameTag.FIRST_PLAYER] == 0,
+                "Installing a live first player must replace the placeholder opening.");
+        }
+        string baseline = null;
+        foreach (string coin in new[] { "JAIL_504t", "JAIL_504t2", "JAIL_504t3" })
+        {
+            var game = FairFixture(CardClass.ROGUE);
+            var owner = game.CurrentPlayer;
+            owner.BaseMana = 10;
+            var aya = Add(owner, "JAIL_504", Zone.HAND);
+            var trace = FairTrace(game, privileged: true);
+            FairMove(game, trace, t => t.Source == aya);
+            int id = owner.Choice.Choices.Single(n => game.IdEntityDic[n].Card.Id == coin);
+            FairMove(game, trace, t => t is ChooseTask task && task.Choices.Contains(id));
+            int dbf = Cards.FromId(coin).AssetId;
+            var own = SrbEncode(game, trace, 1).State;
+            Require(own.Dense128[96] == MetaSearchNet.EncodeCoinReplacement(dbf) &&
+                own.Tokens.Any(t => t.Zone == 6 && t.CardId == coin) && owner.HandZone.Count(c => c.Card.Id == coin) == 3,
+                "Aya owner lost their coin policy.");
+            var enemy = SrbEncode(game, trace, 2).State;
+            Require(enemy.Dense128[98] == 0 && !enemy.Tokens.Any(t => t.Zone == 7 && t.CardId == coin),
+                "Private Aya choice in the other seat's dense or effect tokens.");
+            string view = JsonSerializer.Serialize(enemy, AutoJson);
+            baseline ??= view;
+            Require(view == baseline, "Opponent could distinguish private Aya choices.");
+            var root = SrbFair(game, 2, 37, trace.Ledger(2));
+            Require(root.FingerprintGame.Player1[PayloadRules.CoinReplacement] == 0 &&
+                !root.Facts.Opponent.PublicTags.ContainsKey(PayloadRules.CoinReplacement) &&
+                owner[PayloadRules.CoinReplacement] == dbf, "Aya leaked to a search clone or changed the real game.");
+            FairMove(game, trace, t => t.Source?.Card.Id == coin);
+            Require(trace.Log(2).Recent().Last().SourceCardId == coin, "Playing the coin must reveal its identity.");
+        }
+    }
+
     private static void FairOpponentPlays()
     {
         static string Observe(string id, bool secret)
@@ -164,7 +417,7 @@ internal static partial class TurnValueExperiment
             Require(history.Length == 2 && !history[0].IsOwn && history[0].SourceCardId == (secret ? "UNKNOWN_SECRET" : id),
                 "Opponent action visibility is wrong.");
             Require(secret ? state.OppPlayed.Length == 0 : state.OppPlayed.SequenceEqual([new CountAtom(id, 1)]),
-                "Opponent posterior must include only visible plays from the starting deck.");
+                "Opponent posterior must include only visible plays.");
             FairMove(game, trace, t => t.PlayerTaskType == PlayerTaskType.END_TURN);
             var step = trace.Steps.Last();
             Require(step.OppHandIds.Contains(id) && step.OppDeckCounts.Single().Id == id &&
@@ -176,6 +429,25 @@ internal static partial class TurnValueExperiment
         Require(Observe("EX1_287", true) == Observe("EX1_289", true),
             "Two unrevealed Mage secrets produced different public states or histories.");
         Observe("CS2_182", false);
+
+        var game = FairFixture();
+        var p = game.CurrentPlayer;
+        p.BaseMana = 10;
+        var trace = FairTrace(game);
+        var first = p.HandZone.First();
+        FairMove(game, trace, t => t.Source == first);
+        var before = SrbEncode(game, trace, 2).State;
+        p.HandZone.Add(p.BoardZone.Remove((Minion)first));
+        trace.BeforeDecision(game);
+        var after = SrbEncode(game, trace, 2).State;
+        Require(before.OppPlayed.SequenceEqual([new CountAtom("CS2_182", 1)]) &&
+            before.OppPlayed.SequenceEqual(after.OppPlayed) && before.Dense128[95] == after.Dense128[95],
+            "A private return changed public play evidence.");
+        var fork = trace.ForkReplay();
+        FairMove(game, trace, t => t.Source == first);
+        Require(SrbEncode(game, trace, 2).State.OppPlayed.SequenceEqual([new CountAtom("CS2_182", 2)]) &&
+            SrbEncode(game, fork, 2).State.OppPlayed.SequenceEqual(before.OppPlayed),
+            "A replayed card must count only in the branch where it was played.");
     }
 
     private static void FairImportedHistory()
@@ -208,6 +480,175 @@ internal static partial class TurnValueExperiment
         Require(prefix.Length == 3 && imported.TurnStep == 3 && prefix[0].TargetCardId == "CS2_029" &&
             prefix[1].TargetCardId == "" && prefix[1].SourceCardId == "TLC_446t1" &&
             prefix[2].TargetCardId == "CS2_182", "Future history displaced the prefix or target masking crossed seats.");
+
+        var visible = action with { EventType = 1, IsOwn = true };
+        var log = new AutoEventLog(1);
+        log.SeedHistory(Enumerable.Repeat(visible, 256).Concat([
+            action with { EventType = 5 }, action with { EventType = 8 }, action with { EventType = 10 }, future
+        ]), game.Turn);
+        var reversed = AutoMatchTrace.ForTruncatedRollout(game, 37, 1, log, null, trace.Brain).Log(2);
+        Require(log.OpponentPlays.Length == 0 && reversed.OpponentPlays.Length == 256,
+            "The 256-event history window truncated full-game play counts.");
+        var branch = new AutoEventLog(1).Clone();
+        branch.AddStartOfGame(2, "REV_018", 0);
+        branch.SeedHistory(new[] { "UNKNOWN", "INVALID", "EX1_287", "COIN_01", "GAME_005" }
+            .Select(id => visible with { IsOwn = false, SourceCardId = id }), game.Turn);
+        Require(branch.OpponentPlays.SequenceEqual(["GAME_005", "GAME_005"]),
+            "Imported actions leaked unknown cards or discarded repeated plays.");
+        branch.SeedHistory([visible], game.Turn);
+        Require(branch.OpponentPlays.Length == 0, "Replacing history retained stale play counts.");
+        foreach (var history in new[] { log, reversed, reversed.CloneForSampledReply(log) })
+        {
+            int code = history == log ? 17 : 1;
+            var (counts, window) = history.PublicContext();
+            Require(history.Count == 259 && history.Recent().Length == 256 && counts[code] == 256 &&
+                window.Length == 256 && window.All(e => (e & 31) == code),
+                "A private or future event displaced a public event when changing seats.");
+        }
+    }
+
+    private static void FairKnownResources()
+    {
+        static void Verify(Game game, AutoMatchTrace trace, int seat, string[] expected, string position)
+        {
+            var p = Seat(game, seat);
+            var known = AutoCounts(expected);
+            var ledger = trace.Ledger(seat);
+            Require(EncodeOwnDeck(ledger.Known(game, p)).SequenceEqual(known), $"OwnDeck {position} {seat}.");
+            foreach (int seed in new[] { 37, 53 })
+            {
+                var view = SrbFair(game, seat, seed, ledger);
+                Require(EncodeOwnDeck(view.Facts.OwnDeckKnowledge).SequenceEqual(known), $"Fair OwnDeck {position} {seat} {seed}.");
+            }
+        }
+
+        string[] initial = ["CS2_182", "CS2_182", "CS2_182", "CS2_182", "CS2_029", "CS2_004", "CS2_231", "CS2_231"];
+        var game = FairFixture(own: [.. initial, "TIME_875t", "TIME_020"], enemy: initial, mulligan: true);
+        var trace = FairTrace(game, opening: true);
+        for (int seat = 2; seat >= 1; seat--)
+            FairMove(game, trace, t => t.Controller.PlayerId == seat && t is ChooseTask c && c.Choices.Count == 0);
+        foreach (int seat in new[] { 1, 2 })
+        {
+            var rest = initial.ToList();
+            if (seat == 2) rest.Add("TIME_875t");
+            foreach (var card in Seat(game, seat).HandZone) rest.Remove(card.Card.Id);
+            Verify(game, trace, seat, rest.ToArray(), "public opening move");
+            Require(trace.Openings.Single(s => s.Seat == seat).State.OwnDeck.SequenceEqual(AutoCounts(rest)),
+                "Start-of-game transfers must precede opening features.");
+        }
+
+        foreach (string[] opening in new string[][] {
+            ["JAIL_384", "TIME_875t", "TIME_020", .. initial],
+            ["CATA_EVENT_110", .. initial],
+            [.. initial, "CATA_EVENT_110", "JAIL_384"]
+        })
+        {
+            game = FairFixture(own: opening, enemy: ["JAIL_384", .. initial]);
+            trace = FairTrace(game);
+            foreach (int seat in new[] { 1, 2 })
+                Verify(game, trace, seat, Seat(game, seat).DeckZone.Select(p => p.Card.Id).ToArray(), "opening copies");
+        }
+
+        game = FairFixture(CardClass.DRUID, initial);
+        var player = game.Player1;
+        player.BaseMana = 10;
+        var source = Add(player, "TIME_701", Zone.HAND);
+        trace = FairTrace(game);
+        FairMove(game, trace, task => task.Source == source);
+        int pick = player.Choice.Choices[0];
+        var expected = initial.Skip(4).ToList();
+        expected.Remove(game.IdEntityDic[pick].Card.Id);
+        FairMove(game, trace, t => t is ChooseTask choice && choice.Choices.Contains(pick));
+        Verify(game, trace, 1, expected.ToArray(), "rejected cards stay in deck");
+
+        game = FairFixture(own: initial);
+        player = game.Player1;
+        trace = FairTrace(game);
+        player.DeckZone.Remove(player.DeckZone[0]);
+        trace.BeforeDecision(game);
+        Verify(game, trace, 1, ["CS2_231"], "one unseen removal");
+        Require(trace.Ledger(1).Sample(game, player, 37).Values.Sum() == 3,
+            "A sampled search world must still allocate all remaining slots.");
+    }
+
+    private static void FairAzshara()
+    {
+        foreach (int option in new[] { 1, 2 })
+        foreach (bool both in new[] { false, true })
+        {
+            string keep = option == 1 ? "TIME_211t2" : "TIME_211t1";
+            string destroy = option == 1 ? "TIME_211t1" : "TIME_211t2";
+            var deck = Enumerable.Repeat("CS2_182", 8).Append(keep).ToList();
+            if (both) deck.Add(destroy);
+            var game = FairFixture(CardClass.DRUID, deck.ToArray());
+            var p = game.CurrentPlayer;
+            p.BaseMana = 10;
+            var source = Add(p, "TIME_211", Zone.HAND);
+            var trace = FairTrace(game);
+            bool Play(PlayerTask task) => task.Source == source && task.ChooseOne == option;
+            var move = BotAction.From(Legal(game, 0).First(Play));
+            var root = SrbFair(game, 1, 37, trace.Ledger(1));
+            var branch = root.ApplyLegal(move);
+            var consumed = SrbFair(game, 1, 53, trace.Ledger(1)).ApplyConsumable(move, true);
+            FairMove(game, trace, Play);
+            var expected = AutoCounts(Enumerable.Repeat("CS2_182", 4).Append(keep + "t"));
+            Require(AutoCounts(p.DeckZone.Select(c => c.Card.Id)).SequenceEqual(expected), "Azshara fixture.");
+            Require(SrbEncode(game, trace, 1).State.OwnDeck.SequenceEqual(expected), "Azshara live deck.");
+            foreach (var view in new[] { branch, consumed })
+                Require(EncodeOwnDeck(view.Facts.OwnDeckKnowledge).SequenceEqual(expected), "Azshara search deck.");
+            Require(root.Facts.OwnDeckKnowledge.ContainsKey(keep), "Azshara mutated the search root.");
+        }
+    }
+
+    private static void FairBoardReturns()
+    {
+        bool transferred = false, retained = false;
+        foreach (int seed in new[] { 11, 2, 17, 31 })
+        {
+            var game = FairFixture(CardClass.DRUID);
+            var p = game.CurrentPlayer;
+            p.BaseMana = 10;
+            var old = Add(p.Opponent, "BE_349t", Zone.PLAY);
+            Add(p, "CS2_231", Zone.PLAY);
+            var source = Add(p, seed is 2 or 11 ? "EDR_232" : "MEND_046t", Zone.HAND);
+            if (source.Card.Id == "MEND_046t") PayloadRules.StoreCard(source, 1, Cards.FromId("EDR_232"));
+            var trace = FairTrace(game);
+            var changed = Generic.ChangeEntityBlock(p.Opponent, old, Cards.FromId("EDR_844"), true);
+            trace.BeforeDecision(game);
+            game.SetRandomSeed(seed);
+            bool Play(PlayerTask t) => t.Source == source;
+            var move = BotAction.From(Legal(game, 0).First(Play));
+            var root = SrbFair(game, 1, seed, trace.Ledger(1));
+            var branch = root.ApplyLegal(move);
+            var consumed = SrbFair(game, 1, seed, trace.Ledger(1)).ApplyConsumable(move, true);
+            FairMove(game, trace, Play);
+            transferred |= changed.Controller == p;
+            retained |= changed.Controller == p.Opponent;
+            foreach (int seat in new[] { 1, 2 })
+            {
+                var player = Seat(game, seat);
+                var expected = AutoCounts(player.DeckZone.Select(c => c.Card.Id));
+                Require(SrbEncode(game, trace, seat).State.OwnDeck.SequenceEqual(expected),
+                    $"Typhoon after transform, live seat {seat}, seed {seed}.");
+                var rebuilt = SrbFair(game, seat, seed, trace.Ledger(seat));
+                Require(EncodeOwnDeck(rebuilt.Facts.OwnDeckKnowledge).SequenceEqual(expected),
+                    $"Typhoon after transform, rebuilt seat {seat}, seed {seed}.");
+            }
+            foreach (var view in new[] { branch, consumed })
+            {
+                var expected = AutoCounts(view.FingerprintGame.Player1.DeckZone.Select(c => c.Card.Id));
+                Require(EncodeOwnDeck(view.Facts.OwnDeckKnowledge).SequenceEqual(expected),
+                    $"Typhoon after transform, search seed {seed}.");
+            }
+            Require(root.Facts.OwnDeckKnowledge.Count == 1, "Typhoon changed root.");
+            var owner = changed.Controller;
+            Require(changed.Card.Id == "EDR_844" && changed.Zone == owner.DeckZone, "Expected transformed board return.");
+            Generic.Draw(owner, changed);
+            trace.BeforeDecision(game);
+            Require(!trace.Ledger(owner.PlayerId).Known(game, owner).ContainsKey("EDR_844"),
+                "Drawing a transformed return must remove its visible definition.");
+        }
+        Require(transferred && retained, "Typhoon must test both owners.");
     }
 
     private static void FairDeckChanges()
@@ -410,6 +851,9 @@ internal static partial class TurnValueExperiment
         var result = policy.ChooseGumbelSearch(game, choices, 0, new float[choices.Length], false, false);
         Require(result.Visits.Sum() == 16 && targets.SetEquals([1, 2]) && log.Count == 257,
             "Both targets must be searched without mutating the root log.");
+        var expired = policy.ChooseGumbelSearch(game, choices, 0, new float[choices.Length], false, false, deadline: 1);
+        Require(expired.Chosen == -1 && expired.Visits.Sum() == 0 && policy.StoppedForTime && log.Count == 257,
+            "Expired Gumbel search should fall back to the root policy.");
 
         var fork = trace.ForkReplay();
         var own = fork.ForkReplay();
@@ -421,6 +865,10 @@ internal static partial class TurnValueExperiment
         foreach (var branch in new[] { trace, fork, own })
         {
             var events = branch.Log(1);
+            var (counts, window) = events.PublicContext();
+            int code = 16 + (branch == trace ? AutoEnd + 1 : AutoPlay + 1);
+            Require(counts.Sum() == 1 && counts[code] == 1 && window.Length == 1 && (window[0] & 31) == code,
+                "Forked public history crossed branches or included opening triggers.");
             Require(events.Count == 258 && events.Recent().Length == 256 && events.All().Take(257)
                 .All(e => e.EventType == AutoStartOfGameEventType) && branch.Steps.Single().EventCursor == 257,
                 "Branch lost its prefix or included a future action at the decision cursor.");

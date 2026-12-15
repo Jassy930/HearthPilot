@@ -45,6 +45,7 @@ dist/
 *.npz
 *.jsonl
 *.jsonl.gz
+*.jsonl.zst
 *.tar.gz
 card_text_emb_256.json
 .duel-parts/

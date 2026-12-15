@@ -72,7 +72,7 @@ internal static partial class TurnValueExperiment
     {
         var cards = new SrbRenderCards();
         var startView = SrbFair(position.Game, root.Seat, Salt(root.Seed, root.StepIndex, 0), position.Trace.Ledger(root.Seat));
-        var start = SrbRenderSnapshot(startView, root.Seat, cards);
+        var start = SrbRenderSnapshot(startView, root.Seat, cards, position.Trace.Log(root.Seat));
         var recent = position.Trace.Log(root.Seat).Recent().TakeLast(16).Select(ev =>
         {
             // Opening deck effects and private-zone targets lack visibility metadata in the event log.
@@ -121,10 +121,10 @@ internal static partial class TurnValueExperiment
         // FairBotState.Create accepts completed games and masks their hidden zones too.
         var view = SrbFair(endpoint.Game, root.Seat, Salt(root.Seed, root.StepIndex, 100 + candidate.CandId),
             endpoint.Trace.Ledger(root.Seat));
-        return SrbRenderSnapshot(view, root.Seat, cards);
+        return SrbRenderSnapshot(view, root.Seat, cards, endpoint.Trace.Log(root.Seat));
     }
 
-    private static SrbRenderedState SrbRenderSnapshot(FairBotState view, int seat, SrbRenderCards cards)
+    private static SrbRenderedState SrbRenderSnapshot(FairBotState view, int seat, SrbRenderCards cards, AutoEventLog log)
     {
         var facts = view.Facts;
         var game = view.FingerprintGame;
@@ -159,7 +159,7 @@ internal static partial class TurnValueExperiment
                 Weapon = WeaponState(opp.Weapon, oppCtrl, isOwn: false),
                 Board = BoardState(opp, oppCtrl, isOwn: false), Locations = Locations(opp), Quests = Quests(opp),
                 Auras = Auras(opp), Effects = Effects(opp),
-                PubliclyPlayedCards = AutoCounts(AutoPublicPlays(game, ownCtrl))
+                PubliclyPlayedCards = AutoCounts(log.OpponentPlays)
                     .Select(card => cards.Count(card.Id, card.Count)).ToArray()
             });
 
@@ -461,7 +461,7 @@ internal static partial class TurnValueExperiment
                         !deck.Main.Select(card => card.Id).Order(StringComparer.Ordinal).SequenceEqual(originalDeckIds))
                 };
                 var view = SrbFair(changed.Game, root.Seat, Salt(root.Seed, root.StepIndex, 0), changed.Trace.Ledger(root.Seat));
-                var changedStart = SrbRenderSnapshot(view, root.Seat, new SrbRenderCards());
+                var changedStart = SrbRenderSnapshot(view, root.Seat, new SrbRenderCards(), changed.Trace.Log(root.Seat));
                 string startDifference = SrbRenderStateDifference(original.StartState, changedStart);
                 if (startDifference == null)
                     Interlocked.Increment(ref startIdentical);

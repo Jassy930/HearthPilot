@@ -192,20 +192,91 @@ internal static class ClientWireTest
                 "A node reused card indices from another vocabulary.");
 #endif
         }
+#if ENGINE_SOURCE
+        using (var server = new WireServer(true, "none", deckContext: true))
+        using (var client = Client(server))
+        {
+            ExpectInvalid(() => Eval(client, (1f, History(), 2)));
+            var log = new AutoEventLog(1);
+            log.SeedHistory([History(1)[0], History(5)[0], History(8)[0], History(10)[0]], 2);
+            var branch = log.Clone();
+            for (int i = 0; i < 257; i++) branch.AddStartOfGame(2, "TEST", 0);
+            var child = branch.Clone();
+            branch.AddStartOfGame(2, "TEST", 0);
+            log.AddStartOfGame(1, "TEST", 0);
+            var counts = child.VisibleCounts();
+            Check(counts[17] == 1 && counts[12] == 257 && counts.Sum() == 258,
+                "Public counts must use only the complete branch prefix.");
+            AutoState DeckState(int copies, AutoEventLog events) =>
+                State(1) with { StartingCards = [1, copies, 0, 1], EventCounts = events.VisibleCounts() };
+            var states = new[] { DeckState(1, child), DeckState(2, child), DeckState(1, branch), DeckState(1, child) };
+            for (int i = 0; i < 2; i++)
+                client.EvaluateSteps(states, states.Select(_ => History()).ToArray(), states.Select(_ => Actions(2)).ToArray());
+            var sent = server.Batches.Single();
+            Check(sent.Length == 3 && BitConverter.ToInt32(sent[1].WithoutEvents, 8) == 2 &&
+                BitConverter.ToInt32(sent[2].WithoutEvents, 20 + 12 * 4) == 258,
+                "Step cache mixed starting decks or public counts.");
+        }
+        using (var server = new WireServer(true, "public", deckContext: true, publicHistory: "recent"))
+        using (var client = Client(server))
+        {
+            AutoState PublicState(IEnumerable<AutoEvent> events)
+            {
+                var log = new AutoEventLog(1);
+                log.SeedHistory(events, 2);
+                var (counts, window) = log.PublicContext();
+                return State(1) with { StartingCards = [1, 1, 0, 1], EventCounts = counts, PublicEvents = window };
+            }
+            var a = History(1)[0];
+            var b = History(2)[0] with { IsOwn = false };
+            var states = new[] { PublicState([a, b]), PublicState([b, a]), PublicState([a, History(8)[0], b]) };
+            var longPrefix = Enumerable.Repeat(a, 255).Append(b);
+            var extended = PublicState(longPrefix.Concat([History(5)[0], History(8)[0], History(10)[0]]));
+            Check(extended.PublicEvents.Length == 256 && extended.EventCounts[17] == 255 &&
+                extended.PublicEvents.SequenceEqual(PublicState(longPrefix).PublicEvents),
+                "A private action displaced a public event.");
+            var branch = new AutoEventLog(1);
+            branch.SeedHistory(longPrefix, 2);
+            var child = branch.Clone();
+            branch.AddStartOfGame(1, "TEST", 0);
+            child.AddStartOfGame(2, "TEST", 0);
+            var (counts, window) = child.PublicContext();
+            Check(counts.SequenceEqual(extended.EventCounts) && window.SequenceEqual(extended.PublicEvents) &&
+                branch.PublicContext().Window.SequenceEqual(window), "Unverified opening trigger affected a public prefix.");
+            ExpectInvalid(() => client.EvaluateSteps([states[0] with { PublicEvents = null }], [History()], [Actions(2)]));
+            client.EvaluateSteps(states, states.Select(_ => History()).ToArray(), states.Select(_ => Actions(2)).ToArray());
+            var rows = server.Batches.Single();
+            var bytes = rows[0].History;
+            Check(rows.Length == 3 && rows.All(r => r.Events == 2) &&
+                rows[0].WithoutEvents.SequenceEqual(rows[1].WithoutEvents) &&
+                bytes.SequenceEqual(rows[2].History) && !bytes.SequenceEqual(rows[1].History),
+                "Public order was lost, private action exposed or cache reused across histories.");
+            Check(bytes.Take(16).All(b => b == 0) && bytes.Skip(26).All(b => b == 0) &&
+                bytes[16..26].SequenceEqual(new byte[] { 1, 1, 0, 0, 2, 2, 0, 0, 0, 2 }),
+                "Public wire must only convey event type, owner and turn.");
+        }
+        using (var server = new WireServer(true, "none", deckContext: true, publicHistory: "recent"))
+        using (var client = Client(server))
+            ExpectInvalid(() => _ = client.UsesPublicHistory);
+        using (var server = new WireServer(true, "public", deckContext: true, publicHistory: "public_counts"))
+        using (var client = Client(server))
+            Check(client.UsesPublicHistory, "Public count control did not use the public wire.");
+#endif
         Console.WriteLine("Client wire self-test passed.");
     }
 }
 
 sealed class WireServer : IDisposable
 {
-    internal sealed record Row(int Events, byte[] WithoutEvents);
+    internal sealed record Row(int Events, byte[] WithoutEvents, byte[] History);
     private readonly TcpListener listener = new(IPAddress.Loopback, 0);
     private readonly Task run;
     public int Port => ((IPEndPoint)listener.LocalEndpoint).Port;
     public ConcurrentQueue<Row[]> Batches { get; } = new();
     public volatile bool RejectNext;
 
-    public WireServer(JsonNode? fixedWeights, JsonNode? mode, bool alternate = false)
+    public WireServer(JsonNode? fixedWeights, JsonNode? mode, bool alternate = false, bool deckContext = false,
+        string? publicHistory = null)
     {
         var vocab = new JsonObject
         {
@@ -214,11 +285,13 @@ sealed class WireServer : IDisposable
         };
         if (fixedWeights != null) vocab["static_weights"] = fixedWeights;
         if (mode != null) vocab["history_mode"] = mode;
+        if (deckContext) vocab["use_deck_context"] = true;
+        if (publicHistory != null) vocab["public_history"] = publicHistory;
         listener.Start();
-        run = Task.Run(() => Serve(vocab));
+        run = Task.Run(() => Serve(vocab, deckContext));
     }
 
-    private void Serve(JsonObject vocab)
+    private void Serve(JsonObject vocab, bool deckContext)
     {
         using var client = listener.AcceptTcpClient();
         client.NoDelay = true;
@@ -238,13 +311,18 @@ sealed class WireServer : IDisposable
             {
                 using var request = new MemoryStream(payload);
                 using var reader = new BinaryReader(request);
-                if (reader.ReadByte() != 3 || reader.ReadByte() != 0)
+                if (reader.ReadByte() != (deckContext ? 0x83 : 3) || reader.ReadByte() != 0)
                     throw new Exception("Unexpected opcode or slot.");
                 var rows = new Row[reader.ReadUInt16()];
                 writer.Write(rows.Length);
                 for (int i = 0; i < rows.Length; i++)
                 {
                     int start = (int)request.Position;
+                    if (deckContext)
+                    {
+                        int cards = reader.ReadInt32();
+                        request.Position += cards * 16 + 32 * 4;
+                    }
                     float value = reader.ReadSingle();
                     request.Position += 127 * 4;
                     int own = reader.ReadInt32();
@@ -262,7 +340,8 @@ sealed class WireServer : IDisposable
                     request.Position += 6;
                     short position = reader.ReadInt16();
                     request.Position = actionsStart + 4 + 34;
-                    rows[i] = new Row(events, [.. payload[start..eventsStart], .. payload[actionsStart..(int)request.Position]]);
+                    rows[i] = new Row(events, [.. payload[start..eventsStart], .. payload[actionsStart..(int)request.Position]],
+                        payload[(eventsStart + 4)..actionsStart]);
                     writer.Write(RejectNext && i == rows.Length - 1 ? float.NaN : value);
                     writer.Write(actions);
                     writer.Write((float)position);

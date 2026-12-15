@@ -18,6 +18,38 @@ def write_games(path, games):
     path.write_text("".join(json.dumps(game) + "\n" for game in games), encoding="utf-8")
 
 
+class CompressedRolloutTest(unittest.TestCase):
+    def test_mixed_shards_shuffle_and_prior(self):
+        try:
+            from compression import zstd
+        except ImportError:
+            try:
+                from backports import zstd
+            except ImportError:
+                self.skipTest("requires Python 3.14+ or backports.zstd")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            prior = root / "collector.pt"
+            records = [dict(Seed=seed, Winner=1, EotSamples=[{}]) for seed in (1, 10, 2, 20)]
+            write_games(root / "rollout-0.jsonl", records[:1])
+            write_games(root / "warm.jsonl", [dict(Seed=99, Winner=1, EotSamples=[{}])])
+            shard = root / "sibling-1.jsonl.zst"
+            shard.write_bytes(b"".join(zstd.compress((json.dumps(r) + "\n").encode()) for r in records[1:]))
+            self.assertEqual(list(trainer.read_games([root])), records)
+            train, val = trainer.index_offline_games([(root, prior)])
+            self.assertEqual([e.seed for e in train + val], [1, 2, 10, 20])
+            self.assertTrue(all(e.prior_key == prior.resolve() for e in train + val))
+            self.assertEqual(trainer.load_indexed_games([val[1], train[1], val[0], train[0]]), records[::-1])
+            self.assertEqual([e.seed for split in trainer.index_value_games([root], 10) for e in split],
+                             [1, 2, 10, 20])
+            with patch.object(trainer, "delta_groups", return_value=[object()]):
+                train, val = trainer.index_delta_games([root], SimpleNamespace())
+            self.assertEqual(trainer.load_indexed_games(val), records[1::2])
+            shard.with_suffix("").touch()
+            with self.assertRaisesRegex(ValueError, "Both raw and compressed"):
+                trainer.index_offline_games([(root, prior)])
+
+
 class WorkerCommandTest(unittest.TestCase):
     def test_play_drivers_propagate_launch_failure(self):
         import lab
@@ -668,6 +700,46 @@ class VocabExpansionTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "collector checkpoints must share their vocabulary"):
                     trainer.train_exit_offline(args)
 
+    def test_offline_exit_resume_keeps_batches_optimizer_and_validation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            init = root / "init.pt"
+            trainer.save_checkpoint(init, self.model(), self.vocab)
+            games = [DeltaFineTuningTest.game(i, trajectory=True) for i in (1, 2, 3, 4, 5, 10)]
+            for g in games:
+                g["Steps"][0].update(SearchQ=[g["Seed"] / 10, 0.3], SearchVisits=[4, 2], RootValueLogit=0.)
+            write_games(root / "rollout-0.jsonl", games)
+
+            def run(name, *extra):
+                argv = ["train_autostone.py", "exit", "--device", "cpu", "--out", str(root / name),
+                        "--init", str(init), "--offline-dirs", str(root), "--update-epochs", "2",
+                        "--batch-games", "2", "--no-omniscient-critic", *extra]
+                with patch.object(sys, "argv", argv), contextlib.redirect_stdout(io.StringIO()):
+                    trainer.main()
+
+            run("full")
+            update = trainer.online_update
+            batches = []
+
+            def interrupt(*args, **kwargs):
+                batches.append([g["Seed"] for g in args[4]])
+                if len(batches) == 5:
+                    raise InterruptedError
+                return update(*args, **kwargs)
+
+            with patch.object(trainer, "online_update", side_effect=interrupt), self.assertRaises(InterruptedError):
+                run("split", "--save-every", "1")
+            with self.assertRaisesRegex(ValueError, "Resume"):
+                run("split", "--resume", "--lr", "0.01")
+            with patch.object(trainer, "online_update", side_effect=interrupt):
+                run("split", "--resume")
+            self.assertEqual(len(batches), 7)
+            self.assertEqual(batches[4], batches[5])
+            self.assertEqual((root / "full/exit-log.jsonl").read_bytes(), (root / "split/exit-log.jsonl").read_bytes())
+            for name in ("best.pt", "final.pt"):
+                a, b = (trainer.load_checkpoint(root / part / name, "cpu")[0] for part in ("full", "split"))
+                torch.testing.assert_close(a.state_dict(), b.state_dict(), atol=0, rtol=0)
+
     def test_offline_cli_trains_with_older_prefix_collector_and_anchor(self):
         learner, base_vocab = trainer.expand_model_vocab(self.model(), self.vocab, self.new_embeddings)
         with tempfile.TemporaryDirectory() as directory:
@@ -677,7 +749,9 @@ class VocabExpansionTest(unittest.TestCase):
             trainer.save_checkpoint(collector, self.model(), self.vocab)
             embeddings = root / "embeddings.json"
             embeddings.write_text(json.dumps({"embeddings": {"NEXT": [1.] * 256}}), encoding="utf-8")
-            games = [DeltaFineTuningTest.game(seed, trajectory=True) for seed in (1, 10)]
+            games = [DeltaFineTuningTest.game(seed, trajectory=True) for seed in (1, 10, 2, 20)]
+            held = root / "holdout.json"
+            held.write_text("[2, 20]", encoding="utf-8")
             for game in games:
                 [step] = game["Steps"]
                 step["State"]["OwnDeck"] = [{"Id": "FIRST", "Count": 1}, {"Id": "Z_NEW", "Count": 1},
@@ -686,12 +760,14 @@ class VocabExpansionTest(unittest.TestCase):
             (root / "rollout-mini.jsonl").write_text("".join(json.dumps(game) + "\n" for game in games), encoding="utf-8")
             argv = ["train_autostone.py", "exit", "--device", "cpu", "--out", str(out), "--init", str(init),
                     "--offline-pairs", f"{root}={collector}", "--anchor", str(collector), "--update-epochs", "1",
-                    "--expand-vocab-embeddings", str(embeddings)]
+                    "--expand-vocab-embeddings", str(embeddings), "--holdout-seeds", str(held)]
             with patch.object(sys, "argv", argv), contextlib.redirect_stdout(io.StringIO()):
                 trainer.main()
 
             metrics = json.loads((out / "exit-log.jsonl").read_text(encoding="utf-8"))
             self.assertEqual((metrics["train_games"], metrics["val_games"], metrics["search_policy_steps"]), (1, 1, 1))
+            self.assertEqual(metrics["holdout_games"], 2)
+            self.assertIn("holdout_policy_kl", metrics)
             self.assertIsNotNone(metrics["target_kl"])
             _, trained_vocab = trainer.load_checkpoint(out / "best.pt", "cpu")
             self.assertEqual(trained_vocab, base_vocab | {"NEXT": 5})
