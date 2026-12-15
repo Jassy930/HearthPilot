@@ -40,6 +40,24 @@ def test_shards_match_both_independent_checks_and_reject_cross_shard_duplicates(
     assert expected["first"]["frozen_plays"]["seed"] == 31
     for workers in (1, 2):
         assert audit(tmp_path, pool, workers) == dict(summary=stats, other=other, privacy=expected)
+    for i in (0, 5):
+        game = json.loads(lines[i])
+        forced, choice = game["Steps"][:2]
+        forced["Actions"].pop()
+        choice["SearchVisits"] = [0, 0]
+        if i == 5:
+            choice["Actions"][1]["SourceCardId"] = "other"
+        lines[i] = json.dumps(game) + "\n"
+    paths[0].write_text("".join(lines[:2]))
+    paths[1].write_text("".join(lines[2:]))
+    stats = check(plan, lines, 1)
+    assert stats["zero_visit_steps"] == 2
+    checked.write_text(json.dumps(stats))
+    for workers in (1, 2):
+        assert audit(tmp_path, pool, workers)["unvisited"] == [
+            dict(seed=31, primary=1, group=0, index=1, seat=2, turn=1, actions=2, source="EDR_449p"),
+            dict(seed=33, primary=2, group=0, index=1, seat=2, turn=1, actions=2, source=None),
+        ]
     checked.write_text(json.dumps(dict(stats, games=5)))
     with pytest.raises(ValueError, match="native validation"):
         audit(tmp_path, pool)

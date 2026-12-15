@@ -80,7 +80,7 @@ def _training_history(game, stats):
     check_cursors(game)
 
 
-def check(plan, lines, groups, *, audit=None, inspect=None):
+def check(plan, lines, groups, *, audit=None, inspect=None, unvisited=None):
     labels = [d["Label"] for d in plan["Decks"]]
     first = plan["First"]
     pairs = plan["Pairs"]
@@ -107,7 +107,7 @@ def check(plan, lines, groups, *, audit=None, inspect=None):
         opponent.add(labels[b])
         stats["mirrors"] += a == b
         searched = set()
-        for step in game["Steps"]:
+        for index, step in enumerate(game["Steps"]):
             n = len(step["Actions"])
             if (type(step["Seat"]) is not int or step["Seat"] not in (1, 2)
                     or type(step["ChosenIdx"]) is not int or not 0 <= step["ChosenIdx"] < n):
@@ -137,6 +137,11 @@ def check(plan, lines, groups, *, audit=None, inspect=None):
                 stats["search_steps"] += 1
             else:
                 stats["zero_visit_steps"] += 1
+                if unvisited is not None:
+                    sources = {action["SourceCardId"] for action in step["Actions"]}
+                    unvisited.append(dict(seed=seed, primary=seat, group=group, index=index,
+                                          seat=step["Seat"], turn=step["Turn"], actions=n,
+                                          source=sources.pop() if len(sources) == 1 else None))
         if searched != {1, 2}:
             raise ValueError(f"Missing two-sided search in {key}")
         if audit is not None:
