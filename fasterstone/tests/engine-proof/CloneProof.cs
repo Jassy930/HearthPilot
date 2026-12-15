@@ -453,8 +453,31 @@ internal static class CloneProof
         }
     }
 
+    private static void ManaDisplayHistory()
+    {
+        foreach (string id in new[] { "JAIL_501", "BE_142" })
+        {
+            var game = LocationProofs.Game();
+            var player = game.Player1;
+            var driver = Core2026Proof.Add(player, "JAIL_462");
+            player.BaseMana = driver.Cost + 2;
+            var draw = Entity.FromCard(player, Cards.FromId(id), zone: player.DeckZone);
+            var exact = game.CloneExact(history: true);
+            var loaded = Game.LoadSnapshot(game.SaveSnapshot());
+            foreach (var branch in new[] { game, exact, loaded })
+            {
+                Check(branch.Process(PlayCardTask.Any(branch.Player1, branch.IdEntityDic[driver.Id])), "Hogdriver draw");
+                var held = branch.IdEntityDic[draw.Id];
+                Check(held.Zone == branch.Player1.HandZone && held.Cost == 2, "drawn card tracks remaining mana");
+            }
+            SameState(game, exact);
+            SameState(game, loaded);
+        }
+    }
+
     internal static void Run()
     {
+        ManaDisplayHistory();
         FinjaRecruitment();
         ExtraHeroAttacks();
         EnchantmentIdentity();

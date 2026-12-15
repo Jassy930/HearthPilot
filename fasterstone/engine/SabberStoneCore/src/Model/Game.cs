@@ -457,7 +457,8 @@ namespace SabberStoneCore.Model
 			//IdEntityDic = new Dictionary<int, IPlayable>(game.IdEntityDic.Count);
 			IdEntityDic = new EntityList(lazyDormant ? 0 : game.IdEntityDic.Count);
 			Game = this;
-			BindRuleTags();
+			// 记录数据包时与新局和快照一致，根实体的结算深度不应触发费用重发。
+			if (!history || suppressPowerHistory) BindRuleTags();
 			_ruleFlags = game.RuleFlags;
 			_ruleFlagsReady = true;
 			_cloningRuleCards = true;
