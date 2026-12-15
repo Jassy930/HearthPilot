@@ -63,7 +63,8 @@ def timed_result(record, candidate, budget, turns, decisions):
     if not times:
         raise ValueError("Missing both players' decision times")
     elapsed, pending_stops = Counter(), Counter()
-    timeout = previous = steps = 0
+    timeout = previous = 0
+    steps = [0, 0, 0]
     for sample in times:
         seat, turn, ms = sample["Seat"], sample["Turn"], sample["Ms"]
         if (type(seat) is not int or seat not in (1, 2) or type(turn) is not int
@@ -74,9 +75,11 @@ def timed_result(record, candidate, budget, turns, decisions):
         stopped = sample.get("StoppedForTime", False)
         if type(stopped) is not bool or (stopped and (not turn or not record.get("ScheduledTurnMs"))):
             raise ValueError("Invalid search time stop")
-        steps += seat == record["Seat"] and turn > 0
+        if turn == 0 and (seat, 0) in elapsed:
+            raise ValueError("Incomplete or repeated mulligan timing")
         cost = decisions["candidate" if seat == candidate else "baseline"]
         if turn > 0:
+            steps[seat] += 1
             cost["count"] += 1
             cost["stopped"] += stopped
             cost["ms"] += ms
@@ -103,8 +106,12 @@ def timed_result(record, candidate, budget, turns, decisions):
             cost[seat, "first_timeouts"] += 1
             if (seat, turn) in pending_stops:
                 cost[seat, "first_timeouts_with_prior_stop"] += 1
-    if steps != record["Steps"] or (1, 0) not in elapsed or (2, 0) not in elapsed:
+    primary = record["Seat"]
+    if steps[primary] != record["Steps"] or (1, 0) not in elapsed or (2, 0) not in elapsed:
         raise ValueError("Incomplete decision times")
+    if "OpponentSteps" in record:
+        if type(record["OpponentSteps"]) is not int or steps[3 - primary] != record["OpponentSteps"]:
+            raise ValueError("Incomplete opponent decision times")
     for (seat, _), ms in elapsed.items():
         turns["candidate" if seat == candidate else "baseline"].append(ms)
     for (seat, _), count in pending_stops.items():
@@ -157,7 +164,7 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_se
     total, cells, costs = Cell(), defaultdict(Cell), {}
     hands, first_seats = {}, {}
     has_first = None
-    scheduled = None
+    scheduled = timing_fields = None
     timed, timeouts, turns, decisions = Cell(), Counter(), defaultdict(list), defaultdict(Counter)
     timed_cells = defaultdict(Cell)
     for swapped, (role, rows) in enumerate((("candidate", primary), ("baseline", opponent))):
@@ -174,7 +181,7 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_se
             seed, seat, winner = record["Seed"], record["Seat"], record["Winner"]
             if (any(type(i) is not int for i in (seed, seat, winner))
                     or seed not in plan or seat not in (1, 2) or (seed, seat) in seen
-                    or winner not in (0, 1, 2) or record.get("Error") or record["Turns"] <= 0
+                    or winner not in (0, 1, 2) or record.get("Error") is not None or record["Turns"] <= 0
                     or (record["Primary"], record["Opponent"]) != plan[seed]):
                 raise ValueError(f"Invalid or duplicate duel {role} {seed}/{seat}")
             seen.add((seed, seat))
@@ -186,7 +193,11 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_se
                 first = record["FirstSeat"]
                 if type(first) is not int or first not in (1, 2) or first_seats.setdefault((seed, seat), first) != first:
                     raise ValueError("Inconsistent first player after swapping models")
-            # 原始日志仅记录第一副牌持有者的决策时间。换牌后它对应基线。
+            fields = ("DecisionTimes" in record, "OpponentSteps" in record)
+            if timing_fields is not None and fields != timing_fields:
+                raise ValueError("Mixed decision timing formats")
+            timing_fields = fields
+            # 仅旧的单侧摘要用首副牌持有者的内部计时。
             n, avg = record["Steps"], record["AvgDecisionMs"]
             if type(n) is not int or n < 0 or (n and (avg is None or avg < 0 or not math.isfinite(avg))):
                 raise ValueError(f"Invalid timing {role} {seed}/{seat}")
@@ -208,8 +219,9 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_se
                 hands[seed, seat, swapped] = (cards, kept)
             result = seed, winner, candidate
             total.add(*result)
+            if turn_budget_ms is not None or any(timing_fields):
+                late = timed_result(record, candidate, turn_budget_ms or math.inf, turns, decisions)
             if turn_budget_ms is not None:
-                late = timed_result(record, candidate, turn_budget_ms, turns, decisions)
                 if late:
                     timeouts["candidate" if late == candidate else "baseline"] += 1
                 scored = seed, 3 - late if late else winner, candidate
@@ -265,6 +277,10 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_se
         return output
 
     tables.update(breakdown(cells))
+    if decisions:
+        for role, cost in decisions.items():
+            n = cost["count"]
+            costs[role] = dict(decisions=n, avg_decision_ms=cost["ms"] / n if n else None)
     if turn_budget_ms is not None:
         tables["turn_budget"] = dict(ms=turn_budget_ms, mode="scheduled" if scheduled else "posthoc",
                                      total=timed.report(), **breakdown(timed_cells))

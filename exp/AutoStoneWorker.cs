@@ -2894,7 +2894,8 @@ internal static partial class TurnValueExperiment
         int TurnsSeat1 = 0, int TurnsSeat2 = 0, int MissedFreeDamageSeat1 = 0, int MissedFreeDamageSeat2 = 0, int FirstSeat = 0,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<AutoDecisionTime> DecisionTimes = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int ScheduledTurnMs = 0,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AutoMulliganTrial MulliganTrial = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AutoMulliganTrial MulliganTrial = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? OpponentSteps = null);
 
     public static int AutoStoneDuel(string[] args) => AutoStoneDuelCore(args, mineHpProbe: false);
 
@@ -2973,6 +2974,7 @@ internal static partial class TurnValueExperiment
             var autopsy = turnOutput == null ? null : new AutoAutopsyTracker(seed, seat, primary.Label, opponent.Label,
                 trace, learner, lethalCap, defenseCap);
             List<AutoDecisionTime> times = opponentModel == null || mineHpProbe ? null : [];
+            int? opponentSteps = null;
             AutoMulliganTrial opening = null;
             int winner = -1, turns = 0;
             string errorMessage = null;
@@ -2984,6 +2986,7 @@ internal static partial class TurnValueExperiment
                     { DuelTurnMs = duelTurnMs, MulliganModel = trial == "opponent" ? opponentModel : null };
                 (winner, turns) = AutoPlayMatch(run, seed, seat, primary, opponent, trace, learner, adversary, settings,
                     record: false, autopsy: autopsy, stopBeforeDecision: mineHpProbe ? CaptureProbe : null, times: times);
+                if (times != null) opponentSteps = adversary.DecisionCount;
                 if (trial != null)
                     opening = (trial == "primary" ? learner : adversary).MulliganTrial
                         ?? throw new InvalidDataException("Mulligan decision was not recorded.");
@@ -3003,7 +3006,7 @@ internal static partial class TurnValueExperiment
                 trace.TurnsSeat1, trace.TurnsSeat2, trace.MissedFreeDamageSeat1, trace.MissedFreeDamageSeat2, trace.FirstSeat);
             results[index] = result;
             if (!mineHpProbe) AutoWrite(output, result with
-                { DecisionTimes = times, ScheduledTurnMs = duelTurnMs, MulliganTrial = opening });
+                { DecisionTimes = times, OpponentSteps = opponentSteps, ScheduledTurnMs = duelTurnMs, MulliganTrial = opening });
             if (winner >= 0 && autopsy != null)
                 foreach (var turnRecord in autopsy.OnGameFinished(winner, turns))
                     AutoWrite(turnOutput, turnRecord);

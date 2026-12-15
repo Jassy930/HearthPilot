@@ -324,6 +324,8 @@ bash native/sample.sh --duel candidate.pt r12a.pt data/compare-8740000 100 87400
 
 可直接用 C++ 重新核对同一排表的两组分片。检查器会拒绝缺局、重复局、错误的种子、座次或牌组、对战报错和错误的摘要格式。原始日志的 `Seat` 始终指排表第一副牌，手动检查时也要按轮次换算。
 
+双模型对战同时记录第一副牌的 `Steps` 和第二副牌的 `OpponentSteps`，均由对应策略独立计数，不含换牌。`exp/duel_report.py` 在两轮中按实际持牌者汇总 `DecisionTimes`，即使没有设置回合时限也会核对步数及双方各一次换牌。每次决策均值不含换牌，回合时限计入换牌并分开计时。旧日志缺少 `OpponentSteps` 时只能独立核对第一副牌的步数，缺少整份 `DecisionTimes` 时只支持旧单侧成本。不同计时格式不能混入同一批。
+
 ```sh
 run=data/compare-8740000
 native/build/check_matchups "$run/plan.json" --duel "$run"/primary-*.jsonl --swap "$run"/opponent-*.jsonl

@@ -463,6 +463,36 @@ class DuelReportTests(unittest.TestCase):
         self.assertEqual(baseline["first_timeouts_with_prior_stop"], 0)
         self.assertEqual(baseline["at_first_timeout"], 0)
 
+    def test_both_decision_counts_and_mulligans_are_checked_without_a_deadline(self):
+        for row in self.primary + self.swapped:
+            seat = row["Seat"]
+            row["OpponentSteps"] = 1
+            row["DecisionTimes"] = [dict(Seat=s, Turn=0, Ms=1) for s in (1, 2)]
+            row["DecisionTimes"] += [dict(Seat=seat, Turn=1, Ms=2) for _ in range(row["Steps"])]
+            row["DecisionTimes"].append(dict(Seat=3 - seat, Turn=2, Ms=501))
+        report = self.run_report()
+        self.assertNotIn("turn_budget", report)
+        for side in ("candidate", "baseline"):
+            self.assertEqual(report["timing"][side], dict(decisions=10, avg_decision_ms=201.6))
+        for row in (self.primary[1], self.swapped[0]):
+            for index in (0, 1, 2, -1):
+                times = row["DecisionTimes"].copy()
+                row["DecisionTimes"].pop(index)
+                for budget in (None, 500):
+                    with self.subTest(index=index, budget=budget), self.assertRaisesRegex(ValueError, "Incomplete"):
+                        analyze(self.plan, self.train, self.decks, self.primary, self.swapped, budget)
+                row["DecisionTimes"] = times
+            for changes in ({"OpponentSteps": True}, {"OpponentSteps": 2}, {"DecisionTimes": None}):
+                with patch.dict(row, changes), self.assertRaises(ValueError):
+                    self.run_report()
+            row["DecisionTimes"].insert(0, row["DecisionTimes"][0])
+            with self.assertRaisesRegex(ValueError, "Incomplete"):
+                self.run_report()
+            row["DecisionTimes"].pop(0)
+        del self.primary[1]["OpponentSteps"]
+        with self.assertRaisesRegex(ValueError, "Mixed"):
+            self.run_report()
+
     def test_clock_rejects_legacy_incomplete_or_invalid_timing(self):
         for budget in (0, float("nan"), 10):
             with self.assertRaises(ValueError):
@@ -473,7 +503,7 @@ class DuelReportTests(unittest.TestCase):
                 analyze(self.plan, self.train, self.decks, self.primary, self.swapped, 10)
 
     def test_incomplete_or_invalid_round_is_rejected(self):
-        for field, value in (("Seat", 2), ("Error", "bad"), ("Winner", -1), ("Primary", "B #2"),
+        for field, value in (("Seat", 2), ("Error", "bad"), ("Error", ""), ("Winner", -1), ("Primary", "B #2"),
                              ("AvgDecisionMs", float("nan"))):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 self.swapped[0] = dict(self.primary[0], **{field: value})
