@@ -60,6 +60,24 @@ internal static class FairScriptProof
                 id + " keys distinguish only authorized stored names");
             Core2026Proof.Check(original == Keys(false, true), id + " stored entity allocation cannot change the key");
         }
+        var pair = LocationProofs.Game(28, false);
+        Play(pair, pair.Player1, "BE_EVENT_103");
+        var binding = pair.Player1.AppliedEnchantments.Single(e => e.Card.Id == Pair);
+        string Key(int first, int second)
+        {
+            binding[GameTag.TAG_SCRIPT_DATA_NUM_1] = first;
+            binding[GameTag.TAG_SCRIPT_DATA_NUM_2] = second;
+            return GoldenPublicKey.For(Root(pair, pair.Player1));
+        }
+        int a = binding.ScriptTag1, b = binding.ScriptTag2;
+        string bound = Key(a, b);
+        string opponent = GoldenPublicKey.For(Root(pair, pair.Player2));
+        Core2026Proof.Check(bound == Key(b, a) && bound != Key(pair.Player1.HandZone[0].Id, b),
+            "a pair key uses sorted hand positions, including distinct copies of the same card");
+        Core2026Proof.Check(opponent == GoldenPublicKey.For(Root(pair, pair.Player2)),
+            "opponent key cannot distinguish a binding");
+        Core2026Proof.Check(bound != Key(pair.Player1.Hero.Id, b) && Key(pair.Player1.Hero.Id, b) == Key(pair.Player2.Hero.Id, b),
+            "different departed references map to the same empty position");
         Console.WriteLine("PASS fair effect keys");
     }
 
@@ -103,6 +121,15 @@ internal static class FairScriptProof
         Summon(g.Player2, "CS2_182");
         var own = Root(g, p);
         var seen = own.Facts.Own.PlayerEffects.Single(e => e.CardId == id + "e");
+        var alternative = g.CloneExact();
+        var map = alternative.Player1.AppliedEnchantments.Single(e => e.Card.Id == id + "e");
+        map[GameTag.TAG_SCRIPT_DATA_NUM_2] = offers[2];
+        map[GameTag.TAG_SCRIPT_DATA_ENT_1] = offers[0];
+        Core2026Proof.Check(own.OwnVisibleEffectsKey() == Root(alternative, alternative.Player1).OwnVisibleEffectsKey(),
+            id + " pending candidates are not binding slots");
+        map[GameTag.TAG_SCRIPT_DATA_NUM_1] = offers[0];
+        Core2026Proof.Check(own.OwnVisibleEffectsKey() != Root(alternative, alternative.Player1).OwnVisibleEffectsKey(),
+            id + " distinguish the selected card in hand from a departed one");
         Core2026Proof.Check(seen.ScriptData1 == offers[1] && seen.ScriptData2 == 0 && !seen.Tags.ContainsKey(GameTag.TAG_SCRIPT_DATA_ENT_1),
             id + " only the selected hand link is needed for slot mapping");
         foreach (int rejected in new[] { offers[0], offers[2] })
