@@ -127,6 +127,27 @@ internal static class FairScriptProof
         var visible = new FairFacts(g, p.Opponent, 0, null, hideOpponentHand: true).Opponent.Board.Single(c => c.CardId == egg.Card.Id);
         Core2026Proof.Check(visible.ScriptData1 == 0 && !visible.Tags.ContainsKey(reference) && egg[reference] != 0,
             "the copied Dragon is public, its entity number is not a stat");
+        var captured = PayloadRules.Store(p.Hero, 1, egg);
+        var hidden = Generic.Copy(p, p.Hero, captured, Zone.HAND, preserveCapturedState: true);
+        Core2026Proof.Check(PayloadRules.Entries(hidden, 1).Length == 1, "the real hand copy carries a Dragon");
+        var legacy = FairBotState.Create(g, p.Opponent.PlayerId, 37, DeckStyle.Control,
+            new FairOptions { ShowOwnCarriedCards = true }).FingerprintGame;
+        Core2026Proof.Check(PayloadRules.Entries(legacy.IdEntityDic[egg.Id], 1).Length == 0,
+            "public captures stay disabled in the legacy view");
+        var projected = Root(g, p.Opponent).FingerprintGame;
+        var publicEgg = (Minion)projected.IdEntityDic[egg.Id];
+        var storedDragon = PayloadRules.Entries(publicEgg, 1);
+        Core2026Proof.Check(storedDragon.Length == 1 && storedDragon[0].Card.Id == dragon.Card.Id &&
+            PayloadRules.SharedWith(storedDragon[0], p.Opponent.PlayerId), "opponent search retains the public Dragon");
+        Core2026Proof.Check(!projected.IdEntityDic.Values.Any(c => c[PayloadRules.Owner] == hidden.Id) &&
+            projected.Player1.HandZone.All(c => c is Unknown), "a hidden copy must not disclose its own Dragon");
+        var response = Reply(Root(g, p)).FingerprintGame;
+        Core2026Proof.Check(PayloadRules.Entries(response.IdEntityDic[egg.Id], 1).Single().Card.Id == dragon.Card.Id &&
+            !response.IdEntityDic.Values.Any(c => c[PayloadRules.Owner] == hidden.Id),
+            "the reply sees only the Dragon on the board");
+        Kill(projected, publicEgg);
+        Core2026Proof.Check(projected.Player1.BoardZone.Count(m => m.Card.Id == dragon.Card.Id) == 2,
+            "public egg hatches in opponent search");
         Kill(g, egg);
         Core2026Proof.Check(p.BoardZone.Count(m => m.Card.Id == dragon.Card.Id) == 2, "real egg still summons a copy");
     }
