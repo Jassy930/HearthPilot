@@ -2075,3 +2075,14 @@ python exp/decision_probe_modules.py "${probe[@]}" --run "$out/center" --base-ru
 只取普通验证。缺匹配 t-base 时去掉 `--base-run` 及其参数。改用 `--initial-from "$r12a" --per-dir 2` 可先查两组初值。每组在 `validation.cases` 中读 `no_main_embeddings.delta_kl`（遮蔽减完整）和 `empty_start.delta_kl_vs_no_main_embeddings`（再去掉牌表中其余信息）。均值相加等于原 `empty_start.delta_kl`，区间分别按种子聚类，不能相加。后段混有数量、关联卡、有效行变化等交互。普通主牌仍可能由动态余量和关联卡推断，置零后的局面也可能偏离训练分布。首选改变或模型间 KL 只表明敏感度，优先依据未遮蔽的同预算配对结果判断训练改动。
 
 北京时间 05:12 起完成源码及语法审查，未读取正式数据或运行模型。随附[合成回归](../../exp/test_decision_probe_modules.py)覆盖未知号、填充、两种份数、关联卡、教师与原输入隔离、初值和配对差。沿用上节小模型，CPU 和 CUDA 均待主线调用。
+
+### 2026-12-16 · 第六批迁移蒸馏的 E1 配对检查
+
+基于 `00bbb19`。原[曲线工具](../../exp/distill_curve.py)即使指定只改历史，仍要求两组历史都与首组相同。现在显式单项比较允许在 `public_counts/recent/turns/decay` 中切换，继续核对唯一变量、分片与分区、更新和有效搜索行、最终权重与断点。普通多组汇总仍要求多牌组学生使用 `public_counts`。旧 `counts` 涵盖不同事件，不能充当无历史组。
+
+```bash
+python exp/distill_curve.py --only-change public_history \
+    --run "query-count=$out/query-count" --run "readquery=$out/readquery"
+```
+
+两组均用同一 R12a 迁移、动作查询与全前缀公开计数，后者增加最近 32 项。仅读已延期留出的训练目录。北京时间 05:22 起本地完成源码及静态检查，[合成回归](../../exp/test_distill_curve.py)覆盖正反顺序、额外参数变化、旧历史和缺字段，待主线运行。未读正式数据，无收益结论。

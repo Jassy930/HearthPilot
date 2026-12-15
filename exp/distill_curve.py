@@ -33,7 +33,7 @@ def read_run(path, *, final_key=None):
 def curves(runs, *, only_change=None):
     reference = next(iter(runs))
     baseline = runs[reference][0]
-    public_history = "public_counts"
+    allowed_modes = ("public_counts",)
     if only_change is not None:
         if len(runs) != 2:
             raise ValueError("Expected exactly two runs for a single change")
@@ -41,8 +41,8 @@ def curves(runs, *, only_change=None):
         changes = {k for k in baseline.keys() | other.keys() if baseline.get(k) != other.get(k)}
         if changes != {only_change}:
             raise ValueError(f"Expected only {only_change} to change, got {sorted(changes)}")
-        if baseline.get("public_history") in ("recent", "turns", "decay"):
-            public_history = baseline["public_history"]
+        # 唯一差异已在上面核对。E1 可切换同一公开白名单的汇总方式，仍排除旧 counts。
+        allowed_modes = ("public_counts", "recent", "turns", "decay")
     budget = ("seed", "batch_games", "epochs", "device", "bf16")
     comparable = (*budget, "collector")
     expected_source = {k: v for k, v in baseline["source"].items() if k != "bound_attacks"}
@@ -57,8 +57,8 @@ def curves(runs, *, only_change=None):
         for key in comparable:
             if settings[key] != baseline[key]:
                 raise ValueError(f"{name}: different {key}")
-        if settings["student"] == "multideck" and settings.get("public_history") != public_history:
-            raise ValueError(f"{name}: expected {public_history}")
+        if settings["student"] == "multideck" and settings.get("public_history") not in allowed_modes:
+            raise ValueError(f"{name}: expected {' or '.join(allowed_modes)}")
         if not source.get("mask_hand_age") or source.get("eot") != (True, 3):
             raise ValueError(f"{name}: expected masked hand ages and EOT v3")
         steps = [row["step"] for row in history]
