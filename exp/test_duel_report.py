@@ -110,6 +110,21 @@ class DuelReportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "inconsistent class games"):
             list(matrix({"student": report}, "class"))
 
+    def test_ordinary_decks_must_alternate_initiative_within_each_seed(self):
+        for row in self.primary + self.swapped:
+            row["FirstSeat"] = 1
+        report = self.run_report()
+        self.assertEqual(report["initiative"]["first"]["games"], 4)
+        self.assertEqual(report["order_rule"]["ordinary"], report["total"])
+        # 两次交换模型仍完全一致，但同一套牌在这个种子的两座均先手。
+        self.primary[-1]["FirstSeat"] = self.swapped[-1]["FirstSeat"] = 2
+        with self.assertRaisesRegex(ValueError, "alternate initiative"):
+            self.run_report()
+        for d in self.decks.values():
+            d.main["JAIL_504"] = 1
+        with self.assertRaisesRegex(ValueError, "alternate initiative"):
+            self.run_report()
+
     def test_aya_keeps_deck_second_after_swapping_seats(self):
         self.assertNotIn("initiative", self.run_report())
         self.decks["A #1"].main["JAIL_504"] = 1

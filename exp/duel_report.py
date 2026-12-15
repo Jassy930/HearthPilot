@@ -189,6 +189,8 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_se
                 forced = ("JAIL_504" in decks[a].main) != ("JAIL_504" in decks[b].main)
                 if forced and (first == candidate) == ("JAIL_504" in decks[a].main):
                     raise ValueError("Unexpected starting player with Aya")
+                if not forced and first_seats.get((seed, 3 - seat), first) != first:
+                    raise ValueError(f"Ordinary decks must alternate initiative after swapping seats at seed {seed}")
                 buckets.append(("order_rule", "aya" if forced else "ordinary"))
             for name, classify in novelty.items():
                 kind = classify(a, b)
