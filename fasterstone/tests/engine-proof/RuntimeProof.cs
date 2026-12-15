@@ -30,6 +30,25 @@ internal static class RuntimeProof
         public static int Value => throw new InvalidDataException();
     }
 
+    private sealed class EmptyAttributeData : CustomAttributeData { }
+
+    private sealed class MarkerAttribute(int code) : Attribute
+    {
+        public int Code => code;
+        public string Label { get; set; }
+    }
+
+    private class Publisher
+    {
+        [Marker(7, Label = "parent")]
+        public virtual event Action Changed { add { } remove { } }
+    }
+
+    private sealed class Subscriber : Publisher
+    {
+        public override event Action Changed { add { } remove { } }
+    }
+
     private static void Expect<T>(Action call) where T : Exception
     {
         try { call(); }
@@ -45,6 +64,18 @@ internal static class RuntimeProof
         CheckRoots();
         CheckGenericUtilities();
         CheckExceptionDispatch();
+        CheckExceptionTrace();
+        var data = new EmptyAttributeData();
+        Core2026Proof.Check(data.ConstructorArguments == null && data.NamedArguments == null,
+            "base attribute data has no arguments");
+        var channel = typeof(Publisher).GetEvent(nameof(Publisher.Changed));
+        var child = typeof(Subscriber).GetEvent(nameof(Publisher.Changed));
+        var marker = channel.GetCustomAttributesData().Single(x => x.AttributeType == typeof(MarkerAttribute));
+        Core2026Proof.Check((int)marker.ConstructorArguments.Single().Value == 7 &&
+            (string)marker.NamedArguments.Single().TypedValue.Value == "parent" &&
+            channel.IsDefined(typeof(MarkerAttribute), false) && !child.IsDefined(typeof(MarkerAttribute), false) &&
+            child.GetCustomAttribute<MarkerAttribute>(true) is { Code: 7, Label: "parent" },
+            "event metadata and inherited attributes");
         var literal = "开\0局🃏";
         var copy = new string(literal.ToCharArray());
 #if HEARTHPILOT_NATIVE_AOT
@@ -120,7 +151,7 @@ internal static class RuntimeProof
         CheckHash(Unsigned.High, 65432);
         CheckHash(Wide.Negative, ((long)Wide.Negative).GetHashCode());
         CheckHash(Flags64.High, ((ulong)Flags64.High).GetHashCode());
-        Console.WriteLine("PASS arithmetic, GC roots, command line, multicast delegates and enums");
+        Console.WriteLine("PASS arithmetic, GC roots, exception traces, event attributes, command line, multicast delegates and enums");
     }
 
     private static void CheckExceptionDispatch()
@@ -147,6 +178,27 @@ internal static class RuntimeProof
         });
 
         static bool BrokenFilter() => throw new InvalidOperationException();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowWithTrace() => throw new InvalidDataException("trace");
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CheckExceptionTrace()
+    {
+        Expect<NullReferenceException>(() => throw null);
+        try { ThrowWithTrace(); }
+        catch (InvalidDataException error)
+        {
+            Core2026Proof.Check(error.StackTrace?.Contains(nameof(ThrowWithTrace)) == true &&
+                error.StackTrace.Contains(nameof(CheckExceptionTrace)) &&
+                error.ToString().Contains(nameof(ThrowWithTrace)), "exception trace includes throw site and caller");
+#if !HEARTHPILOT_NATIVE_AOT
+            Core2026Proof.Check(error.TargetSite?.Name == nameof(ThrowWithTrace), "exception target site");
+#endif
+            return;
+        }
+        throw new Exception("Missing trace exception");
     }
 
     private static void CheckGenericUtilities()
