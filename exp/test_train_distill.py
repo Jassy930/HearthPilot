@@ -183,7 +183,7 @@ class DistillTests(unittest.TestCase):
                 server.stdout.readline.return_value = "READY 1002"
                 rpc.return_value = dict(vocab=random_selfplay.public_vocab())
                 random_selfplay.main()
-            export_native.assert_called_once_with(out / "random.pt", out / "warm.jsonl", out)
+            export_native.assert_called_once_with(out / "random.pt", out / "warm.jsonl", out, expect_student="base")
             self.assertEqual(launcher.call_args.args[0], [Path("policy_server"), out / "policy.pt"])
             server.terminate.assert_called_once()
             self.assertEqual(len(commands), 2)

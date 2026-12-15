@@ -15,7 +15,8 @@ def file_stamp(path):
     return str(path.resolve()), stat.st_size, stat.st_mtime_ns
 
 
-def prepare_data(args, model):
+def prepare_data(args, model, *, keep_stats=False):
+    fit = not args.evaluate and not keep_stats
     shards = list(dict.fromkeys(p.resolve() for root in args.offline_dirs for p in auto.offline_rollout_shards(root)))
     if not shards:
         raise ValueError("No training shards found")
@@ -35,7 +36,7 @@ def prepare_data(args, model):
             raise ValueError("Shards, plans, holdout or preprocessing changed; use a fresh data index")
         train, val, holdout = ([auto.OfflineGame(shards[i], offset, seed, None) for i, offset, seed in rows]
                                for rows in data["splits"])
-        if not args.evaluate:
+        if fit:
             model.dense_mean.copy_(data["mean"])
             model.dense_std.copy_(data["std"])
         return train, val, holdout, source
@@ -60,7 +61,7 @@ def prepare_data(args, model):
         if not train:
             raise ValueError("No training games after holdout")
 
-    if index and not args.evaluate and hasattr(auto, "indexed_games"):
+    if index and fit and hasattr(auto, "indexed_games"):
         # 集成训练器提供逐局物理偏移，可在单次解压中同时完成索引和统计。
         auto.set_dense_stats(model, training_games())
     else:
@@ -69,14 +70,14 @@ def prepare_data(args, model):
             holdout = [entry for group in (train, val) for entry in group if entry.seed in held]
             train = [entry for entry in train if entry.seed not in held]
             val = [entry for entry in val if entry.seed not in held]
-        if train and not args.evaluate:
+        if train and fit:
             auto.set_dense_stats(model, (auto.load_indexed_games([entry])[0] for entry in train))
 
     if held != {entry.seed for entry in holdout}:
         raise ValueError("Held-out seeds missing from training shards")
     if not val or (not train and not args.evaluate):
         raise ValueError("Need validation and training games after holdout")
-    if index and not args.evaluate:
+    if index and fit:
         numbers = {path: i for i, path in enumerate(shards)}
         splits = [[(numbers[e.path], e.offset, e.seed) for e in group] for group in (train, val, holdout)]
         index.parent.mkdir(parents=True, exist_ok=True)

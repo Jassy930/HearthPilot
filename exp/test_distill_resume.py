@@ -8,6 +8,7 @@ from unittest.mock import patch
 import torch
 
 from export_native_policy import export
+import random_selfplay
 from test_train_distill import VOCAB, game
 import train_autostone as auto
 import train_distill as distill
@@ -25,6 +26,60 @@ def tiny(size, seed, multideck=False):
 
 
 class ResumeTests(unittest.TestCase):
+    def test_multideck_self_update_starts_at_the_exact_collector(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            collector = root / "collector.pt"
+            start = tiny(5, 31, True)
+            start.dense_mean.fill_(0.75)
+            auto.save_checkpoint(collector, start, VOCAB)
+            (root / "rollout-0.jsonl").write_text("".join(
+                json.dumps(dict(game(), Seed=seed)) + "\n" for seed in (1, 10)))
+            out = root / "update"
+            argv = ["train_distill.py", "--student", "multideck", "--from-collector", "--collector", str(collector),
+                    "--offline-dirs", str(root), "--out", str(out)]
+            original = distill.update
+
+            def step(model, prior, *args):
+                self.assertIsNot(model, prior)
+                for net in (model, prior):
+                    torch.testing.assert_close(net.state_dict(), start.state_dict(), atol=0, rtol=0)
+                result = original(model, prior, *args)
+                torch.testing.assert_close(prior.state_dict(), start.state_dict(), atol=0, rtol=0)
+                return result
+
+            with (patch.object(sys, "argv", argv), patch.object(distill, "update", side_effect=step),
+                  patch("multideck.load_decks", return_value={"mine": ((1, 1, 0, 1),)}),
+                  patch.object(distill, "random_model", side_effect=AssertionError("student reset"))):
+                distill.main()
+            wrong = root / "other-round.pt"
+            auto.save_checkpoint(wrong, tiny(5, 99, True), VOCAB)
+            with (patch.object(sys, "argv", argv + ["--collector", str(wrong)]),
+                  self.assertRaisesRegex(ValueError, "saved with this round")):
+                distill.main()
+            updated, _ = auto.load_checkpoint(out / "final.pt", "cpu")
+            self.assertFalse(torch.equal(updated.pol_head2.weight, start.pol_head2.weight))
+            self.assertTrue(torch.equal(updated.dense_mean, start.dense_mean))
+
+            # 下一轮只能向声明支持牌表上下文的服务提交这份策略。
+            next_out = root / "round2"
+            plan = root / "plan.json"
+            plan.write_text("{}")
+            example = root / "rollout-0.jsonl"
+            argv = ["random_selfplay.py", "--plan", str(plan), "--out", str(next_out), "--full-search",
+                    "--multideck-example", str(example), "--native-server", "policy_server",
+                    "--init", str(out / "final.pt")]
+            with (patch.object(sys, "argv", argv), patch.object(random_selfplay, "public_vocab", return_value=VOCAB),
+                  patch.object(auto, "gpu_server", side_effect=AssertionError("legacy server")),
+                  patch("export_native_policy.export") as trace, patch("subprocess.Popen") as launcher,
+                  patch("autostone_gpu_server.control_rpc", return_value=dict(vocab=VOCAB))):
+                launcher.return_value.__enter__.return_value.stdout.readline.return_value = "READY 1002"
+                with self.assertRaisesRegex(ValueError, "deck context"):
+                    random_selfplay.main()
+            trace.assert_called_once_with(next_out / "collector.pt", example, next_out, expect_student="multideck")
+            loaded, _ = auto.load_checkpoint(next_out / "collector.pt", "cpu")
+            torch.testing.assert_close(loaded.state_dict(), updated.state_dict(), atol=0, rtol=0)
+
     def test_split_cache_resume_and_model_identity(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)

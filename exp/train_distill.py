@@ -1,6 +1,7 @@
-"""从随机权重拟合已采集的 Gumbel 搜索目标，或用同一切分评估离线检查点。"""
+"""随机初始化蒸馏或从本轮自博弈策略接续更新，并用相同切分评估离线检查点。"""
 
 import argparse
+from copy import deepcopy
 import json
 import math
 from pathlib import Path
@@ -48,13 +49,22 @@ def update(model, collector, optimizer, games, vocab, args):
 def run(args):
     started = time.perf_counter()
     collector, vocab = auto.load_checkpoint(args.collector, args.device)
-    collector.eval().requires_grad_(False)
     if args.evaluate:
         model, saved_vocab = auto.load_checkpoint(args.evaluate, args.device)
         if saved_vocab != vocab:
             raise ValueError("Evaluation and collector vocabularies differ")
+    elif args.from_collector:
+        if not collector.config.use_deck_context or collector.priv_critic is not None:
+            raise ValueError("Self-update requires a public multi-deck collector")
+        for directory in args.offline_dirs:
+            recorded = directory / "collector.pt"
+            if recorded.is_file() and not recorded.samefile(args.collector):
+                raise ValueError("Self-update must use the collector saved with this round")
+        torch.manual_seed(args.seed)
+        model = deepcopy(collector)
     else:
         model = random_model(len(vocab) + 1, args.seed, args.student == "multideck").to(args.device)
+    collector.eval().requires_grad_(False)
     if auto.eot_mask_settings(collector.config) != auto.eot_mask_settings(model.config):
         raise ValueError("Student and collector must use identical EOT masking")
     if collector.config.use_deck_context and not model.config.use_deck_context:
@@ -62,7 +72,7 @@ def run(args):
     if model.config.use_deck_context:
         from multideck import load_decks
         args.decks = load_decks(args.offline_dirs, vocab)
-    train, val, holdout, source = prepare_data(args, model)
+    train, val, holdout, source = prepare_data(args, model, keep_stats=args.from_collector)
 
     def validate(rows, prefix="val"):
         metrics = auto.validate_own_games(model, collector, rows, vocab, args, prior_models={None: collector})
@@ -80,6 +90,7 @@ def run(args):
 
     def report(**metrics):
         metrics.update(step=step, student=args.student, use_deck_context=model.config.use_deck_context,
+                       from_collector=args.from_collector,
                        train_games=len(train), val_games=len(val), holdout_games=len(holdout),
                        params=sum(p.numel() for p in model.parameters()), seconds=elapsed + time.perf_counter() - started)
         if torch.device(args.device).type == "cuda":
@@ -92,6 +103,8 @@ def run(args):
         return
     settings = dict(student=args.student, seed=args.seed, batch_games=args.batch_games, epochs=args.epochs,
                     lr=args.lr, bf16=args.bf16, device=args.device, source=source, collector=file_stamp(args.collector))
+    if args.from_collector:
+        settings["from_collector"] = True
     optimizer = auto.online_optimizer(model, args.lr)
     rng = random.Random(args.seed)
     per_epoch = math.ceil(len(train) / args.batch_games)
@@ -159,17 +172,18 @@ def run(args):
                     return
                 model.train()
     auto.save_checkpoint(args.out / "final.pt", model, vocab, epoch=args.epochs, seed=args.seed,
-                         student=args.student, step=step, lr=args.lr)
+                         student=args.student, step=step, lr=args.lr, from_collector=args.from_collector)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--collector", type=Path, required=True, help="采样时的冻结策略，仅用于还原搜索目标")
+    parser.add_argument("--collector", type=Path, required=True, help="冻结的采样策略，用于还原搜索目标，自更新时另复制为学生")
     parser.add_argument("--offline-dirs", nargs="+", type=Path, required=True)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--student", choices=("base", "multideck"))
     mode.add_argument("--evaluate", type=Path)
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--from-collector", action="store_true", help="C 自博弈从本轮采样参数和归一化统计接续更新")
     parser.add_argument("--data-index", type=Path, help="两种学生共用的分片偏移、切分与训练集归一化统计")
     parser.add_argument("--holdout-seeds", type=Path, help="近似牌组留出种子 JSON 数组，两座位均隔离")
     parser.add_argument("--resume", action="store_true", help="从输出目录的 resume.pt 继续相同训练")
@@ -187,6 +201,8 @@ def main():
     args = parser.parse_args()
     if args.student and args.out is None:
         parser.error("--student requires --out")
+    if args.from_collector and args.student != "multideck":
+        parser.error("--from-collector requires --student multideck")
     if args.evaluate and (args.resume or args.max_updates is not None):
         parser.error("Evaluation does not update or resume training")
     if args.save_every < 1 or (args.max_updates is not None and args.max_updates < 1):
