@@ -9,6 +9,7 @@ import torch
 
 from autostone_fast_inference import _serving_model, prepare_policy_rows
 from autostone_gpu_server import prev_turns_prefix_length
+from check_matchups import read_shard
 from multideck import add_context, load_decks
 from train_autostone import (
     clock_metrics_from_logits, encode_events, encode_state, eot_mask_tag_ids, load_checkpoint, pack_history, pack_states,
@@ -79,36 +80,35 @@ def export(checkpoint, rollout, out, *, device="cuda"):
     if cfg.use_deck_context:
         decks = load_decks([rollout.parent], vocab)
         histories, history_rows, cursors = [], [], []
-    with rollout.open(encoding="utf-8-sig") as f:
-        for line in f:
-            game = json.loads(line)
-            if cfg.history_mode != "none" or cfg.use_deck_context:
-                events = {seat: encode_events(game[f"EventsSeat{seat}"], vocab) for seat in (1, 2)}
-            if cfg.use_deck_context:
-                base = len(histories)
-                histories.extend(events.values())
-            for step in game["Steps"]:
-                if len(step["Actions"]) > 1:
-                    row = encode_state(step, vocab, config=cfg)
-                    if cfg.history_mode != "none" or cfg.use_deck_context:
-                        cursor = step["EventCursor"]
-                        history = events[step["Seat"]]
-                        if not 0 <= cursor <= len(history["ev_src"]):
-                            raise ValueError("Invalid event cursor in rollout")
-                    if cfg.use_deck_context:
-                        row["start_cards"] = decks[game["Primary" if step["Seat"] == game["Seat"] else "Opponent"]]
-                        history_rows.append(base + step["Seat"] - 1)
-                        cursors.append(cursor)
-                    elif cfg.history_mode != "none":
-                        start = max(0, cursor - cfg.max_events)
-                        if cfg.history_mode == "prev_turns":
-                            cursor = start + prev_turns_prefix_length(np.asarray(history["ev_meta"][start:cursor]))
-                        row.update({k: v[start:cursor] for k, v in history.items()})
-                    rows.append(row)
-                if len(rows) == sizes[-1]:
-                    break
+    for line in read_shard(rollout):
+        game = json.loads(line)
+        if cfg.history_mode != "none" or cfg.use_deck_context:
+            events = {seat: encode_events(game[f"EventsSeat{seat}"], vocab) for seat in (1, 2)}
+        if cfg.use_deck_context:
+            base = len(histories)
+            histories.extend(events.values())
+        for step in game["Steps"]:
+            if len(step["Actions"]) > 1:
+                row = encode_state(step, vocab, config=cfg)
+                if cfg.history_mode != "none" or cfg.use_deck_context:
+                    cursor = step["EventCursor"]
+                    history = events[step["Seat"]]
+                    if not 0 <= cursor <= len(history["ev_src"]):
+                        raise ValueError("Invalid event cursor in rollout")
+                if cfg.use_deck_context:
+                    row["start_cards"] = decks[game["Primary" if step["Seat"] == game["Seat"] else "Opponent"]]
+                    history_rows.append(base + step["Seat"] - 1)
+                    cursors.append(cursor)
+                elif cfg.history_mode != "none":
+                    start = max(0, cursor - cfg.max_events)
+                    if cfg.history_mode == "prev_turns":
+                        cursor = start + prev_turns_prefix_length(np.asarray(history["ev_meta"][start:cursor]))
+                    row.update({k: v[start:cursor] for k, v in history.items()})
+                rows.append(row)
             if len(rows) == sizes[-1]:
                 break
+        if len(rows) == sizes[-1]:
+            break
     if len(rows) < 8:
         raise ValueError("Need at least eight decisions with multiple actions")
     global_ids, eot_ids = eot_mask_tag_ids(vocab, cfg)
