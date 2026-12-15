@@ -1429,6 +1429,11 @@ public sealed class FairBotState
         bool showCarried = !exact && options?.ShowOwnCarriedCards == true;
         bool showPublic = exact || options?.ShowPublicCaptures == true;
         var displayedPayloads = new HashSet<int>();
+        SabberStoneCore.Actions.Generic.ProjectDecisionPlay(copy.Player1);
+        SabberStoneCore.Actions.Generic.ProjectDecisionPlay(copy.Player2);
+        if (copyChooser.Choice != null && SabberStoneCore.Actions.Generic.HasDecisionPlay(copyChooser))
+            foreach (var pending in PayloadRules.Entries(copyChooser, PayloadRules.GeneratedDecision))
+                if (pending.Card.Id == "CATA_470t1") displayedPayloads.Add(pending.Id);
         if (showCarried || showPublic)
             for (int id = 0; id < copy.IdEntityDic.Capacity; id++)
             {

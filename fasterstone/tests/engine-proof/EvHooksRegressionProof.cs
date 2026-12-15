@@ -36,6 +36,19 @@ internal static class EvHooksRegressionProof
             EvHooksCardsProof.Pick(game,modified);
             PlayEntity(game,game.Player1,game.IdEntityDic[modified]);
             Check(game.Player1.Choice!=null,"modified Xavius opens its inherited Battlecry decision");
+            var fair = FairBotState.CreateTemplate(game, 1, DeckStyle.Value, new FairOptions()).Instantiate(37);
+            Check(fair.Actions.Length == game.Player1.Choice.Choices.Count, "modified decision retains legal actions");
+            foreach (var action in fair.Actions)
+            {
+                var branch = fair.ApplyLegal(action);
+                while (branch.FingerprintGame.Player1.Choice != null) branch = branch.ApplyLegal(branch.Actions.First());
+                Check(branch.FingerprintGame.IdEntityDic[modified].Card.Id == "EDR_856"
+                    && !branch.FingerprintGame.Resolution.HasSuspendedEffect, "modified decision resolves as the visible card");
+            }
+            Check(fair.Facts.Own.Board.Any(m => m.CardId == "EDR_856")
+                && !fair.FingerprintGame.Player1.NativeTags.Values.Contains(133446)
+                && !fair.FingerprintGame.IdEntityDic.Values.Any(e => e.Card.Id == "JAIL_EVENT_100t"),
+                "the action, board and continuation expose only the visible identity");
             foreach(var next in new[]{game.CloneExact(history:true),Game.LoadSnapshotWithPools(game.SaveSnapshot(),game.OfflinePools),game}) {
                 B15PoolTest.AnswerAll(next);
                 Check(next.Player1.Choice==null && !next.Resolution.HasSuspendedEffect

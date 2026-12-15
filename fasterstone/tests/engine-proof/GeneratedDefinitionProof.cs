@@ -113,6 +113,9 @@ internal static class GeneratedDefinitionProof
         var definition=GeneratedDefinitionRules.Creation(Cards.FromId("END_010"),Cards.FromId("CORE_EX1_012"));
         var body=(Minion)Generic.DrawCard(p,definition);PlayEntity(g,p,body);
         Check(p.Choice?.Choices.Count==2,"composed Choose One payload opens its native choices");
+        var root = FairBotState.CreateTemplate(g, p.PlayerId, DeckStyle.Value, new FairOptions()).Instantiate(37);
+        Check(root.Actions.Length == 2 && root.Actions.All(a => !root.ApplyLegal(a).FingerprintGame.Resolution.HasSuspendedEffect),
+            "both choices of a visible creation must resolve in search");
         foreach(var next in new[]{g,g.CloneExact(history:true),Game.LoadSnapshot(g.SaveSnapshot())}) {
             var owner=next.Player1;
             B18GeneratedProof.Answer(next,owner.Choice.Choices.Single(id=>next.IdEntityDic[id].Card.Id=="END_010a"));

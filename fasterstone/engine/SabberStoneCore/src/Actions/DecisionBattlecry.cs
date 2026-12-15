@@ -24,6 +24,14 @@ namespace SabberStoneCore.Actions
         internal static bool IsDecisionRecipe(Controller c) => HasDecisionPlay(c) || HasDecisionSpell(c) || c[AutomaticDecisionTag] != 0 || LocationRules.HasPending(c);
         internal static bool HasDecisionPlay(Controller controller) => controller[DecisionSource] != 0;
 
+        internal static void ProjectDecisionPlay(Controller c)
+        {
+            if (c[DecisionDefinition] != 133446) return;
+            // 伪装牌打出后，后续战吼沿用可见原卡的配方，不能依赖已遮蔽的答案标记。
+            var visible = DiscoverRealRules.VisibleBase(PayloadRules.DecisionDefinition(c, c[DecisionDefinition]));
+            c.NativeTags[DecisionDefinition] = visible.AssetId;
+        }
+
         private static void BeginDecisionPlay(Controller c, IPlayable source, ICharacter target, DecisionBattlecryTask task)
         {
             if (HasDecisionPlay(c)) throw new InvalidOperationException("A decision play is already pending.");
