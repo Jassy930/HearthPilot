@@ -79,6 +79,17 @@ public sealed class FairCard
     internal readonly bool HasEntityReference;
     internal static bool UsesEntityNumber(Card card) =>
         PayloadRules.ReferencesEntity(card, GameTag.TAG_SCRIPT_DATA_NUM_1) && !PayloadRules.UsesReferenceTag(card);
+    internal static bool HasStoredComponent(IPlayable host) =>
+        host?.Card?.Id is "MEND_046t" or "TIME_704t" or "EDR_259e1" or "EDR_454t" or "BE_055t";
+    internal static IPlayable SharedComponent(EngineGame game, IPlayable host, int viewer)
+    {
+        if (host is EngineUnknown || !HasStoredComponent(host)) return null;
+        // 惰性克隆的槽位可能仍借用父局实体，存储项与授权必须在当前分支读取。
+        if (host.Game != game) host = game.IdEntityDic[host.Id];
+        int key = host.Card.Id == "BE_055t" ? PayloadRules.WeaponSpell : 1;
+        var stored = PayloadRules.Entries(host, key).FirstOrDefault();
+        return stored != null && PayloadRules.SharedWith(stored, viewer) ? stored : null;
+    }
     private static readonly FairCard[] MaskedHandSlots = new FairCard[20];
     private static readonly IReadOnlyList<FairCard>[] MaskedHands = new IReadOnlyList<FairCard>[22];
     [ThreadStatic] private static (int[] Tags, long First, long Second, Card Definition, FairCard Card)[] fairCardCache;
@@ -901,15 +912,15 @@ internal sealed class PrivateDiscardTally
 public sealed class FairBotState
 {
     // Only effects created by this player's known cards can add their identity to a fair search key.
-    // carried-reuse: what the bot's own entity-reference hosts carry. A payload hidden from this view reads as its masked definition.
+    // 旧版 carried-reuse 仅覆盖本方手牌和场面，沿用同一可见性判断。
     internal string OwnCarriedKey()
     {
 #if ENGINE_SOURCE
         var bot = Bot;
         var b = new System.Text.StringBuilder();
         foreach (var host in bot.HandZone.Cast<IPlayable>().Concat(bot.BoardZone.Slots)) {
-            if (host == null || !SabberStoneCore.Actions.PayloadRules.ReferencesEntity(host.Card, GameTag.TAG_SCRIPT_DATA_NUM_1)) continue;
-            if (game.IdEntityDic.TryGetValue(host[GameTag.TAG_SCRIPT_DATA_NUM_1], out var payload)) b.Append(host.Id).Append('=').Append(payload.Card.Id).Append(',');
+            var payload = FairCard.SharedComponent(game, host, owner);
+            if (payload != null) b.Append(host.Id).Append('=').Append(payload.Card.Id).Append(',');
         }
         return b.ToString();
 #else
@@ -923,8 +934,10 @@ public sealed class FairBotState
         List<string> effects = null;
         AddPlayer(bot);
         AddPlayer(bot.Opponent);
-        AddZone(bot.HandZone);
+        AddZone(bot.HandZone, components: true);
         AddZone(bot.SecretZone);
+        foreach (var aura in bot.SecretZone.Auras) AddComponent(aura);
+        AddComponent(bot.Hero.Weapon);
         if (effects == null) return "";
         effects.Sort(StringComparer.Ordinal);
         return string.Join(",", effects);
@@ -937,14 +950,22 @@ public sealed class FairBotState
             Add(player.Hero.Weapon);
             if (player.BoardZone.HasLocations) {
                 var slots = player.BoardZone.Slots;
-                for (int i = 0; i < slots.Count; i++) Add(slots[i]);
-            } else AddZone(player.BoardZone);
+                for (int i = 0; i < slots.Count; i++) { Add(slots[i]); AddComponent(slots[i]); }
+            } else AddZone(player.BoardZone, components: true);
             AddZone(player.GraveyardZone);
         }
-        void AddZone<T>(SabberStoneCore.Model.Zones.Zone<T> zone) where T : IPlayable
+        void AddZone<T>(SabberStoneCore.Model.Zones.Zone<T> zone, bool components = false) where T : IPlayable
         {
-            for (int i = 0; i < zone.Count; i++)
-                if (zone.ReadSlot(i).AppliedEnchantments?.Count > 0) Add(zone[i]);
+            for (int i = 0; i < zone.Count; i++) {
+                var card = zone.ReadSlot(i);
+                if (components) AddComponent(card);
+                if (card.AppliedEnchantments?.Count > 0) Add(zone[i]);
+            }
+        }
+        void AddComponent(IPlayable host)
+        {
+            var stored = FairCard.SharedComponent(game, host, owner);
+            if (stored != null) (effects ??= new List<string>()).Add(host.Id + "=" + stored.Card.Id);
         }
         void Add(IEntity host)
         {
