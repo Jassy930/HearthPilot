@@ -1742,6 +1742,7 @@ public sealed class FairBotState
         }
         var projectedRewards = opaqueRewards.Count == 0 ? emptyQuestRewards :
             opaqueRewards.ToDictionary(p => canonicalIds != null && canonicalIds.TryGetValue(p.Key, out int id) ? id : p.Key, p => p.Value);
+        if (!exact && choices != null) FairChoiceOrder.RestoreStoneQueue(chooser, copyChooser);
 #endif
         var rootDeckSlots = !exact && options?.TrackOwnDeck == true
             ? new[] { copy.Player1, copy.Player2 }.ToDictionary(p => p.PlayerId, p => new HashSet<int>(p.DeckZone.Select(c => c.Id)))
