@@ -79,7 +79,8 @@ def inspect_game(game, decks, prior, report, *, frozen_plays=False):
         events = game[f"EventsSeat{seat}"]
         other = game[f"EventsSeat{3-seat}"]
         powers = set()
-        llane = any(e["IsOwn"] and e["EventType"] == 12 and e["SourceCardId"] == "TIME_875t" for e in events)
+        # JAIL_430 可在开局复制莱恩，按两边实际触发数判断互换，不从提交的牌表猜测。
+        llane = Counter(e["IsOwn"] for e in events if e["EventType"] == 12 and e["SourceCardId"] == "TIME_875t")
         for i, event in enumerate(events):
             if event["IsOwn"]:
                 continue
@@ -167,9 +168,11 @@ def inspect_game(game, decks, prior, report, *, frozen_plays=False):
                 note(errors, "prior", key, j, expected=expected, observed=dense[95])
             report["max_prior_error"] = max(report["max_prior_error"], error)
             if opening:
-                if llane:
+                if llane[True]:
                     counts["llane_openings"] += 1
-                    if amounts(state["OwnDeck"])["TIME_875t"]:
+                    if llane[False]:
+                        counts["llane_exchanges"] += 1
+                    if amounts(state["OwnDeck"])["TIME_875t"] > llane[False]:
                         note(review, "llane_retained", key, j)
                 continue
             counts["prior_rows"] += 1
