@@ -119,8 +119,11 @@ class AutoConfig:
         if self.public_history not in PUBLIC_HISTORIES or (
                 self.public_history != "counts" and (not self.use_deck_context or self.max_events != 256)):
             raise ValueError("Expected deck context and a 256-event wire window for public history")
-        if self.action_head not in ACTION_HEADS or (self.action_head != "v3" and not self.use_deck_context):
-            raise ValueError("Expected a supported action head and deck context for V4")
+        base_flat = (self.action_head == "flat" and self.arch_version == 3 and self.history_mode == "none"
+                     and self.mask_hand_age and self.eot_mask_version == 3 and not self.combat_bias)
+        if self.action_head not in ACTION_HEADS or (
+                self.action_head != "v3" and not self.use_deck_context and not base_flat):
+            raise ValueError("Expected a supported action head with deck context or flat on a masked no-history V3")
         if self.resource_encoder not in RESOURCE_ENCODERS or (self.resource_encoder != "mean" and not self.use_deck_context):
             raise ValueError("Expected a supported resource encoder and deck context for V4")
         if self.eot_mask_version not in (1, 2, 3):

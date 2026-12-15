@@ -2171,3 +2171,33 @@ python -m pytest -q exp/test_duel_repeats.py exp/test_duel_generalization.py exp
 ```
 
 主项仍为胜局数除以全部对局数，和局不计胜。每个比赛种子双持牌方向各换座两局，先对训练重复平均四局胜场，再计算配对差和区间。另列每个训练种子的差、两臂胜负和、分别持第一副和第二副牌的胜率及训练间标准差。普通局先手与物理座位绑定，单艾雅固定后手，先手分组不能估计独立的先手效应。排表在每个种子内先选抽样模式再抽双方，允许镜像，热门配对可重复。固定搜索、事后按超时判负与实际定时停搜分别报告。角色轮次固定，原始主牌计时只记第一副牌持有者，双方耗时沿用 `duel_matrix.py` 核对完整 `DecisionTimes`。本次仅静态检查，未读实战数据。[合成测试](../../exp/test_duel_repeats.py) 由主线运行。
+
+### 2026-12-16 · t-flat 在 V3 迁移主干上单独增加扁平动作交互
+
+第六批主线 `38ed1d9` 在 dt RTX 5090 的 8,192 局 Top100 上用种子 42 比较。flat-count 相对 r3-count 的 FP32 策略 KL 低 .00018342，95% 配对区间 [−.00023296, −.00013388]，Top1 低约 0.11 个百分点。r3-static 相对 t-base 的 KL 高 .00009304。两项都依赖各自训练背景，不能相加推算 t-flat 的结果。
+
+[新增配置](../../exp/train_distill.py) 沿用 t-base 的 `--student base --init-v3`，只加 `--action-head flat`。从原 V3 继承公开主干、词表、归一化和动态余牌，保留无历史路径，不读起始牌表、前缀计数或序列。[迁移](../../exp/transfer_v4.py)只新增一个零初始化的无偏置投影，输入是来源与目标、来源与局面、目标与规划向量的逐元素积。按第六批 256 维配置推算，增加 196,608 个参数，总数 9,735,434，参与公开前向约 6,346,756。仍保存未参与前向的旧历史层。实际成本需包含重复分组和近分重算。
+
+无重复动作时第 0 步与 t-base 对齐。有 n 个可见描述相同的合法副本时，每份动作分数减去 log(n)，合计保留单份动作的概率质量，与逐副本计分的旧 V3 可能不同。无目标出牌仍可用来源和局面的交互。没有来源和目标的结束回合不受新增投影直接影响。共享参数仍参与训练和梯度裁剪。
+
+以下按第六批同一 R12a 初始化与冻结采集器、相同切分、单轮 1,843 次更新和 565,824 个策略目标设计。先用 10 倍分支学习率与 flat-count 的新增投影对齐，只有该矩阵的峰值为 3e−5。若要分开检验动作头与学习率，再补 1 倍组。完整断点续跑使用原训练参数追加 `--resume`，保留原 `--init-v3`。多牌组自更新的 `--from-collector` 不适用于 t-flat。若有留出须和原训练一样传 `--holdout-seeds` 和 `--defer-holdout`。
+
+```bash
+data=(--offline-dirs "$a" "$b" --data-index "$index" --collector "$r12a" --device cuda --mask-hand-age)
+if [[ -n ${held:-} ]]; then data+=(--holdout-seeds "$held" --defer-holdout); fi
+train=("${data[@]}" --student base --init-v3 "$r12a" --action-head flat --no-dropout --lr 3e-6 --bf16
+       --batch-games 4 --epochs 1 --seed "${seed:-42}" --workers "${workers:-3}" --save-every 500)
+python exp/train_distill.py "${train[@]}" --branch-lr-scale 10 --out "$out/t-flat"
+python exp/train_distill.py "${train[@]}" --out "$out/t-flat1"
+python exp/distill_curve.py --only-change action_head --run "base=$out/t-base" --run "flat1=$out/t-flat1"
+python exp/distill_curve.py --only-change branch_lr_scale --run "flat1=$out/t-flat1" --run "flat=$out/t-flat"
+python exp/distill_probe.py "${data[@]}" --all --model "base=$out/t-base/final.pt" \
+    --model "flat=$out/t-flat/final.pt" --model "flat1=$out/t-flat1/final.pt" --reference flat1 base
+python exp/export_native_policy.py "$out/t-flat/final.pt" "$example" "$out/t-flat-serve" \
+    --expect-student base --expect-action-head flat --device cuda
+python -m pytest -q exp/test_transfer_flat.py exp/test_transfer_v4.py exp/test_decision_probe_modules.py exp/test_v4_size.py
+```
+
+沿用 `3 none_v2`，词表保留 `history_mode=none` 并标注 `action_head=flat`。旧 t-base 可指定 `--expect-action-head v3`。原生固定输入与逐字节核对沿用主线 `ee3368c` 的方法，估值仍需发送事件以判定回合末。三种子使用上节 `distill_repeats.py`，参照和候选分别为 t-base、t-flat。`decision_probe_modules --base-run` 的主干分解仍只接受原始 V3 头，t-flat 也不能冒充原始 `--init-v3`。
+
+[合成回归](../../exp/test_transfer_flat.py) 使用四卡、16 维、初始化与采集器种子 41 和 43、学生种子 42，测试初值与随机态、可变合法动作和重复平分、分支学习率、两步训练中途恢复及 CPU BF16 导出重载。本次仅静态检查，主线代测，尚无 t-flat 离线或实战结果。

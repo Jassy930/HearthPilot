@@ -7,7 +7,9 @@ import torch
 import train_autostone as auto
 
 
-def new_branch(key):
+def new_branch(key, *, multideck=True):
+    if not multideck:
+        return key.startswith("pol_interaction.")
     return key.startswith(("hist_", "history_", "deck_", "event_counts.", "public_events.",
                            "pol_interaction.", "pol_query.", "pol_query_norm.")) or ".cross" in key
 
@@ -38,7 +40,7 @@ def expand_to_m(model):
 
 def scale_branches(model, optimizer, scale):
     # 按迁移时跳过的参数切分，保留原优化器的衰减和其他选项。
-    branch = {p for name, p in model.named_parameters() if new_branch(name)}
+    branch = {p for name, p in model.named_parameters() if new_branch(name, multideck=model.config.use_deck_context)}
     if model.config.v4_size == "m":
         # 牌表块已全部归入新增分支。新增局面块的自注意力、前馈和归一化也没有 V3 来源。
         for block in model.state_blocks[auto.V4_SIZES["s"]["state_layers"]:]:
@@ -55,8 +57,8 @@ def initialize(path, vocab, seed, multideck, *, action_head="v3", public_history
     old, ids = auto.load_checkpoint(path, "cpu", mask_hand_age=True)
     c = old.config
     if (ids != vocab or c.arch_version != 3 or c.history_mode != "none" or c.use_deck_context
-            or c.eot_mask_version != 3 or action_head not in ("v3", "flat", "query")):
-        raise ValueError("Transfer requires matching V3 vocabulary, EOT v3, no history and a v3, flat or query policy")
+            or c.eot_mask_version != 3 or c.action_head != "v3" or action_head not in ("v3", "flat", "query")):
+        raise ValueError("Transfer requires matching vocabulary, EOT v3 and a no-history V3 source with a v3 head")
     cfg = replace(c, use_deck_context=multideck, history_layers=1 if multideck else c.history_layers,
                   use_omniscient_critic=False, use_clock_head=False, use_delta_head=False, delta_arch=1,
                   action_head=action_head, public_history=public_history)
@@ -66,9 +68,12 @@ def initialize(path, vocab, seed, multideck, *, action_head="v3", public_history
     # 旧模型的事件编码器和跨注意力从未参与无历史前向。新牌表分支从独立初值开始。
     source = old.state_dict()
     for key, tensor in model.state_dict().items():
-        if multideck and new_branch(key):
+        if new_branch(key, multideck=multideck):
             continue
         tensor.copy_(source[key])
+    if action_head in ("flat", "query"):
+        # 相同描述的动作仍按 D2 平分组内概率。
+        model.pol_interaction.weight.zero_()
     if multideck:
         # 初始附加向量与跨注意力输出严格为零，保留到各分支的梯度路径。
         model.history_norm.weight.zero_()
@@ -78,9 +83,6 @@ def initialize(path, vocab, seed, multideck, *, action_head="v3", public_history
         for block in model.state_blocks:
             block.cross.kv.bias.zero_()
             block.cross.out.bias.zero_()
-        if action_head in ("flat", "query"):
-            # 相同描述的动作仍按 D2 平分组内概率。
-            model.pol_interaction.weight.zero_()
         if action_head == "query":
             model.pol_query.out.weight.zero_()
             model.pol_query.out.bias.zero_()
