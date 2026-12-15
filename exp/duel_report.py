@@ -62,7 +62,7 @@ def timed_result(record, candidate, budget, turns, decisions):
     times = record.get("DecisionTimes")
     if not times:
         raise ValueError("Missing both players' decision times")
-    elapsed = Counter()
+    elapsed, pending_stops = Counter(), Counter()
     timeout = previous = steps = 0
     for sample in times:
         seat, turn, ms = sample["Seat"], sample["Turn"], sample["Ms"]
@@ -75,19 +75,51 @@ def timed_result(record, candidate, budget, turns, decisions):
         if type(stopped) is not bool or (stopped and (not turn or not record.get("ScheduledTurnMs"))):
             raise ValueError("Invalid search time stop")
         steps += seat == record["Seat"] and turn > 0
+        cost = decisions["candidate" if seat == candidate else "baseline"]
         if turn > 0:
-            cost = decisions["candidate" if seat == candidate else "baseline"]
             cost["count"] += 1
             cost["stopped"] += stopped
             cost["ms"] += ms
-        elapsed[seat, turn] += ms
-        if not timeout and elapsed[seat, turn] > budget:
+        before = elapsed[seat, turn]
+        after = before + ms
+        elapsed[seat, turn] = after
+        if stopped:
+            # 只知道整次决策的区间，跨线时无法定位内部停搜检查发生在时限哪侧。
+            if before > budget:
+                cost[seat, "started_over_budget"] += 1
+            elif after > budget:
+                cost[seat, "crossed_budget"] += 1
+            else:
+                cost[seat, "ended_within_budget"] += 1
+            if timeout:
+                key = "after_own_first_timeout" if timeout == seat else "after_opponent_first_timeout"
+                cost[seat, key] += 1
+            elif after > budget:
+                cost[seat, "at_first_timeout"] += 1
+            else:
+                pending_stops[seat, turn] += 1
+        if not timeout and after > budget:
             timeout = seat
+            cost[seat, "first_timeouts"] += 1
+            if (seat, turn) in pending_stops:
+                cost[seat, "first_timeouts_with_prior_stop"] += 1
     if steps != record["Steps"] or (1, 0) not in elapsed or (2, 0) not in elapsed:
         raise ValueError("Incomplete decision times")
     for (seat, _), ms in elapsed.items():
         turns["candidate" if seat == candidate else "baseline"].append(ms)
+    for (seat, _), count in pending_stops.items():
+        role = "candidate" if seat == candidate else "baseline"
+        decisions[role][seat, "before_first_timeout" if timeout else "no_timeout"] += count
     return timeout
+
+
+def search_stop_timing(cost):
+    fields = ("ended_within_budget", "crossed_budget", "started_over_budget",
+              "no_timeout", "before_first_timeout", "at_first_timeout",
+              "after_own_first_timeout", "after_opponent_first_timeout",
+              "first_timeouts", "first_timeouts_with_prior_stop")
+    seats = {str(s): {key: cost[s, key] for key in fields} for s in (1, 2)}
+    return {key: cost[1, key] + cost[2, key] for key in fields} | {"by_seat": seats}
 
 
 def paired_rates(current, reference):
@@ -243,6 +275,8 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_se
                 first_timeouts=timeouts[role], turns=len(times), search_stops=decisions[role]["stopped"],
                 decisions=n, avg_decision_ms=decisions[role]["ms"] / n if n else None,
                 **{f"p{p}_ms": times[math.ceil(len(times) * p / 100) - 1] for p in (50, 95, 99)})
+            if scheduled:
+                tables["turn_budget"][role]["search_stop_timing"] = search_stop_timing(decisions[role])
     if by_seed is not None:
         by_seed["total"] = total.seeds
         if turn_budget_ms is not None:

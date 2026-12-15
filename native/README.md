@@ -347,6 +347,13 @@ uv run --active python exp/duel_report.py "$run/plan.json" --training "$batch1/p
 
 `batch1`、`batch2` 指生成训练数据的两个目录，按实际训练范围给全排表。报告 `total` 是打完整局的结果，`turn_budget.total` 以先超时者判负。后者用 `mode=scheduled` 标记对战时已启用时限的结果，`mode=posthoc` 代表固定搜索完成后再套用时限。职业与流派矩阵按这两种胜负口径分别列出。每方的 `search_stops` 记录提前停止搜索的决策数，`first_timeouts` 统计先超时的局数。不同并发度会改变排队时间，保持进程数和并发数相同。
 
+只有 `scheduled` 在 `turn_budget.candidate` 和 `turn_budget.baseline` 下增报 `search_stop_timing`。`by_seat` 的 `"1"`、`"2"` 用实际行动座位，交换持牌方后仍按模型归属汇总。以下两种分类各自合计为 `search_stops`。
+
+- **本座本回合的累计用时**按带 `StoppedForTime` 的整次决策划分。返回时仍在时限内或恰好用完记 `ended_within_budget`，开始时未超、返回时已超记 `crossed_budget`，开始前已超记 `started_over_budget`。
+- **相对整局首次超时的行动顺序**分为整局未超时 `no_timeout`、首次超时前 `before_first_timeout`、首次超时的那次决策 `at_first_timeout`、本方或对方先超时之后 `after_own_first_timeout`、`after_opponent_first_timeout`。换牌也可先超时。后续停搜仍计数，无法再影响该局的限时判定。
+
+`first_timeouts_with_prior_stop` 按局计，表示本方 `first_timeouts` 中同座同回合已有更早停搜决策的局数。报告按 `Choose` 外层耗时累计，引擎在内部用单独的计时器调度。日志没有内部检查时间戳，无法定位跨线决策内部的停搜时刻，也不能据此推断停搜挽回或造成了多少超时。原有胜负、停搜总数与 CSV 口径不变。
+
 ### 手动评测一轮
 
 保留 R12a 服务。在采样终端导出候选权重，并在独立端口启动候选服务。使用未参与训练的种子。核对 `paired_seeds` 等于排表种子数、`games` 和 `valid` 均为两倍种子数。看 `seed_wr_ci95` 时每对先后手只算一个独立样本。

@@ -228,6 +228,7 @@ class DuelReportTests(unittest.TestCase):
         self.assertEqual(report["total"], self.run_report()["total"])
         clocks = report["turn_budget"]
         self.assertEqual(clocks["mode"], "posthoc")
+        self.assertNotIn("search_stop_timing", clocks["candidate"])
         self.assertEqual(clocks["candidate"]["first_timeouts"], 1)
         self.assertEqual(clocks["baseline"]["first_timeouts"], 1)
         self.assertEqual(clocks["baseline"]["p99_ms"], 20)
@@ -279,6 +280,46 @@ class DuelReportTests(unittest.TestCase):
         self.swapped[-1]["DecisionTimes"].pop(0)
         with self.assertRaisesRegex(ValueError, "Incomplete"):
             analyze(self.plan, self.train, self.decks, self.primary, self.swapped, 10)
+
+    def test_stop_timing_by_seat_turn_and_first_timeout(self):
+        def play(row, *moves, opening=0):
+            row["ScheduledTurnMs"] = 10
+            row["Steps"] = sum(seat == row["Seat"] for seat, _, _ in moves)
+            row["DecisionTimes"] = [dict(Seat=1, Turn=0, Ms=0), dict(Seat=2, Turn=0, Ms=opening)]
+            row["DecisionTimes"] += [dict(Seat=s, Turn=t, Ms=ms, StoppedForTime=True) for s, t, ms in moves]
+
+        for row in self.primary + self.swapped:
+            play(row, (row["Seat"], 1, 1))
+            del row["DecisionTimes"][-1]["StoppedForTime"]
+        # 恰好 10 ms 尚未超时。另一座插入选择，下一回合重开本座的钟，整局判负不重置。
+        play(self.primary[0], (1, 1, 10), (2, 1, 7), (1, 1, .5), (1, 1, 1), (2, 1, 3), (1, 2, 4))
+        play(self.primary[1], (2, 1, 7), (2, 2, 11))
+        del self.primary[1]["DecisionTimes"][-1]["StoppedForTime"]
+        play(self.swapped[0], (1, 1, 10), (2, 2, 10))
+        play(self.swapped[1], (2, 1, 11), (1, 2, 12), opening=11)
+        clock = self.run_report()["turn_budget"]
+        candidate, baseline = (clock[role]["search_stop_timing"] for role in ("candidate", "baseline"))
+        for role in ("candidate", "baseline"):
+            counts = clock[role]["search_stop_timing"]
+            for key, value in counts.items():
+                if key != "by_seat":
+                    self.assertEqual(value, sum(seat[key] for seat in counts["by_seat"].values()))
+            self.assertEqual(counts["first_timeouts"], clock[role]["first_timeouts"])
+            for keys in (("ended_within_budget", "crossed_budget", "started_over_budget"),
+                         ("no_timeout", "before_first_timeout", "at_first_timeout",
+                          "after_own_first_timeout", "after_opponent_first_timeout")):
+                self.assertEqual(sum(counts[k] for k in keys), clock[role]["search_stops"])
+        self.assertEqual(candidate["by_seat"]["1"], dict(
+            ended_within_budget=2, crossed_budget=2, started_over_budget=1,
+            no_timeout=0, before_first_timeout=1, at_first_timeout=1,
+            after_own_first_timeout=2, after_opponent_first_timeout=1,
+            first_timeouts=1, first_timeouts_with_prior_stop=1))
+        self.assertEqual(candidate["by_seat"]["2"]["no_timeout"], 1)
+        self.assertEqual(candidate["by_seat"]["2"]["first_timeouts_with_prior_stop"], 0)
+        self.assertEqual(baseline["by_seat"]["2"]["before_first_timeout"], 1)
+        self.assertEqual(baseline["by_seat"]["2"]["after_opponent_first_timeout"], 1)
+        self.assertEqual(baseline["first_timeouts_with_prior_stop"], 0)
+        self.assertEqual(baseline["at_first_timeout"], 0)
 
     def test_clock_rejects_legacy_incomplete_or_invalid_timing(self):
         for budget in (0, float("nan"), 10):
