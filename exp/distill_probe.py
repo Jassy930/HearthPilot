@@ -79,7 +79,7 @@ def parameter_counts(model, batch):
 
 
 class DistillProbe:
-    def __init__(self, models, pool=None, *, mask_hand_age=False, device="cpu", references=()):
+    def __init__(self, models, pool=None, *, mask_hand_age=False, device="cpu", references=(), single_win_pair=None):
         self.models = models
         self.references = {}
         for model, base in references:
@@ -94,6 +94,10 @@ class DistillProbe:
         self.seeds = set()
         self.games = 0
         self.rows = defaultdict(list)
+        self.single_win = None
+        if single_win_pair:
+            from decision_probe_single_win import SingleWinPair
+            self.single_win = SingleWinPair(models, single_win_pair)
         self.strict = mask_hand_age or any(net.config.mask_hand_age for net, _, _ in models.values())
         teacher, vocab, decks = models["collector"]
         self.config = replace(teacher.config, mask_hand_age=self.strict)
@@ -154,6 +158,8 @@ class DistillProbe:
         prior = output["policy_logits"][rows].double().softmax(-1)
         self.rows["remaining"].append(batch["deck_counts"][rows].sum(-1))
         batch = {k: batch[k][rows] for k in ("act_mask", "act_ids", "act_info")}
+        if self.single_win:
+            self.single_win.add(game, steps, rows, batch["act_mask"], outputs)
         levels = groups(batch)
         self.rows["seed"].append(torch.full((len(steps),), game["Seed"]))
         self.rows["actions"].append(batch["act_mask"].sum(-1))
@@ -201,8 +207,11 @@ class DistillProbe:
             reference = self.references.get(name, students[0])
             if name != reference:
                 results[name]["delta_kl_vs_" + reference] = paired_gain(data[name, "kl"] - data[reference, "kl"], cluster)
-        return dict(mask_hand_age=self.strict, games=self.games, seeds=len(self.seeds), rows=len(n),
-                    target_entropy=float(data["entropy"].mean()), models=results)
+        report = dict(mask_hand_age=self.strict, games=self.games, seeds=len(self.seeds), rows=len(n),
+                      target_entropy=float(data["entropy"].mean()), models=results)
+        if self.single_win:
+            report["single_win"] = self.single_win.report(data)
+        return report
 
 
 if __name__ == "__main__":
@@ -216,6 +225,8 @@ if __name__ == "__main__":
     count.add_argument("--per-dir", type=int, default=16, help="每目录每个集合取前 N 个种子的两座位")
     count.add_argument("--all", action="store_const", dest="per_dir", const=None, help="核对完整验证和留出集")
     parser.add_argument("--collector", type=Path, required=True)
+    parser.add_argument("--single-win-pair", nargs=2, metavar=("BASE", "CANDIDATE"),
+                        help="按总访问次数和该回合实胜分组，报告候选相对参照的改判和配对差")
     parser.add_argument("--model", action="append", required=True, help="NAME=CHECKPOINT，首个模型作配对差值基准")
     parser.add_argument("--reference", nargs=2, action="append", default=[], metavar=("MODEL", "BASE"),
                         help="指定该学生的配对 KL 参照，可用 collector。每个学生至多指定一次")
@@ -223,5 +234,6 @@ if __name__ == "__main__":
     if args.per_dir is not None and args.per_dir < 1:
         parser.error("Expected positive --per-dir")
     args.model.insert(0, f"collector={args.collector}")
-    probe = partial(DistillProbe, mask_hand_age=args.mask_hand_age, device=args.device, references=args.reference)
+    probe = partial(DistillProbe, mask_hand_age=args.mask_hand_age, device=args.device, references=args.reference,
+                    single_win_pair=args.single_win_pair)
     print(json.dumps(run(args, probe), allow_nan=False, indent=2))
