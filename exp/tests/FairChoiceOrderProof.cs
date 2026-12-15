@@ -13,7 +13,8 @@ internal static partial class TurnValueExperiment
         foreach (int seat in new[] { 1, 2 })
         foreach (string scenario in new[] { "EDR_856", "TIME_432", "TIME_432-own", "EDR_528", "EDR_528-combo",
             "TLC_515", "TIME_701", "CATA_591", "CAP_403", "TLC_521", "TLC_451", "JAIL_734", "JAIL_303", "JAIL_851",
-            "ICC_415", "UNG_029", "BOT_435", "CFM_605", "TRL_339", "TSC_030" })
+            "ICC_415", "UNG_029", "BOT_435", "CFM_605", "TRL_339", "TSC_030",
+            "EDR_528-stone", "EDR_856-stone", "TIME_432-stone", "CAP_403-stone", "TLC_515-stone" })
         {
             var a = Run(seat, scenario, false);
             var b = Run(seat, scenario, true);
@@ -38,14 +39,16 @@ internal static partial class TurnValueExperiment
         static (string[] Raw, string[] Pairs, Dictionary<string, string> Rows) Run(int seat, string scenario,
             bool reverse, bool changeGifts = false)
         {
+            bool stone = scenario.EndsWith("-stone", StringComparison.Ordinal);
             string source = scenario.Split('-')[0];
-            bool gift = scenario is "EDR_856" or "EDR_528-combo";
+            if (stone) scenario = source;
+            bool gift = scenario is "EDR_856" or "EDR_528-combo" || stone && source == "EDR_528";
             bool enemy = scenario is "TIME_432" or "CAP_403" or "TLC_521" or "EDR_528" or "EDR_528-combo" or "BOT_435" or "CFM_605";
             bool hand = source is "JAIL_303" or "JAIL_851";
             bool duplicate = hand || source == "TLC_521";
             string[] pool = source switch {
                 "UNG_029" => ["CS2_024", "CS2_029"],
-                "TLC_515" or "TIME_701" or "CATA_591" => ["CS2_182", "CS2_231", "CS2_200"],
+                _ when stone || source is "TLC_515" or "TIME_701" or "CATA_591" => ["CS2_182", "CS2_231", "CS2_200"],
                 _ => ["CS2_182", duplicate ? "CS2_182" : "CS2_200"]
             };
             var game = FairFixture(CardClass.ROGUE, Enumerable.Repeat("CS2_182", 4).Concat(pool).ToArray(),
@@ -78,9 +81,15 @@ internal static partial class TurnValueExperiment
                 var coin = Add(owner, "GAME_005", Zone.HAND);
                 FairMove(game, trace, t => t.Source == coin);
             }
+            if (stone)
+            {
+                var weapon = Add(owner, "TLC_460t", Zone.HAND);
+                FairMove(game, trace, t => t.Source == weapon);
+            }
             var spell = Add(owner, source, Zone.HAND);
-            // 两张普通随从，种子 29/54 分别给复制、吸血和吸血、复制。交换库序后配对相同。
-            game.SetRandomSeed(gift && reverse && !changeGifts ? 54 : 29);
+            // 两张用 29/54，三张用 569/117。先打武器也会触发连击，交换库序后保留对应的赠礼。
+            bool flipGift = gift && reverse && !changeGifts;
+            game.SetRandomSeed(stone && gift ? (flipGift ? 117 : 569) : (flipGift ? 54 : 29));
             FairMove(game, trace, t => t.Source == spell);
             if (scenario == "TIME_432")
                 FairMove(game, trace, t => t is ChooseTask c && game.IdEntityDic[c.Choices.Single()].Card.Id == "CS2_182");
@@ -134,6 +143,19 @@ internal static partial class TurnValueExperiment
                     Apply(copy, ChooseTask.Pick(copy.CurrentPlayer, id));
                     var branch = view.ApplyLegal(BotAction.From(tasks[i]));
                     var actor = branch.FingerprintGame.CurrentPlayer;
+                    if (stone)
+                    {
+                        var rejected = original.Where(n => n != id).Select(n => game.IdEntityDic[n].Card.Id);
+                        var live = copy.CurrentPlayer;
+                        var visible = picks.Where((_, j) => j != i).Select(p => game.IdEntityDic[p.Choices.Single()].Card.Id);
+                        Require(live.BoardZone.TakeLast(2).Select(m => m.Card.Id).SequenceEqual(rejected) &&
+                            live.Hero.Weapon.Durability == owner.Hero.Weapon.Durability - 1 &&
+                            actor.Hero.Weapon.Durability == live.Hero.Weapon.Durability,
+                            $"{scenario}: Stone must play both rejections in actual order and spend one charge.");
+                        Require(actor.BoardZone.TakeLast(2).Select(m => m.Card.Id).SequenceEqual(visible),
+                            $"{scenario}: simulated Stone did not follow the displayed order.");
+                        rows[$"stone{seed}/{i}"] = string.Join(",", actor.BoardZone.Select(m => m.Card.Id));
+                    }
                     if (hand)
                     {
                         foreach (var controller in new[] { actor, copy.CurrentPlayer })

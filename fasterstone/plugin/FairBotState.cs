@@ -3195,9 +3195,8 @@ public sealed class FairBotState
             }
         if (task is ChooseTask choice)
         {
-            // 置底的随机排列和依次摧毁会消费拒选次序。仅整理这两种模拟结算。
-            if (clone.HistoryFacts.IsProjected &&
-                clone.Resolution.SuspendedEffect?.RecipeKey is "client/TIME_701/v1" or "client/CATA_591e/v1" &&
+            // 多个拒选项可能被依次打出、摧毁或洗到库底。仅在模拟答复时按已展示的顺序结算。
+            if (clone.HistoryFacts.IsProjected && player.Choice is { HistoryDiscoverId: not 0, Choices.Count: > 2 } &&
                 FairChoiceOrder.For(player) is { } order)
                 player.Choice.Choices = order;
             var decision = clone.GetPendingDecisions().Single(d => d.ControllerId == player.Id);
