@@ -19,6 +19,7 @@ internal static partial class TurnValueExperiment
         VerifyHandOffers();
         VerifyDeckOffers();
         VerifyCultistMap();
+        VerifyDirectDeckOffers();
         VerifySavedOffers();
         VerifyUnderbellySlots();
         VerifyOddMap();
