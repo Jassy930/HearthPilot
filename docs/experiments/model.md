@@ -2060,3 +2060,18 @@ python exp/export_native_policy.py "$out/center/final.pt" "$example" "$out/cente
 ```
 
 以同批普通验证的 `center` 减 `readquery` 配对策略 KL 为主项，另查首选、搜索改判、开局及回合末 AUC。若仅提高遮蔽敏感度而整体不改善，保留原初始化。05:00 起在本地做轻量源码、语法及差异审查。未连接 dt、未运行模型。[合成回归](../../exp/test_transfer_deck_init.py)用 16 维学生，初始化、学生和教师种子分别 41、42、43，两局训练一局验证。首两步梯度、连续与恢复、BF16 导出和真实配对结果均待主线在 dt 复核。
+
+### 2026-12-16 · 保留牌表有效行的普通主牌遮蔽
+
+基于 `938119e`。[模块探针](../../exp/decision_probe_modules.py)可给原 readquery 和上述新组都加 `--mask-main-embeddings`。每局增加一次前向，不需要重训。仅在计算本人静态缓存的临时副本内，将角色 1 的卡牌向量置零。可见行、数量、角色、同伴、组件和备牌及其所属卡保持原样。动态余量、手牌、行动历史、动作和冻结采集器不参与替换。无此开关时沿用原报告。
+
+```bash
+probe=(--offline-dirs "$a" "$b" --data-index "$index" --collector "$r12a" --device cuda --mask-main-embeddings)
+if [[ -n ${held:-} ]]; then probe+=(--holdout-seeds "$held"); fi
+python exp/decision_probe_modules.py "${probe[@]}" --run "$out/readquery" --base-run "$out/t-base"
+python exp/decision_probe_modules.py "${probe[@]}" --run "$out/center" --base-run "$out/t-base"
+```
+
+只取普通验证。缺匹配 t-base 时去掉 `--base-run` 及其参数。改用 `--initial-from "$r12a" --per-dir 2` 可先查两组初值。每组在 `validation.cases` 中读 `no_main_embeddings.delta_kl`（遮蔽减完整）和 `empty_start.delta_kl_vs_no_main_embeddings`（再去掉牌表中其余信息）。均值相加等于原 `empty_start.delta_kl`，区间分别按种子聚类，不能相加。后段混有数量、关联卡、有效行变化等交互。普通主牌仍可能由动态余量和关联卡推断，置零后的局面也可能偏离训练分布。首选改变或模型间 KL 只表明敏感度，优先依据未遮蔽的同预算配对结果判断训练改动。
+
+北京时间 05:12 起完成源码及语法审查，未读取正式数据或运行模型。随附[合成回归](../../exp/test_decision_probe_modules.py)覆盖未知号、填充、两种份数、关联卡、教师与原输入隔离、初值和配对差。沿用上节小模型，CPU 和 CUDA 均待主线调用。
