@@ -6,6 +6,7 @@ from unittest.mock import patch
 import pytest
 import torch
 
+from action_heads import action_groups, joint_log_probs
 from export_native_policy import export
 from test_distill_resume import tiny
 from test_train_distill import VOCAB, game
@@ -13,7 +14,7 @@ import train_autostone as auto
 import train_distill as distill
 
 
-VARIANTS = [dict(action_head="flat")]
+VARIANTS = [dict(action_head="flat"), dict(action_head="hierarchical")]
 DECKS = {"mine": ((1, 1, 0, 1), (2, 2, 0, 1))}
 
 
@@ -58,7 +59,41 @@ def action_game():
     return g
 
 
-@pytest.mark.parametrize("head", ["flat"])
+def test_action_group_keys_are_exact_for_wire_fields():
+    high, low = 2**31 - 1, -(2**31)
+    info = torch.tensor([[[0, 1, 2, -1, -1], [0, 1, 2, -1, -1], [1, 1, 2, -1, -1],
+                          [0, -1, 2, -1, -1], [0, 1, -1, -1, -1], [0, 1, 2, low, -1],
+                          [0, 1, 2, -1, low], [0, 1, 2, high, high], [0, 1, 2, -1, -1]]])
+    ids = torch.full((1, info.size(1), 2), high)
+    ids[0, 0] = 0  # 有指针时忽略卡号
+    flags = torch.zeros(1, info.size(1), 4)
+    flags[0, -1, 3] = 1
+    groups = action_groups(info, ids, flags)[0]
+    assert groups[0] == groups[1] and groups[1:].unique().numel() == len(groups) - 1
+    flags = torch.tensor([[[(i >> j) & 1 for j in range(4)] for i in range(16)]])
+    assert action_groups(info[:, :1].expand(1, 16, -1), ids[:, :1].expand(1, 16, -1), flags).unique().numel() == 16
+
+
+def test_hierarchy_normalizes_only_distinct_legal_children():
+    # 两种类型，第一种有两来源，第一来源有两个目标。无目标分支有两站位，首个站位重复。
+    info = torch.tensor([[[0, 1, -1, 1, 0], [0, 1, -1, 2, 0], [0, 1, -1, 1, 0],
+                          [0, 1, 2, 1, 0], [0, 2, -1, 1, 0], [5, -1, -1, -1, 0], [3, -1, -1, 0, 0]]])
+    flags = torch.zeros(1, 7, 4)
+    flags[0, 3, 0] = 1
+    groups = action_groups(info, torch.zeros(1, 7, 2).long(), flags, hierarchical=True)
+    valid = torch.tensor([[True] * 6 + [False]])
+    scores = torch.zeros(1, 7, 4)
+    scores[:, -1] = 1e5
+    actual = joint_log_probs(scores, groups, valid)[0, :-1].exp()
+    torch.testing.assert_close(actual, torch.tensor([1/32, 1/16, 1/32, 1/8, 1/4, 1/2]))
+    # 对末级极端偏好只在该父节点内重新分配质量。
+    scores[0, 1, 3] = 1e4
+    logp = joint_log_probs(scores, groups, valid)[0, :-1]
+    assert torch.isfinite(logp).all()
+    torch.testing.assert_close(logp.exp(), torch.tensor([0., 1/8, 0., 1/8, 1/4, 1/2]))
+
+
+@pytest.mark.parametrize("head", ["flat", "hierarchical"])
 def test_actions_are_ordered_masked_and_duplicates_share_mass(head):
     model = tiny(5, 42, True, action_head=head).eval()
     g = action_game()
@@ -77,8 +112,15 @@ def test_actions_are_ordered_masked_and_duplicates_share_mass(head):
     expected = logits[0].softmax(0)
     torch.testing.assert_close(torch.zeros_like(expected).scatter_add_(0, torch.tensor(order), actual), expected)
     scores[0, 4].backward()
-    assert model.pol_interaction.weight.grad.abs().sum() > 0
+    head_weight = model.pol_interaction.weight if head == "flat" else model.pol_hierarchy.context.weight
+    assert head_weight.grad.abs().sum() > 0
     assert all(p.grad is None or torch.isfinite(p.grad).all() for p in model.parameters())
+    if head == "hierarchical":
+        torch.testing.assert_close(logits[0].logsumexp(0), torch.tensor(0.))
+        torch.testing.assert_close(scores[0].logsumexp(0), torch.tensor(0.))
+        only = model({k: v[:, :2] if k.startswith("act_") else v
+                      for k, v in inputs_for(g, model.config)[0].items()})["policy_logits"]
+        torch.testing.assert_close(logits[0, 1], only[0, 1])
 
 
 @pytest.mark.parametrize("variant", VARIANTS)

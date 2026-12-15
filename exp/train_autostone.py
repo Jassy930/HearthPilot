@@ -26,7 +26,7 @@ from torch import nn
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
-from action_heads import action_groups, split_duplicates
+from action_heads import HierarchicalPolicy, action_groups, split_duplicates
 from check_matchups import indexed_lines, offline_rollout_shards
 from deck_pool import read_holdout
 from eval_autostone import add_reply_search_options, nondefault_search_options, run_sharded_workers
@@ -41,7 +41,7 @@ END_TURN = 5
 HAND_AGE = slice(84, 89)
 ACTION_FLAGS = ("HasTarget", "TargetIsOwnHero", "TargetIsEnemyHero", "IsMinionPlayWithBoard")
 HISTORY_MODES = ("full", "prev_turns", "none")
-ACTION_HEADS = ("v3", "flat")
+ACTION_HEADS = ("v3", "flat", "hierarchical")
 GLOBAL_DEAD_COUNTER_TAGS = ("TAG_394", "TAG_418")
 GLOBAL_DEAD_COUNTER_TAGS_V3 = (*GLOBAL_DEAD_COUNTER_TAGS, "GLOBAL_SPELLS_PLAYED", "GLOBAL_SPELL_SCHOOLS")
 EOT_DEAD_TURN_TAGS = ("TAG_406", "TAG_417", "TAG_368", "TAG_398", "TAG_821")
@@ -341,7 +341,10 @@ class AutoStoneNet(nn.Module):
             # 隔离新增模块的 CPU 随机流，保留 C 随后生成的随机语义表和训练随机状态。
             with torch.random.fork_rng(devices=[]):
                 torch.random.default_generator.manual_seed(torch.initial_seed() ^ 0xD2)
-                self.pol_interaction = nn.Linear(3 * d, c.policy_hidden, bias=False)
+                if c.action_head == "flat":
+                    self.pol_interaction = nn.Linear(3 * d, c.policy_hidden, bias=False)
+                else:
+                    self.pol_hierarchy = HierarchicalPolicy(d)
 
     def predict_clock(self, state_rep):
         if self.clock_head is None:
@@ -509,15 +512,21 @@ class AutoStoneNet(nn.Module):
             source, target = pointer(src, src_id), pointer(tgt, tgt_id)
             action = self.pol_act(torch.cat((feature.to(state.dtype), source, target), dim=-1))
             plan_summary = state[:, -n_plan:].mean(1) if n_plan else cls
-            if self.config.action_head != "v3":
+            if self.config.action_head == "flat":
                 interactions = torch.cat((source * target, source * cls[:, None], target * plan_summary[:, None]), -1)
                 action = action + self.pol_interaction(interactions)
-            context = torch.cat((cls, plan_summary), dim=-1).unsqueeze(1).expand(-1, action.shape[1], -1)
+            summary = torch.cat((cls, plan_summary), dim=-1)
+            context = summary.unsqueeze(1).expand(-1, action.shape[1], -1)
             action_context = self.pol_head1(torch.cat((context, action.relu()), dim=-1)).relu()
             logits = self.pol_head2(action_context).squeeze(-1)
             if self.config.action_head != "v3":
-                groups = action_groups(batch["act_info"], self._map_unknown_card_ids(batch["act_ids"]), batch["act_flags"])
-                logits = split_duplicates(logits, groups, batch["act_mask"])
+                hierarchical = self.config.action_head == "hierarchical"
+                groups = action_groups(batch["act_info"], self._map_unknown_card_ids(batch["act_ids"]),
+                                       batch["act_flags"], hierarchical=hierarchical)
+                if hierarchical:
+                    logits = self.pol_hierarchy(summary, kind, source, target, logits, groups, batch["act_mask"])
+                else:
+                    logits = split_duplicates(logits, groups, batch["act_mask"])
             output["policy_logits"] = logits.float().masked_fill(~batch["act_mask"], -torch.inf)
             if return_aux and self.delta_head is not None:
                 output["pred_delta6"] = self.delta_head(action_context).float()
@@ -2534,7 +2543,7 @@ def train_value_ft(args):
                 parameter.requires_grad_(False)
     elif args.freeze_policy_delta:
         for name, parameter in model.named_parameters():
-            if name.startswith(("pol_act.", "pol_head1.", "pol_head2.", "pol_interaction.",
+            if name.startswith(("pol_act.", "pol_head1.", "pol_head2.", "pol_interaction.", "pol_hierarchy.",
                                 "delta_head.", "delta_adv_head.", "delta_xattn.")):
                 parameter.requires_grad_(False)
     privileged = model.priv_critic is not None and args.omniscient_critic is not False
