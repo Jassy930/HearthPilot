@@ -172,9 +172,6 @@ internal static partial class TurnValueExperiment
         return TryCard(id)?.Type == CardType.HERO || id.Length == baseHero.Length ? baseHero : id;
     }
 
-    private static bool HasStoredComponent(IPlayable card) =>
-        card.Card?.Id is "MEND_046t" or "TIME_704t" or "EDR_259e1" or "EDR_454t" or "BE_055t";
-
     private static (string[] CompIds, int[] CompRoles) ExtractComponents(Game game, IPlayable ent,
         FairCard fairCard, bool isOwn, bool includeCreator)
     {
@@ -197,14 +194,11 @@ internal static partial class TurnValueExperiment
             for (int i = 0; i < catalog.Length; i++)
                 if ((used & (1 << i)) == 0) Add(CompOldGodAbility, catalog[i]);
         }
-        if (known && HasStoredComponent(ent))
+        if (known && FairCard.HasStoredComponent(ent))
         {
-            // 惰性克隆时存储项和可见范围可能已在子局改变。
-            if (ent.Game != game) ent = game.IdEntityDic[ent.Id];
-            int key = ent.Card.Id == "BE_055t" ? PayloadRules.WeaponSpell : 1;
-            var stored = PayloadRules.Entries(ent, key).FirstOrDefault();
             var viewer = isOwn ? ent.Controller : ent.Controller.Opponent;
-            if (stored != null && PayloadRules.SharedWith(stored, viewer.PlayerId))
+            var stored = FairCard.SharedComponent(game, ent, viewer.PlayerId);
+            if (stored != null)
                 Add(stored is Minion ? CompHeldMinion : CompStoredSpell, AutoCardId(stored));
         }
         if (fairCard?.Held is { Count: > 0 } held)
@@ -612,7 +606,7 @@ internal static partial class TurnValueExperiment
         bool ReusableToken(FairCard card, IPlayable entity, bool inHand = false) => cache != null &&
             entity is not (null or Unknown) && (entity.AppliedEnchantments?.Count ?? 0) == 0 &&
             (!inHand || entity.Card is { ConsumesHistory: false } definition && !PoweredUp.HasCondition(definition)) &&
-            !HasStoredComponent(entity) && card.Held == null &&
+            !FairCard.HasStoredComponent(entity) && card.Held == null &&
             PrintedFor(entity.Card).OldGodAbilities.Length == 0 &&
             entity[GameTag.MODULAR_ENTITY_PART_1] == 0 && entity[GameTag.MODULAR_ENTITY_PART_2] == 0 &&
             entity[AssembleRules.FirstHalf] == 0 && entity[AssembleRules.SecondHalf] == 0;
