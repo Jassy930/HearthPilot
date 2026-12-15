@@ -26,7 +26,7 @@ class PublicView(NamedTuple):
     actions: tuple
 
 
-def public_views(game):
+def public_views(game, *, frozen_plays=False):
     """每座位在开局以及对手结束指定回合后的首次决策各取一次，不读对面视角。"""
     heroes = {}
     for opening in game["Turn0Samples"]:
@@ -39,6 +39,7 @@ def public_views(game):
     if len(heroes) != 2:
         raise ValueError("Missing opening")
     counts = {1: Counter(), 2: Counter()}
+    names = {1: Counter(), 2: Counter()}
     cursors = {1: 0, 2: 0}
     for step in game["Steps"]:
         seat, end = step["Seat"], step["EventCursor"]
@@ -52,12 +53,18 @@ def public_views(game):
         for event in history[cursors[seat]:end]:
             if not event["IsOwn"] and event["EventType"] in VISIBLE:
                 events[event["EventType"]] += 1
+                if frozen_plays and event["EventType"] == 1:
+                    name = event["SourceCardId"]
+                    if name and name not in ("UNKNOWN_SECRET", "JAIL_EVENT_100t"):
+                        names[seat][name] += 1
         cursors[seat] = end
         if events[6] != before and events[6] in TURNS:
             # 本座只累计对手出牌时可见的牌名，同一张牌回手重打会再次计数。
             played = tuple(sorted((c["Id"], c["Count"]) for c in step["State"]["OppPlayed"]))
             if any(not card or type(n) is not int or n < 1 for card, n in played):
                 raise ValueError("Invalid publicly played cards")
+            if frozen_plays and played != tuple(sorted(names[seat].items())):
+                raise ValueError("Opponent plays differ from the visible event prefix")
             yield seat, PublicView(heroes[seat], events[6], played, tuple(min(events[a], 5) for a in ACTIONS))
 
 

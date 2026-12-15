@@ -20,12 +20,16 @@ SCALARS = {
 TASKS = ("opponent-public", "opponent-privileged", *SCALARS, "resources")
 
 
-def card_columns(vocab):
+def public_cards():
     data = json.loads((Path(__file__).resolve().parents[1] /
                        "fasterstone/facts/violet-hold-2026-09.json").read_text(encoding="utf-8"))
     # COLLECTIBLE 或同伴。候选不取自训练、验证或留出牌表。
     cards = {row["id"]: dict(row["tags"]) for row in data["cards"] + data["overlay"]["cards"]}
-    ids = sorted(vocab[card] for card, tags in cards.items() if card in vocab and (tags.get(321) or tags.get(4445)))
+    return {card for card, tags in cards.items() if tags.get(321) or tags.get(4445)}
+
+
+def card_columns(vocab):
+    ids = sorted(vocab[card] for card in public_cards() if card in vocab)
     if not ids:
         raise ValueError("No public collectible cards in vocabulary")
     return {card: i for i, card in enumerate(ids)}
