@@ -316,6 +316,31 @@ internal static class CloneProof
         ((Minion)clone.IdEntityDic[minion.Id]).IsExhausted = true;
         Check(Canonical.State(game) == Canonical.State(clone), "history-disabled clone keeps source tag semantics");
         Check(clone.PowerHistory == null || clone.PowerHistory.Full.Count == 0, "history-disabled clone retains no history");
+
+        foreach (bool history in new[] { true, false })
+        {
+            var pending = LocationProofs.Game(history: history);
+            var owner = pending.Player1;
+            var tide = LocationProofs.Minion(owner, "EX1_509");
+            var victim = LocationProofs.Minion(owner);
+            var location = LocationProofs.Location(owner);
+            int attack = tide.AttackDamage;
+            SabberStoneCore.Actions.Generic.SummonBlock(pending, (Minion)Entity.FromCard(owner, Cards.FromId("EX1_506")), -1, null);
+            victim.Destroy();
+            location.Destroy();
+            pending.PowerHistory?.Last.Clear();
+            var fork = pending.CloneExact(history);
+            var simulation = pending.CloneForSimulation(19, history);
+            foreach (var branch in new[] { fork, simulation, pending })
+            {
+                branch.DeathProcessingAndAuraUpdate();
+                Check(((Minion)branch.IdEntityDic[tide.Id]).AttackDamage == attack + 1, "pending summon triggers once");
+                Check(branch.IdEntityDic[victim.Id].Zone == branch.Player1.GraveyardZone &&
+                    branch.IdEntityDic[location.Id].Zone == branch.Player1.GraveyardZone &&
+                    branch.NumMinionsKilledThisTurn == 1, "mixed deaths settle on the correct branch");
+            }
+            SameState(pending, fork);
+        }
     }
 
     private static void EnrageRemoval()

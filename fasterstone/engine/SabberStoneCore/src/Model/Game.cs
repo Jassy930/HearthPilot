@@ -550,12 +550,8 @@ namespace SabberStoneCore.Model
 			foreach (Enchantment enchantment in game.OneTurnEffectEnchantments)
 				OneTurnEffectEnchantments.Add((Enchantment)IdEntityDic[enchantment.Id]);
 
-            if (Generic.HasDecisionPlay(game.Player1) || Generic.HasDecisionPlay(game.Player2) || game.SpellCompletion != null)
-            {
-                foreach (var minion in game.DeadMinions) DeadMinions.Add((Minion)IdEntityDic[minion.Id]);
-                foreach (var minion in game.SummonedMinions) SummonedMinions.Add((Minion)IdEntityDic[minion.Id]);
-            }
-
+            foreach (var minion in game.DeadMinions) DeadMinions.Add((Minion)IdEntityDic[minion.Id]);
+            foreach (var minion in game.SummonedMinions) SummonedMinions.Add((Minion)IdEntityDic[minion.Id]);
 			foreach (BoardObject location in game.DeadBoardObjects)
                 DeadBoardObjects.Add((BoardObject)IdEntityDic[location.Id]);
 			CycleBudgetExhausted = game.CycleBudgetExhausted;
