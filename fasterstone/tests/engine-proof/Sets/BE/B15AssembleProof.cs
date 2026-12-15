@@ -43,6 +43,7 @@ internal static class B15AssembleProof
         Core2026Proof.Check(hiddenView.IdEntityDic[bodyId] is Unknown
             && hiddenView.IdEntityDic[bodyId].Zone.Type == (id is "BE_553" or "BE_702" or "BE_851" ? Zone.SETASIDE : Zone.HAND),
             "opponent pending frame binds a redacted entity, never a hidden dbfId");
+        FairDonors(game, player, id);
         var clone = game.CloneExact(history: true); var loaded = Game.LoadSnapshotWithPools(game.SaveSnapshot(), game.OfflinePools);
         foreach (var next in new[] { game, clone, loaded })
         {
@@ -77,5 +78,42 @@ internal static class B15AssembleProof
         }
         Core2026Proof.Check(Canonical.State(game) == Canonical.State(clone) && Canonical.State(game) == Canonical.State(loaded),
             "open donor choice clone/snapshot resumes identically");
+    }
+
+    internal static void FairDonors(Game game, Controller player, string recipe)
+    {
+        static IPlayable Body(Game g) => g.IdEntityDic[g.Resolution.SuspendedEffect.Restore(g).Number];
+        var before = game.SaveSnapshot();
+        var offers = player.Choice.Choices.Select(i => game.IdEntityDic[i].Card).ToArray();
+        var template = FairBotState.CreateTemplate(game, player.PlayerId, DeckStyle.Value, new FairOptions());
+        var root = template.Instantiate(37);
+        var sibling = template.Instantiate(38);
+        foreach (var view in new[] { root, sibling })
+        {
+            var body = Body(view.FingerprintGame).Card;
+            Core2026Proof.Check(AssembleRules.PrimaryMatches(body, recipe, player.HeroClass)
+                && offers.All(d => AssembleRules.DonorMatches(body, d, recipe, player.HeroClass)),
+                recipe + " fair body must explain all displayed donors");
+            Core2026Proof.Check(view.Actions.Length == offers.Length, "all donors remain legal");
+            foreach (var donor in view.Actions)
+            {
+                var halves = view.ApplyLegal(donor);
+                Core2026Proof.Check(halves.Actions.Length is 1 or 2, "fair donor opens a half choice");
+                foreach (var half in halves.Actions)
+                    Core2026Proof.Check(!halves.ApplyLegal(half).FingerprintGame.Resolution.HasSuspendedEffect,
+                        "fair assembly must resolve both choices");
+            }
+        }
+        if (Body(game).Zone == player.SetasideZone)
+        {
+            var changed = game.CloneExact(history: true);
+            Body(changed).Card = offers[0];
+            var alternate = FairBotState.Create(changed, player.PlayerId, 37, DeckStyle.Value);
+            Core2026Proof.Check(Body(root.FingerprintGame).Card.Id == Body(alternate.FingerprintGame).Card.Id,
+                "same observations and seed must ignore the actual hidden body");
+        }
+        else Core2026Proof.Check(Body(root.FingerprintGame).Card.Id == Body(game).Card.Id, "keep visible hand body");
+        Core2026Proof.Check(root.Actions.Length == offers.Length && sibling.Actions.Length == offers.Length
+            && before.SequenceEqual(game.SaveSnapshot()), "isolated roots and unchanged live state");
     }
 }

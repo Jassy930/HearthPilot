@@ -1697,6 +1697,14 @@ public sealed class FairBotState
                 sampled = preparedSample.Replay(seed, retained, originals, out _, out known);
             bool sharedOriginals = fixedKnown != null;
             var worldChooser = world.Player1.PlayerId == owner ? world.Player1 : world.Player2;
+            if (!exact && worldChooser.Choice != null && world.Resolution.SuspendedEffect is { NextStep: 2 } frame
+                && frame.ControllerId == worldChooser.Id && frame.RecipeKey.StartsWith("assemble/", StringComparison.Ordinal)
+                && world.IdEntityDic[frame.Restore(world).Number] is EngineUnknown body && body.Zone == worldChooser.SetasideZone)
+            {
+                var sample = SabberStoneCore.Actions.AssembleRules.SampleBody(world, worldChooser, frame.RecipeKey.Split('/')[1], seed);
+                ReplaceUnknown(world, worldChooser, body, sample.Id);
+                world.IdEntityDic[body.Id][SabberStoneCore.Actions.Generic.PrivateDecisionOfferTag] = owner;
+            }
             // Sampled own-deck slots carry the bot's belief of their origin.
             var sampledOrigins = new Dictionary<int, bool>();
 #else
