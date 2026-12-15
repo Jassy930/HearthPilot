@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter, defaultdict
+from dataclasses import replace
 from functools import cache
 import json
 import math
@@ -183,6 +184,17 @@ def public_batch(game, samples, config, vocab, decks):
 
 def model_inputs(batch, device):
     return {k: v.to(device) for k, v in batch.items()} if device != "cpu" else batch
+
+
+def prepare_public_models(models, device):
+    for net, _, _ in models.values():
+        c = net.config
+        if c.arch_version != 3 or c.history_mode != "none" or auto.eot_mask_settings(c) != (True, 3):
+            raise ValueError("Expected V3 inputs with EOT v3 and no sequence history")
+        if c.use_deck_context and c.public_history not in ("public_counts", "recent", "turns", "decay"):
+            raise ValueError("Expected deck_v2 history: public_counts, recent, turns or decay")
+        net.config = replace(c, mask_hand_age=True)
+        net.to(device).eval()
 
 
 def predict(model, inputs):

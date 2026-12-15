@@ -71,8 +71,9 @@ def test_phase_is_counted_per_seat_before_terminal_end():
     assert probe.report()["phases"]["own_eot_9"]["pairs"]["missing"] == 2
 
 
-def test_public_replay_aligns_vocab_and_isolates_wire_difference():
-    spec = models()
+@pytest.mark.parametrize("history", ["public_counts", "recent", "turns", "decay"])
+def test_public_replay_aligns_vocab_and_isolates_wire_difference(history):
+    spec = models(history)
     probe = ValueProbe(spec)
     g = game()
     with patch.object(auto, "trajectory_batch", wraps=auto.trajectory_batch) as encode:

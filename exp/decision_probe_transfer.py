@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import numpy as np
 import torch
 
-from decision_probe import run
+from decision_probe import model_inputs, predict, prepare_public_models, run
 from decision_probe_causality import check_cursors
 from deck_pool import read_holdout, read_plans, similar_groups
 from distill_probe import groups, scores, value_metrics
@@ -31,9 +31,8 @@ def unseen_decks(directories, held):
 
 def aligned_inputs(game, spec, args, reference):
     net, vocab, decks = spec
-    config = replace(net.config, mask_hand_age=True)
     inputs, labels = auto.trajectory_batch([game], vocab, "cpu", SimpleNamespace(**vars(args), decks=decks),
-                                          config=config)
+                                          config=replace(net.config, mask_hand_age=True))
     state = inputs[0]
     if reference is not None:
         for key in ("act_info", "act_flags", "act_mask"):
@@ -48,8 +47,9 @@ def aligned_inputs(game, spec, args, reference):
 
 
 class TransferProbe:
-    def __init__(self, models, unseen):
+    def __init__(self, models, unseen, device="cpu"):
         self.models = models
+        self.device = device
         self.unseen = unseen
         self.seeds = set()
         self.games = 0
@@ -57,12 +57,7 @@ class TransferProbe:
         self.values = defaultdict(list)
         self.args = SimpleNamespace(in_turn_vf_weight=.25, turn0_weight=1.5, gumbel_cvisit=10.,
                                     gumbel_cscale=.5, q_norm="none", q_norm_eps=.01)
-        for net, _, _ in models.values():
-            c = net.config
-            if c.arch_version != 3 or c.history_mode != "none" or auto.eot_mask_settings(c) != (True, 3):
-                raise ValueError("Expected V3 inputs with EOT v3 and no sequence history")
-            if c.use_deck_context and c.public_history != "public_counts":
-                raise ValueError("Expected public_counts for every deck model")
+        prepare_public_models(models, device)
 
     @torch.inference_mode()
     def add(self, game):
@@ -74,7 +69,7 @@ class TransferProbe:
         rows = labels["policy_rows"][select]
         self.values["kind"].append(labels["kind"])
         self.values["outcome"].append(labels["outcome"])
-        teacher = self.models["collector"][0](batch)
+        teacher = predict(self.models["collector"][0], model_inputs(batch, self.device))
         if len(rows):
             target = auto.search_policy_target(teacher, batch, labels, select, self.args).double()
             target /= target.sum(-1, keepdim=True)
@@ -90,7 +85,7 @@ class TransferProbe:
                 output = teacher
             else:
                 state, _ = aligned_inputs(game, spec, self.args, batch)
-                output = spec[0](state)
+                output = predict(spec[0], model_inputs(state, self.device))
             self.values[name, "logit"].append(output["value_logit"])
             if len(rows):
                 logits = output["policy_logits"][rows]
@@ -134,6 +129,8 @@ class TransferProbe:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--offline-dirs", type=Path, nargs="+", required=True)
+    parser.add_argument("--data-index", type=Path, help="复用同批训练索引，仅加载所选对局")
+    parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--holdout-seeds", type=Path)
     parser.add_argument("--per-dir", type=int, help="每目录每个切分取前 N 个种子的两座位，默认全量")
     parser.add_argument("--collector", type=Path, required=True, help="实际采集这批对局的模型")
@@ -143,4 +140,4 @@ if __name__ == "__main__":
         parser.error("Expected positive --per-dir")
     args.model.insert(0, f"collector={args.collector}")
     unseen = unseen_decks(args.offline_dirs, read_holdout(args.holdout_seeds))
-    print(json.dumps(run(args, lambda models, _: TransferProbe(models, unseen)), allow_nan=False, indent=2))
+    print(json.dumps(run(args, lambda models, _: TransferProbe(models, unseen, args.device)), allow_nan=False, indent=2))
