@@ -501,6 +501,17 @@ dt 单核、nice 18、2 GiB、.NET 10.0.402 Release，无模型。内置经典�
 
 19:18:29–19:18:57，从 `8df5006` 局部重编 .NET 10.0.402 Release 核心，复用原测试程序集，插件仍为 `2204296`。dt 单核、nice 18、2 GiB，无模型，不使用公平投影。内置 Wild、`offline-standard/2`、`match-random/1`，双方术士，各 30 张 `CS2_182`，种子 31、固定先手、不洗牌、跳过换牌、开启历史。双方各保留一张非随从 `CS2_008`，分别加入 0、1、3 张同名但实体不同的随从。两个座次共 18 组在原局、精确克隆和快照续打均过。按原局复制的随机流和已安装恶魔候选，逐张检查实体、归属、数量、变形结果与随机消耗。另通过 `match-random-pools menagerie-battlecries sabotage pinned-replays snapshot-schema-ids`，峰值 618,909,696 字节。原冻结标准费用桶仍有 13 个桶含现行费用不同的牌，保留旧池与原对照。未核验客户端动画或原生重编。
 
+## 2026-12-15 · 复核四项规则修复对标准 Top100 的影响
+
+以 `5827a67` 为初筛对照。它已含延后任务和泽蒂摩选择法术的修复。待比较的四项为 `143d95d`、`1cdef6a`、`8df5006`、`13b27c9`。19:12–19:16 在 dt 限单核、nice 18、2 GiB，不加载模型和轨迹。检查的是能否从牌表和生成池直接得到涉及的牌，未估算胜率。
+
+1. 用同版本 `exp/deck_pool.py` 的 `decode_deck` 解码 `native/sample.sh` 指向的 `native/hsguru-37.2.2-20261214.tsv`。100 套不同标准牌组覆盖 11 职业，主牌 3,030 张、336 种，其中同伴 86 张、23 种组合，另有备选 1 张。两份各 2,048 局的原始排表（起始种子 8900000 和 8902048）的 100 个牌组代码与顺序均一致。`exp/standard-decks-v3722.json` 仅用于预热。进程组内存峰值 32,878,592 字节。
+2. 19:16:02–19:16:05 使用 .NET 10.0.402 和同源 Release 的 Experiment、HsSim、SabberStoneCore，调用 `ExperimentMeta.Load("black-empire")`、`ImportedDeck.Parse`，主牌和备选统计一致。对头两套调用 `ImportedDeck.CreateGame`，种子 9151223。运行时 `offline-standard/2` 清单有 1,275 个 Standard 成员和 108 个 Past 成员。逐一检查 `MatchRandomPool.For` 的 Hand、Deck、Summon、Transform 和 Other，五个 `match-random/1` 池各 1,247 张，均为标准模式，未启用旧池，清单哈希匹配。进程组内存峰值 191,844,352 字节。
+
+`TRL_085`、`TRL_319`、`GVG_047`、`KAR_095`、`KAR_702`、`BOT_913` 在主牌、同伴、备选、清单和上述五个池中均为零。引擎、插件与实验代码中未见按这些卡号或对应 DBF 编号固定生成它们的路径。`EnqueuePendingTask` 仅有两个构造点，`TRL_085` 的相邻施法会产生新记录，`TRL_319` 的英雄技能不记施法。`BE_146` 和 `FIR_939` 各见于两套、四张，单独均无法触发改动。`CORE_BT_801`、`CATA_529`、`JAIL_735` 各零套。
+
+当前 Top100 未发现这四项改动的直达路径，可保留初筛版本。此结论未覆盖全部递归生成方式。冻结的 `LegacyGenerationV1.xml` 含上述六种来源牌，旧池、自定义牌组和回放仍需单独验证。
+
 ## 2026-12-15 · 新种子、跨版本重放与克隆续打
 
 本节两版都是修复前的 `69465e8`，分别为 .NET 10 Release 和独立 C++20 包，在同一台 dt 上以 nice 15 运行，最多两个逻辑核。使用 HsSim 随机策略，无神经网络或对战日志输入。牌池为内置 `offline-standard/2`，匹配随机池 `match-random/1`。结果独立于原有 2,250 局与 339 组验收。
