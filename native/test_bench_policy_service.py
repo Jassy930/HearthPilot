@@ -103,6 +103,35 @@ def test_public_history(monkeypatch, tmp_path):
         assert reader.offset == len(x.payload)
 
 
+def test_batch_drift_uses_same_rows_and_checks_reference(monkeypatch, tmp_path):
+    monkeypatch.setattr(bench, "SIZES", (1, 2))
+    step = sample()["Steps"][0]
+    items = [(step, "A", []), (dict(step, Actions=step["Actions"][:1]), "B", [])]
+    pools = {"Steps": items, "EotSamples": items}
+    info = dict(history_mode="none", vocab={})
+
+    def rpc(q):
+        op = q.payload[4]
+        reply = b"\0" if op == 1 else struct.pack("<Bi", 0, len(q.actions))
+        for n in q.actions:
+            if op == 2:
+                reply += struct.pack("<f", len(q.actions))
+            else:
+                reply += struct.pack(f"<fi{n}f", n, n, *([0., 1. if op == 1 else -1.][:n]))
+        return reply
+
+    rows, expected = bench.batch_drift(pools, tmp_path, info, rpc)
+    policy, reverse, value, _ = rows
+    assert policy["rows"] == 2 and policy["top1_changed"] == policy["logits_changed"] == 1
+    assert 0 < policy["kl_mean"] < policy["kl_max"]
+    assert reverse["top1_changed"] == reverse["value_changed"] == 0
+    assert value["value_mae"] == 1 and "kl_mean" not in value
+    assert bench.batch_drift(pools, tmp_path, info, rpc, expected)[0] == rows
+    expected["Steps", 1, 1] = b"wrong"
+    with pytest.raises(ValueError, match="对照不符"):
+        bench.batch_drift(pools, tmp_path, info, rpc, expected)
+
+
 def test_measure(monkeypatch):
     pair = [bench.Query(bytes([k]), [0], 0, 1, 1) for k in (1, 2)]
     cases = {("EotSamples", 1): pair}

@@ -82,17 +82,23 @@ class Query:
             if struct.unpack_from("<i", reply, offset)[0] != len(self.actions):
                 raise ValueError("响应行数不符")
             offset += 4
+        rows = []
         for n in self.actions:
-            if not np.isfinite(struct.unpack_from("<f", reply, offset)[0]):
+            value, = struct.unpack_from("<f", reply, offset)
+            if not np.isfinite(value):
                 raise ValueError("非有限价值")
             offset += 4
+            logits = None
             if op != 2:
                 if struct.unpack_from("<i", reply, offset)[0] != n:
                     raise ValueError("合法动作数不符")
                 offset += 4
-                if not np.isfinite(np.frombuffer(reply, "<f4", n, offset)).all():
+                logits = np.frombuffer(reply, "<f4", n, offset)
+                if not np.isfinite(logits).all():
                     raise ValueError("非有限策略分数")
                 offset += 4 * n
+            rows.append((value, logits))
+        return rows
 
 
 def query(op, selected, vocab, decks, *, public=False):
@@ -183,6 +189,51 @@ def reference(cases, rpc):
     return outputs
 
 
+def differences(base, batch):
+    errors = np.array([abs(a[0] - b[0]) for a, b in zip(base, batch, strict=True)])
+    result = dict(rows=len(errors), value_changed=int(np.count_nonzero(errors)),
+                  value_mae=errors.mean(), value_max=errors.max())
+    if base[0][1] is not None:
+        kl, changed, flips = [], 0, 0
+        for (_, x), (_, y) in zip(base, batch):
+            changed += int(not np.array_equal(x, y))
+            flips += int(x.argmax() != y.argmax())
+            a, b = x.astype(float), y.astype(float)
+            a -= np.logaddexp.reduce(a)
+            b -= np.logaddexp.reduce(b)
+            kl.append(np.exp(a) @ (a - b))
+        result.update(logits_changed=changed, top1_changed=flips, kl_mean=np.mean(kl), kl_max=max(kl))
+    return result
+
+
+def batch_drift(pools, path, info, rpc, expected=None):
+    public = info["history_mode"] == "public"
+    vocab = info["vocab"]
+    decks = load_decks([path.parent], vocab) if info.get("use_deck_context") else None
+    results, replies = [], {}
+
+    def checked(key, op, part):
+        q = query(op, part, vocab, decks, public=public)
+        reply = replies[key] = rpc(q)
+        if expected is not None and reply != expected[key]:
+            raise ValueError(f"批量复核 {key} 与对照不符")
+        return q.validate(reply)
+
+    for kind, rows in pools.items():
+        for n in SIZES:
+            op = 2 if kind == "EotSamples" else 1 if n == 1 else 3
+            batch = []
+            for i in range(0, len(rows), n):
+                batch.extend(checked((kind, n, i), op, rows[i:i + n]))
+            if n == 1:
+                base = batch
+            else:
+                results.append(dict(kind=kind, batch=n, **differences(base, batch)))
+        reverse = checked((kind, n, "reverse"), op, rows[::-1])
+        results.append(dict(kind=kind, reverse=n, **differences(batch, reverse[::-1])))
+    return results, replies
+
+
 def measure(cases, rpc, stats, expected, warmup, repeat):
     results = []
     for (kind, size), pair in cases.items():
@@ -228,13 +279,15 @@ def model_metadata(policy, actual):
 
 
 def bench(args, label, policy, pools, env):
-    expected = info = None
+    expected = info = batch_reference = None
     if args.reference:
         baseline = env | {"HEARTHPILOT_DECK_GRAPHS": "0", "HEARTHPILOT_DECK_PREP": "0"}
         with server(args.reference, policy, baseline) as (_, port, rpc):
             info = control_rpc(port, "vocab", slot=0)
             cases = prepare(pools, args.rollout, info)
             expected = reference(cases, rpc)
+            if args.batch_drift:
+                _, batch_reference = batch_drift(pools, args.rollout, info, rpc)
     monitor = ["nvidia-smi", "--query-compute-apps=pid,used_gpu_memory", "--format=csv,noheader,nounits", "-lms", "100"]
     with TemporaryFile(mode="w+t") as log, subprocess.Popen(monitor, stdout=log) as sampler:
         try:
@@ -249,6 +302,10 @@ def bench(args, label, policy, pools, env):
                     cases = prepare(pools, args.rollout, actual)
                     expected = reference(cases, rpc)
                 results = measure(cases, rpc, lambda: control_rpc(port, "stats"), expected, args.warmup, args.repeat)
+                extra = {}
+                if args.batch_drift:
+                    extra["batch_drift"], _ = batch_drift(pools, args.rollout, actual, rpc, batch_reference)
+                    control_rpc(port, "stats")
         finally:
             sampler.terminate()
             sampler.wait(timeout=10)
@@ -259,7 +316,7 @@ def bench(args, label, policy, pools, env):
     return dict(model=label, metadata=metadata, requested_deck_graphs=env.get("HEARTHPILOT_DECK_GRAPHS") == "1",
                 requested_deck_prep=env.get("HEARTHPILOT_DECK_PREP") == "1",
                 reference="external" if args.reference else "self", sampled_peak_mib=max(readings),
-                samples=len(readings), startup_ms=startup, cases=results)
+                samples=len(readings), startup_ms=startup, cases=results, **extra)
 
 
 def main():
@@ -268,6 +325,7 @@ def main():
     parser.add_argument("rollout", type=Path)
     parser.add_argument("models", nargs="+", metavar="模型名=policy.pt")
     parser.add_argument("--reference", type=Path, help="使用同一导出包的对照服务，按模型串行启动")
+    parser.add_argument("--batch-drift", action="store_true", help="计时后复核相同样本在不同批量下的数值和首选差异")
     parser.add_argument("--warmup", type=int, default=6)
     parser.add_argument("--repeat", type=int, default=100)
     args = parser.parse_args()
