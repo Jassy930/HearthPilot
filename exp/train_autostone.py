@@ -26,6 +26,7 @@ from torch import nn
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
+from check_matchups import indexed_lines, offline_rollout_shards
 from eval_autostone import add_reply_search_options, nondefault_search_options, run_sharded_workers
 from experiment_worker import default_worker, is_dll, worker_prefix
 
@@ -966,8 +967,14 @@ def encode_events(events, vocab):
 
 def game_directory_files(path):
     combined = path / "games.jsonl"
-    return ([combined] if combined.is_file()
-            else sorted(path.glob("shard-*.jsonl")) or sorted(path.glob("*.jsonl")))
+    return ([combined] if combined.is_file() else sorted(path.glob("shard-*.jsonl"))
+            or offline_rollout_shards(path) or [p for p in sorted(path.glob("*.jsonl")) if p.name != "warm.jsonl"])
+
+
+def indexed_games(path):
+    for offset, line in indexed_lines(path):
+        if line.strip():
+            yield offset, json.loads(line)
 
 
 def read_games(paths):
@@ -976,13 +983,10 @@ def read_games(paths):
         files = game_directory_files(path) if is_dir else [path]
         found = False
         for file in files:
-            with file.open(encoding="utf-8-sig") as stream:
-                for line in stream:
-                    if line.strip():
-                        game = json.loads(line)
-                        if game["Winner"] in (0, 1, 2):
-                            found = True
-                            yield game
+            for _, game in indexed_games(file):
+                if game["Winner"] in (0, 1, 2):
+                    found = True
+                    yield game
         if not found and is_dir:
             raise ValueError(f"No game records found in {path} (expected games.jsonl or JSONL shards)")
 
@@ -992,11 +996,6 @@ class OfflineGame(NamedTuple):
     offset: int
     seed: int
     prior_key: Path | None
-
-
-def offline_rollout_shards(directory):
-    return sorted(path for pattern in ("rollout-*.jsonl", "sibling-*.jsonl")
-                  for path in directory.glob(pattern) if path.is_file())
 
 
 def parse_offline_pair(value):
@@ -1024,39 +1023,24 @@ def index_offline_games(pairs):
 
     train, val = [], []
     for path, prior_key in shards.items():
-        with path.open("rb") as stream:
-            while True:
-                offset = stream.tell()
-                raw = stream.readline()
-                if not raw:
-                    break
-                line = raw.decode("utf-8-sig" if offset == 0 else "utf-8")
-                if not line.strip():
-                    continue
-                game = json.loads(line)
-                if game["Winner"] in (0, 1, 2):
-                    seed = game["Seed"]
-                    (train if seed % 10 else val).append(OfflineGame(path, offset, seed, prior_key))
-                del game
+        for offset, game in indexed_games(path):
+            if game["Winner"] in (0, 1, 2):
+                seed = game["Seed"]
+                (train if seed % 10 else val).append(OfflineGame(path, offset, seed, prior_key))
     return train, val
 
 
 def load_indexed_games(entries):
-    games = []
-    for path, offset, _, _ in entries:
-        with path.open("rb") as stream:
-            stream.seek(offset)
-            line = stream.readline().decode("utf-8-sig" if offset == 0 else "utf-8")
-            games.append(json.loads(line))
-    return games
+    return [json.loads(next(indexed_lines(path, offset))[1]) for path, offset, _, _ in entries]
 
 
 def value_game_shards(paths):
     shards = {}
     for path in paths:
         if path.is_dir():
-            files = (file for file in sorted(path.glob("*.jsonl")) if file.is_file())
-        elif path.is_file() and path.suffix.lower() == ".jsonl":
+            files = offline_rollout_shards(path) or (
+                file for file in sorted(path.glob("*.jsonl")) if file.is_file() and file.name != "warm.jsonl")
+        elif path.is_file() and path.name.lower().endswith((".jsonl", ".jsonl.zst")):
             files = (path,)
         else:
             raise ValueError(f"Expected a directory or JSONL file: {path}")
@@ -1070,24 +1054,14 @@ def index_value_games(paths, val_mod, *, val_paths=None):
     val_shards = train_shards if val_paths is None else value_game_shards(val_paths)
     train, val = [], []
     for path in dict.fromkeys((*train_shards, *val_shards)):
-        with path.open("rb") as stream:
-            while True:
-                offset = stream.tell()
-                raw = stream.readline()
-                if not raw:
-                    break
-                line = raw.decode("utf-8-sig" if offset == 0 else "utf-8")
-                if not line.strip():
-                    continue
-                game = json.loads(line)
-                if isinstance(game, dict) and game.get("Winner") in (0, 1, 2) and game.get("EotSamples"):
-                    seed = game["Seed"]
-                    if seed % val_mod:
-                        if path in train_shards:
-                            train.append(OfflineGame(path, offset, seed, None))
-                    elif path in val_shards:
-                        val.append(OfflineGame(path, offset, seed, None))
-                del game
+        for offset, game in indexed_games(path):
+            if isinstance(game, dict) and game.get("Winner") in (0, 1, 2) and game.get("EotSamples"):
+                seed = game["Seed"]
+                if seed % val_mod:
+                    if path in train_shards:
+                        train.append(OfflineGame(path, offset, seed, None))
+                elif path in val_shards:
+                    val.append(OfflineGame(path, offset, seed, None))
     if not train:
         raise ValueError(f"No usable value-ft training games with Seed % {val_mod} != 0")
     if not val:
@@ -2668,23 +2642,13 @@ def index_delta_games(paths, args):
         files = game_directory_files(path) if is_dir else [path]
         found = False
         for file in files:
-            with file.open("rb") as stream:
-                while True:
-                    offset = stream.tell()
-                    raw = stream.readline()
-                    if not raw:
-                        break
-                    line = raw.decode("utf-8-sig" if offset == 0 else "utf-8")
-                    if not line.strip():
-                        continue
-                    game = json.loads(line)
-                    if game["Winner"] in (0, 1, 2):
-                        found = True
-                        n_groups = sum(1 for _ in delta_groups(game, args))
-                        if n_groups or (aux_teacher and any(delta_groups(game, args, teacher=aux_teacher))):
-                            seed = game["Seed"]
-                            (train if seed % 10 else val).append(DeltaGame(file, offset, seed, n_groups))
-                    del game
+            for offset, game in indexed_games(file):
+                if game["Winner"] in (0, 1, 2):
+                    found = True
+                    n_groups = sum(1 for _ in delta_groups(game, args))
+                    if n_groups or (aux_teacher and any(delta_groups(game, args, teacher=aux_teacher))):
+                        seed = game["Seed"]
+                        (train if seed % 10 else val).append(DeltaGame(file, offset, seed, n_groups))
         if not found and is_dir:
             raise ValueError(f"No game records found in {path} (expected games.jsonl or JSONL shards)")
     return train, val
@@ -3149,7 +3113,7 @@ def train_online(args):
     replay = deque(maxlen=args.replay_rounds)
     if is_exit and args.replay_rounds and args.replay_frac:
         for directory in args.replay_from[-args.replay_rounds:]:
-            files = sorted(directory.glob("rollout-*.jsonl"))
+            files = [file for file in offline_rollout_shards(directory) if file.name.startswith("rollout-")]
             if not files:
                 raise ValueError(f"No rollout shards available for replay in {directory}")
             previous_train, _ = split_own_games(list(read_games(files)))

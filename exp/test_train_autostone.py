@@ -18,6 +18,38 @@ def write_games(path, games):
     path.write_text("".join(json.dumps(game) + "\n" for game in games), encoding="utf-8")
 
 
+class CompressedRolloutTest(unittest.TestCase):
+    def test_mixed_shards_shuffle_and_prior(self):
+        try:
+            from compression import zstd
+        except ImportError:
+            try:
+                from backports import zstd
+            except ImportError:
+                self.skipTest("requires Python 3.14+ or backports.zstd")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            prior = root / "collector.pt"
+            records = [dict(Seed=seed, Winner=1, EotSamples=[{}]) for seed in (1, 10, 2, 20)]
+            write_games(root / "rollout-0.jsonl", records[:1])
+            write_games(root / "warm.jsonl", [dict(Seed=99, Winner=1, EotSamples=[{}])])
+            shard = root / "sibling-1.jsonl.zst"
+            shard.write_bytes(b"".join(zstd.compress((json.dumps(r) + "\n").encode()) for r in records[1:]))
+            self.assertEqual(list(trainer.read_games([root])), records)
+            train, val = trainer.index_offline_games([(root, prior)])
+            self.assertEqual([e.seed for e in train + val], [1, 2, 10, 20])
+            self.assertTrue(all(e.prior_key == prior.resolve() for e in train + val))
+            self.assertEqual(trainer.load_indexed_games([val[1], train[1], val[0], train[0]]), records[::-1])
+            self.assertEqual([e.seed for split in trainer.index_value_games([root], 10) for e in split],
+                             [1, 2, 10, 20])
+            with patch.object(trainer, "delta_groups", return_value=[object()]):
+                train, val = trainer.index_delta_games([root], SimpleNamespace())
+            self.assertEqual(trainer.load_indexed_games(val), records[1::2])
+            shard.with_suffix("").touch()
+            with self.assertRaisesRegex(ValueError, "Both raw and compressed"):
+                trainer.index_offline_games([(root, prior)])
+
+
 class WorkerCommandTest(unittest.TestCase):
     def test_play_drivers_propagate_launch_failure(self):
         import lab

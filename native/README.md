@@ -77,7 +77,7 @@ native/build/check_matchups_zstd "$run/plan.json" "$run"/rollout-*.jsonl.zst
 uv run --with backports.zstd exp/check_matchups.py "$run/plan.json" "$run"/rollout-*.jsonl.zst
 ```
 
-每个标准 zstd 帧只存一局，可以用 `zstd -dc` 还原。Python 3.14 起可用标准库，较早版本读取压缩分片需 `backports.zstd`。训练接入使用 [check_matchups.py](../exp/check_matchups.py) 的 `offline_rollout_shards`、`indexed_lines` 和 `read_shard`。本分支的训练命令仍读取原始 JSONL。格式、随机回读和速度见[压缩实验](../docs/experiments/perf.md)。
+每个标准 zstd 帧只存一局，可以用 `zstd -dc` 还原。Python 3.14 起可用标准库，较早版本读取压缩分片需 `backports.zstd`。使用现有训练环境时可用 `uv run --active --with backports.zstd python` 运行相同命令。离线 ExIt、蒸馏、价值和分支训练按压缩文件的字节偏移随机读回单局。不要将多局合成一个 zstd 帧。格式、随机回读和速度见[压缩实验](../docs/experiments/perf.md)。
 
 ## 在现有训练和评测脚本里使用 C++
 
@@ -206,7 +206,7 @@ native/build/check_matchups native/build/plan.json "$run"/rollout-*.jsonl
 
 `matchups` 自带牌库，不能与 `decks` 或 `primary_deck(s)` 同用。可以传 `first` 和 `seeds` 切分范围，分片分别写入 `rollout-0.jsonl`、`rollout-1.jsonl` 等。检查器会核对标签、种子、座次、分组、动作下标和双方的搜索访问量。改变 `group_k` 时，检查器也要传对应的 `--group-k`。异步合批、BF16 舍入和缓存会影响具体决策，相同排表不保证轨迹逐步相同。
 
-以下只训练刚验证过的分片。离线训练器按文件名收集 `rollout-*.jsonl` 和 `sibling-*.jsonl`，跳过 `warm.jsonl`。同一排表的不同性能测试不要混在一起训练。
+以下只训练刚验证过的分片。离线训练器收集 `rollout-*.jsonl` 和 `sibling-*.jsonl` 及其 `.zst` 形式，跳过 `warm.jsonl`，拒绝同目录同名分片同时保留两种格式。同一排表的不同性能测试不要混在一起训练。复现公平监督对照 A′ 时在下面训练命令中加入 `--no-omniscient-critic`，其余参数不变。
 
 `delta-ft` 的默认种子为 42，其他模式为 17。`bc`、`value-ft` 和 `delta-ft` 默认每批 8 局，GRPO、PPO 和 ExIt 默认每批 2 局。修复子命令共享默认值的问题前，所有模式实际都默认用种子 42、每批 8 局。复跑旧实验时请显式保留当时的参数。下面的命令沿用 4,096 局实验的种子和批量。
 
