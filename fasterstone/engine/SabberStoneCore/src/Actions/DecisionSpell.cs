@@ -60,7 +60,7 @@ namespace SabberStoneCore.Actions
                 if (!SpellBodyPending(game))
                 {
                     CloseDecisionSpellPower(game);
-                    if (spell[RepeatRules.Remaining] > 0) historyCast.Complete();
+                    if (spell[RepeatRules.Remaining] > 0 || RepeatRules.HasAdjacent(spell)) historyCast.Complete();
                     FinishDecisionCast(c, spell);
                 }
                 else game.ProcessTasks();
@@ -121,6 +121,7 @@ namespace SabberStoneCore.Actions
             }
             if (game.State == State.COMPLETE)
             {
+                if (RepeatRules.HasAdjacent(spell)) RepeatRules.ClearAdjacent(spell);
                 RepeatRules.Clear(spell);
                 completion.Stage = DecisionCompletionStage.CastTail;
                 return;
@@ -151,6 +152,7 @@ namespace SabberStoneCore.Actions
             if (game.State != State.COMPLETE) RepeatRules.RunPayloads(spell);
             RepeatRules.Clear(spell);
             completion.Stage = DecisionCompletionStage.CastTail;
+            if (RepeatRules.HasAdjacent(spell)) RepeatRules.RunAdjacent(spell);
             if (!spell.IsSecret && !spell.IsQuest && !AuraSpellRules.IsActive(spell) && !ObjectiveRules.IsActive(spell) && !deferGraveyard) RetireResolvedSpell(c, spell);
         }
 

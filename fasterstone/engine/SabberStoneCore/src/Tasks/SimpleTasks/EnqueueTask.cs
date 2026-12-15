@@ -75,8 +75,16 @@ namespace SabberStoneCore.Tasks.SimpleTasks
 		{
 			IList<IPlayable> targets = IncludeTask.GetEntities(in _targetType, in controller, source, target, stack?.Playables);
 
-            if(_task==null && target is Spell && source.Card.Id!="TRL_085")
-                throw new InvalidOperationException("Missing history pending spell-body producer annotation.");
+            if (_task == null && target is Spell spell)
+            {
+                if (source.Card.Id != "TRL_085")
+                    throw new InvalidOperationException("Missing history pending spell-body producer annotation.");
+                if (spell.Power?.PowerTask is DecisionSpellTask)
+                {
+                    RepeatRules.CaptureAdjacent(spell, targets);
+                    return TaskState.COMPLETE;
+                }
+            }
 			if (_task == null)
 			{
 				ISimpleTask task;
