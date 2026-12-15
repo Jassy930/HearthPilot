@@ -74,6 +74,7 @@ internal static partial class TurnValueExperiment
         VerifyAmirdrassilLiveUses();
         VerifyEliseLiveCompositeLocation();
         VerifyHandManaLiveProgress();
+        VerifyBranchHandCondition();
         VerifyGlobalLiveProgress();
         VerifyTargetChoiceSimulation();
 
@@ -360,6 +361,21 @@ internal static partial class TurnValueExperiment
                         $"{id} did not sync {spent} mana spent or its PoweredUp hand attribute");
                 }
             }
+        }
+
+        void VerifyBranchHandCondition()
+        {
+            var game = Build(Request("MAGE", [Hand(improvisor), Hand("GAME_005", 101)]));
+            Play(game, game.Player1.HandZone.Single(c => c.Card.Id == "GAME_005").Id);
+            var hand = game.Player1.HandZone.Single();
+            Assert(PoweredUp.IsMet(hand), "the spell cast this turn must highlight Tricksy Improviser");
+            var branch = game.CloneExact(history: false, suppressPowerHistory: true, lazyDormant: true);
+            Assert(branch.Process(EndTurnTask.Any(branch.Player1)), "the branch must pass the turn");
+            var state = FairBotState.FromSampledWorld(branch, 1, DeckStyle.Control);
+            Assert(branch.IdEntityDic.RawAt(hand.Id) == hand, "the branch must initially borrow the player's card");
+            var token = Encode(state).Tokens.Single(t => t.Zone == 3 && t.CardId == improvisor);
+            Assert(token.Attrs[35] == 0 && PoweredUp.IsMet(hand),
+                "the branch must check its own turn without changing the parent's hand condition");
         }
 
         void VerifyGlobalLiveProgress()

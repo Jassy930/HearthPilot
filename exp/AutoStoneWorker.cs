@@ -521,6 +521,9 @@ internal static partial class TurnValueExperiment
             if (AutoKnown(card))
             {
                 var ent = Entity(card);
+                // 惰性克隆的手牌可能仍指向父局，条件判定必须读取当前分支的回合和历史。
+                if (ent?.Card is { } definition && ent.Game != game && PoweredUp.HasCondition(definition))
+                    ent = game.IdEntityDic[card.EntityId];
                 int mana = own.Mana;
                 bool affordable = card.Cost <= mana;
                 var reusable = ReusableToken(card, ent, inHand: true) ? cache : null;
