@@ -56,6 +56,26 @@ def damage_game():
     return g
 
 
+def clear_game():
+    g = damage_game()
+    # 第 5 回合结束后发生爆牌，两座游标同时推进。
+    for seat in (1, 2):
+        history = g[f"EventsSeat{seat}"]
+        history.insert(6, dict(history[5], EventType=13))
+    for sample in g["Steps"] + g["EotSamples"]:
+        if sample["EventCursor"] >= 6:
+            sample["EventCursor"] += 1
+    for sample, zone, count in ((g["EotSamples"][3], 4, 2), (g["Steps"][5], 5, 1),
+                                (g["EotSamples"][4], 4, 3), (g["Steps"][6], 4, 1)):
+        state = sample["State"]
+        state["Tokens"] = state["Tokens"] + [dict(state["Tokens"][0], Zone=zone, Slot=i) for i in range(count)]
+    return g
+
+
+def record_for(task):
+    return {"damage": damage_game, "board-clear": clear_game}.get(task, example)()
+
+
 def options(task):
     return SimpleNamespace(training_aux=task, columns=COLUMNS, pairs=PAIRS, decks=DECKS,
                            in_turn_vf_weight=.25, turn0_weight=1.5, device="cpu", bf16=False,
@@ -107,7 +127,7 @@ def test_labels_only_use_the_designated_source_and_seat(task):
             pack(dict(g, Seed=99), model, args)
 
 
-@pytest.mark.parametrize("task", ["opponent-public", "resources", "damage"])
+@pytest.mark.parametrize("task", ["opponent-public", "resources", "damage", "board-clear"])
 def test_no_later_observation_skips_the_head_and_weight_decay(task):
     student = tiny(5, 42, True, aux_task=task)
     teacher = tiny(5, 1)
@@ -119,7 +139,7 @@ def test_no_later_observation_skips_the_head_and_weight_decay(task):
     distill.update(student, teacher, optimizer, inputs, targets, args)
     torch.testing.assert_close(student.aux_head.state_dict(), before, rtol=0, atol=0)
     assert all(p.grad is None for p in student.aux_head.parameters())
-    g = damage_game() if task == "damage" else example()
+    g = record_for(task)
     distill.update(student, teacher, optimizer, *pack(g, student, args), args)
     assert all(p.grad.abs().sum() > 0 for p in student.aux_head.parameters())
 
@@ -128,7 +148,7 @@ def test_no_later_observation_skips_the_head_and_weight_decay(task):
 def test_prefetch_pack_keeps_label_order_and_out_of_model_inputs(task):
     model = tiny(5, 42, True, aux_task=task, public_history="turns")
     args = options(task)
-    group = [damage_game() if task == "damage" else example(), dict(game(), Seed=2, Turn0Samples=[])]
+    group = [record_for(task), dict(game(), Seed=2, Turn0Samples=[])]
     expected = auto.trajectory_batch(group, VOCAB, "cpu", args, config=model.config)
     with patch.object(auto, "load_indexed_games", return_value=group):
         inputs, targets = distill_data._pack_cpu([], args=args, vocab=VOCAB, config=model.config)
@@ -219,6 +239,46 @@ def test_damage_is_training_only_and_probabilities_are_ordered():
     aux.loss(logits, targets["aux_labels"], "damage").backward()
     assert torch.equal(logits.grad != 0, targets["aux_labels"] >= 0)
     assert all(torch.isfinite(t.grad).all() for t in model.aux_head.parameters())
+
+
+def test_clear_requires_own_views_and_exactly_one_observed_opponent_turn():
+    g = clear_game()
+    args = options("board-clear")
+    model = tiny(5, 42, True, aux_task="board-clear", public_history="public_counts").eval()
+    inputs, targets = pack(g, model, args)
+    y = targets["aux_labels"]
+    assert y[:, 0].tolist() == [-1] * 10 + [1, 0] + [-1] * 3
+    torch.testing.assert_close(inputs, pack(g, model, options(None))[0], rtol=0, atol=0)
+    logits = aux.logits(model, model(inputs[0], return_rep=True), args)
+    logits.retain_grad()
+    aux.loss(logits, y, "board-clear").backward()
+    assert torch.equal(logits.grad != 0, y >= 0)
+
+    for sample in g["Steps"]:
+        sample.update(OppHandIds=["x"], OppDeckCounts=[])
+    g["Steps"][4]["State"] = dict(g["Steps"][4]["State"], Tokens=g["Steps"][6]["State"]["Tokens"])
+    for event in g["EventsSeat2"]:
+        event.update(SourceCardId="b", TargetCardId="c", Delta6=[5] * 6)
+    assert torch.equal(y, pack(g, model, args)[1]["aux_labels"])
+    g["Steps"][5]["State"]["Tokens"][-1]["Zone"] = 4
+    changed, later = pack(g, model, args)
+    assert later["aux_labels"][10, 0] == 0
+    a, b = (model.forward_game_trajectory(*p) for p in (inputs, changed))
+    for key in a:
+        torch.testing.assert_close(a[key][10], b[key][10], rtol=0, atol=0)
+    for field in ("small", "truncated", "no_end", "extra_turn", "wrong_cursor"):
+        altered = deepcopy(g)
+        if field == "small":
+            altered["EotSamples"][3]["State"]["Tokens"].pop()
+        elif field == "truncated":
+            altered["Steps"] = altered["Steps"][:5]
+        elif field == "no_end":
+            altered["EventsSeat2"][5]["EventType"] = 1
+        elif field == "extra_turn":
+            altered["Steps"][5]["Seat"] = 1
+        else:
+            altered["EotSamples"][3]["EventCursor"] -= 1
+        assert (pack(altered, model, args)[1]["aux_labels"][-5] == -1).all()
 
 
 def test_horizon_turns_and_censored_results_never_affect_decisions():
@@ -336,7 +396,7 @@ def test_training_identity_and_isolated_inference(tmp_path, monkeypatch, capsys,
     teacher = tmp_path / "collector.pt"
     auto.save_checkpoint(teacher, tiny(5, 1), VOCAB)
     shard = tmp_path / "rollout-0.jsonl"
-    record = damage_game() if task == "damage" else example()
+    record = record_for(task)
     states = sum(len(record.get(k, ())) for k in ("Steps", "EotSamples", "Turn0Samples"))
     shard.write_text("".join(json.dumps(dict(record, Seed=i)) + "\n" for i in PAIRS))
     held = tmp_path / "held.json"
@@ -409,6 +469,9 @@ def test_training_identity_and_isolated_inference(tmp_path, monkeypatch, capsys,
     elif task == "damage":
         assert report["damage_1_ge_1"]["count"] == report["labeled"]
         assert 0 < report["damage_3_ge_10"]["positives"] < report["labeled"]
+    elif task == "board-clear":
+        assert report["empty_from_2"]["count"] == report["labeled"] == 2
+        assert report["empty_from_2"]["positives"] == 1
     else:
         assert report["top_card"]["count"] == report["labeled"]
         if task == "resources":
