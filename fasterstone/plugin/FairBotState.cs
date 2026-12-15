@@ -216,6 +216,19 @@ public sealed class FairCard
     internal static bool IsMapBinding(string id) => id == "TLC_435e" || id == "TLC_442e" || id == "TLC_900e";
     internal static bool IsHandBinding(string id) => id == "BE_EVENT_103e" || IsMapBinding(id);
 
+    internal (int First, int Second) HandBindingSlots(IReadOnlyList<FairCard> hand)
+    {
+        bool pair = CardId == "BE_EVENT_103e";
+        int first = 0, second = 0;
+        for (int i = 0; i < hand.Count; i++) {
+            int id = hand[i].EntityId;
+            if (id == 0) continue;
+            if (id == ScriptData1) first = i + 1;
+            if (pair && id == ScriptData2) second = i + 1;
+        }
+        return pair && second < first ? (second, first) : (first, second);
+    }
+
     internal FairCard(IPlayable card, int endpointSharedSlot = -1)
     {
         EndpointSharedSlot = endpointSharedSlot;
@@ -973,6 +986,10 @@ public sealed class FairBotState
             if (enchantments == null || enchantments.Count == 0 || host is EngineUnknown) return;
             for (int i = 0; i < enchantments.Count; i++) {
                 var effect = enchantments[i];
+                if (host == bot && FairCard.IsHandBinding(effect.Card.Id)) {
+                    var slots = FairCard.For(effect).HandBindingSlots(Facts.Own.Hand);
+                    (effects ??= new List<string>()).Add(effect.Card.Id + "@" + slots.First + ":" + slots.Second);
+                }
                 var creator = effect.Creator;
                 if (creator == null || creator is EngineUnknown || creator.Controller.PlayerId != owner) continue;
                 var zone = creator.Zone?.Type;
