@@ -64,10 +64,14 @@ def curves(runs, *, only_change=None):
         steps = [row["step"] for row in history]
         if not steps or steps[0] != 0 or steps != sorted(set(steps)):
             raise ValueError(f"{name}: ambiguous checkpoint order")
+        if any(r["params"] != history[0]["params"] or r.get("v4_size") != settings.get("v4_size") for r in history):
+            raise ValueError(f"{name}: inconsistent parameter count or v4_size")
         histories[name] = dict(zip(steps, history))
         # 断点记录了私有路径，报告只保留训练配方和计数。
         model = {k: v for k, v in settings.items() if k not in (*comparable, "source", "initial_weights")}
-        models[name] = dict(model, params=history[0]["params"], last_step=steps[-1])
+        # 恢复进程的 CUDA 峰值从零开始。早期峰值可能只出现在另一组没有保存的步上。
+        peak = max((r["peak_cuda_bytes"] for r in history if r.get("peak_cuda_bytes") is not None), default=None)
+        models[name] = dict(model, params=history[0]["params"], last_step=steps[-1], peak_cuda_bytes=peak)
 
     initial = histories[reference][0]
     split = {k: initial[k] for k in ("train_games", "val_games", "holdout_games")}

@@ -86,6 +86,24 @@ def test_final_pair_requires_only_the_declared_change():
         curves(runs, only_change=key)
 
 
+def test_capacity_report_keeps_pre_resume_peak_outside_common_steps():
+    a, b = training(), training()
+    b[0]["v4_size"] = "m"
+    for row in b[1]:
+        row.update(v4_size="m", params=12, peak_cuda_bytes=90 if row["step"] == 1 else 60)
+    a[1].pop(1)
+    report = curves(dict(s=a, m=b), only_change="v4_size")
+    assert report["models"]["s"]["peak_cuda_bytes"] is None
+    assert report["models"]["m"]["peak_cuda_bytes"] == 90
+    assert report["points"][-1]["models"]["m"]["peak_cuda_bytes"] == 60
+    for field, bad in (("params", 8), ("v4_size", "l")):
+        original = b[1][1][field]
+        b[1][1][field] = bad
+        with pytest.raises(ValueError, match="parameter count or v4_size"):
+            curves(dict(s=a, m=b))
+        b[1][1][field] = original
+
+
 def test_final_pair_rejects_partial_swapped_and_mislabeled_weights(tmp_path):
     key = "single_win_odds"
     settings, history = training()
