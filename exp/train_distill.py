@@ -49,6 +49,7 @@ def update(model, collector, optimizer, games, vocab, args):
 
 def run(args):
     started = time.perf_counter()
+    init = {"token_init": args.token_init} if args.token_init else {}
     collector, vocab = auto.load_checkpoint(args.collector, args.device)
     if args.evaluate:
         model, saved_vocab = auto.load_checkpoint(args.evaluate, args.device)
@@ -65,6 +66,12 @@ def run(args):
         model = deepcopy(collector)
     else:
         model = random_model(len(vocab) + 1, args.seed, args.student == "multideck").to(args.device)
+        # 初始位置向量的均方根约为属性投影的十倍。只改起点，不改变前向或优化器。
+        with torch.no_grad():
+            if args.token_init in ("attributes", "both"):
+                model.zone_attr_proj.weight.mul_(4.)
+            if args.token_init in ("positions", "both"):
+                model.slot_emb.weight.mul_(.25)
     if args.mask_hand_age or model.config.mask_hand_age or collector.config.mask_hand_age:
         model.config = replace(model.config, mask_hand_age=True)
         collector.config = replace(collector.config, mask_hand_age=True)
@@ -96,7 +103,7 @@ def run(args):
     def report(**metrics):
         if model.config.mask_hand_age:
             metrics["mask_hand_age"] = True
-        metrics.update(step=step, student=args.student, use_deck_context=model.config.use_deck_context,
+        metrics.update(**init, step=step, student=args.student, use_deck_context=model.config.use_deck_context,
                        from_collector=args.from_collector,
                        train_games=len(train), val_games=len(val), holdout_games=len(holdout),
                        params=sum(p.numel() for p in model.parameters()), seconds=elapsed + time.perf_counter() - started)
@@ -108,7 +115,7 @@ def run(args):
     if args.evaluate:
         report(**full_validation())
         return
-    settings = dict(student=args.student, seed=args.seed, batch_games=args.batch_games, epochs=args.epochs,
+    settings = dict(**init, student=args.student, seed=args.seed, batch_games=args.batch_games, epochs=args.epochs,
                     lr=args.lr, bf16=args.bf16, device=args.device, source=source, collector=file_stamp(args.collector))
     if args.from_collector:
         settings["from_collector"] = True
@@ -179,7 +186,7 @@ def run(args):
                     return
                 model.train()
     auto.save_checkpoint(args.out / "final.pt", model, vocab, epoch=args.epochs, seed=args.seed,
-                         student=args.student, step=step, lr=args.lr, from_collector=args.from_collector)
+                         student=args.student, step=step, lr=args.lr, from_collector=args.from_collector, **init)
 
 
 def main():
@@ -192,6 +199,8 @@ def main():
     mode.add_argument("--evaluate", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--from-collector", action="store_true", help="C 自博弈从本轮采样参数和归一化统计接续更新")
+    parser.add_argument("--token-init", choices=("attributes", "positions", "both"),
+                        help="仅随机学生初始化。属性投影权重乘 4、位置向量乘 0.25，或两者同时使用。默认保持原样。")
     parser.add_argument("--data-index", type=Path, help="两种学生共用的分片偏移、切分与训练集归一化统计")
     parser.add_argument("--holdout-seeds", type=Path, help="近似牌组留出种子 JSON 数组，两座位均隔离")
     parser.add_argument("--resume", action="store_true", help="从输出目录的 resume.pt 继续相同训练")
@@ -213,6 +222,8 @@ def main():
         parser.error("--from-collector requires --student multideck")
     if args.evaluate and (args.resume or args.max_updates is not None):
         parser.error("Evaluation does not update or resume training")
+    if args.token_init and (args.from_collector or args.evaluate):
+        parser.error("--token-init requires a randomly initialized student")
     if args.save_every < 1 or (args.max_updates is not None and args.max_updates < 1):
         parser.error("Expected positive update limits")
     if args.batch_games < 1 or args.epochs < 1 or not math.isfinite(args.lr) or args.lr <= 0:
