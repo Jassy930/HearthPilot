@@ -1274,7 +1274,8 @@ internal static partial class TurnValueExperiment
                 if (fact is not CardBurnedFact burn) continue;
                 IPlayable card = ReadEntity(game, burn.CardId);
                 string burnedCard = AutoCardId(card);
-                if (!string.IsNullOrEmpty(burnedCard))
+                // 公平搜索只知道爆牌发生。保留双方可见的事件，未知牌名仍为空。
+                if (card is Unknown || !string.IsNullOrEmpty(burnedCard))
                 {
                     IPlayable cause = burn.SourceId > 0 ? ReadEntity(game, burn.SourceId) : null;
                     string causeCard = VisibleCreator(game, cause, seat) ? AutoCardId(cause) : "";
