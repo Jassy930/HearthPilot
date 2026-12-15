@@ -97,6 +97,8 @@ def summarize(rows):
     for base in ("prior", "plays"):
         result[f"gain_over_{base}"] = {
             key: paired_gain(values[base][i] - values["joint"][i], cluster) for i, key in ((0, "nll"), (4, "cards"))}
+    result["observed_gain_over_joint"] = {
+        key: paired_gain(values["joint"][i] - values["observed"][i], cluster) for i, key in ((0, "nll"), (4, "cards"))}
     return result
 
 
