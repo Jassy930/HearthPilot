@@ -118,11 +118,13 @@ def run(args):
             if actual != expected:
                 raise ValueError(f"Expected {key}={expected}, got {actual}")
     elif args.init_v3:
-        from transfer_v4 import initialize
+        from transfer_v4 import expand_to_m, initialize
         model = initialize(args.init_v3, vocab, args.seed, args.student == "multideck", **options)
         if args.deck_readout_init:
             from transfer_deck_init import initialize_deck_readout
             initialize_deck_readout(model)
+        if size == "m":
+            expand_to_m(model)
         model = model.to(args.device)
     elif args.from_collector:
         if not collector.config.use_deck_context or collector.priv_critic is not None:
@@ -324,7 +326,7 @@ def main():
     parser.add_argument("--token-init", choices=("attributes", "positions", "both"),
                         help="仅随机学生初始化。属性投影权重乘 4、位置向量乘 0.25，或两者同时使用。默认保持原样。")
     parser.add_argument("--v4-size", choices=auto.V4_SIZES,
-                        help="只改变多牌组学生主干规模，默认 s。评估或自更新时只核对检查点")
+                        help="多牌组主干默认 s，V3 迁移可等价扩层到 m。评估或自更新时只核对检查点")
     parser.add_argument("--action-head", choices=auto.ACTION_HEADS, help="学生动作头，默认 v3，评估时仅核对")
     parser.add_argument("--combat-bias", action="store_true", default=None,
                         help="扁平动作头学习公开攻血差的线性偏置，评估时仅核对")
@@ -368,8 +370,8 @@ def main():
         parser.error("--init-v3 supports only a base or deck student with a v3, flat or query policy")
     if args.student and args.out is None:
         parser.error("--student requires --out")
-    if args.v4_size and (args.student == "base" or (getattr(args, "init_v3", None) and args.v4_size != "s")):
-        parser.error("--v4-size requires a multideck student and cannot resize a V3 transfer")
+    if args.v4_size and (args.student == "base" or (args.init_v3 and args.v4_size == "l")):
+        parser.error("--v4-size requires a multideck student and cannot widen a V3 transfer to L")
     if args.combat_bias and not args.evaluate and (args.student != "multideck" or args.action_head != "flat"
                                                    or args.from_collector or getattr(args, "init_v3", None)):
         parser.error("--combat-bias requires a random multideck student with --action-head flat")
