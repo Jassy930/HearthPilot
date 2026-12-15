@@ -10,6 +10,7 @@ internal static partial class TurnValueExperiment
     public static int AutoStoneFairVerify()
     {
         FairMulligan();
+        FairStartOfGame();
         FairHiddenShuffle();
         FairOpponentPlays();
         FairImportedHistory();
@@ -76,6 +77,51 @@ internal static partial class TurnValueExperiment
                 events.All(e => e.EventType == AutoStartOfGameEventType && e.SourceCardId == "JAIL_384"),
                 "Mulligan or replacement card entered the public log.");
         }
+    }
+
+    private static void FairStartOfGame()
+    {
+        static (Game Game, AutoMatchTrace Trace) Open(string first, string second)
+        {
+            static string[] Deck(string id) =>
+                [id, "CS2_182", "CS2_029", "CS2_182", "CS2_182", "CS2_182", "CS2_182", "CS2_182"];
+            var game = FairFixture(own: Deck(first), enemy: Deck(second), mulligan: true);
+            var trace = FairTrace(game);
+            for (int seat = 2; seat >= 1; seat--)
+                FairMove(game, trace, t => t.Controller.PlayerId == seat && t is ChooseTask c && c.Choices.Count == 0);
+            return (game, trace);
+        }
+
+        var (game, trace) = Open("JAIL_384", "EDR_000");
+        var triggers = game.PowerHistory.Full.OfType<SabberStoneCore.Kettle.PowerHistoryBlockStart>()
+            .Where(b => b.BlockType == BlockType.TRIGGER && game.IdEntityDic.ContainsKey(b.Source))
+            .Select(b => game.IdEntityDic[b.Source].Card.Id).Where(id => id is "JAIL_384" or "EDR_000").ToArray();
+        Require(triggers.SequenceEqual(["EDR_000", "JAIL_384"]), "Unexpected engine trigger order.");
+        foreach (int seat in new[] { 1, 2 })
+        {
+            var raw = trace.Log(seat).All();
+            Require(raw.Select(e => e.SourceCardId).SequenceEqual(triggers) && raw[0].IsOwn == (seat == 2) &&
+                raw[1].IsOwn == (seat == 1) && raw[0].TurnStep == 0 && raw[1].TurnStep == 1,
+                "Start-of-game history differs from actual trigger order.");
+        }
+
+        static string State(string id)
+        {
+            var (game, trace) = Open("CS2_182", id);
+            var view = SrbFair(game, 1, 37, trace.Ledger(1));
+            Require(!view.FingerprintGame.IdEntityDic.Values.Any(e => e.Controller.PlayerId == 2 &&
+                e.NativeTags.ContainsKey(SabberStoneCore.Actions.StartOfGameRules.Pending)),
+                "Opponent's internal start-of-game tag survived projection.");
+            var (state, raw) = SrbEncode(game, trace, 1);
+            Require(id == "CS2_182" ? raw.Length == 0 :
+                raw.Single() is { EventType: AutoStartOfGameEventType, IsOwn: false } e && e.SourceCardId == id,
+                "Raw trigger record changed.");
+            return JsonSerializer.Serialize(state, AutoJson);
+        }
+
+        string control = State("CS2_182");
+        Require(control == State("JAIL_800") && control == State("JAIL_384"),
+            "An ineffective opponent trigger changed the state outside the raw log.");
     }
 
     private static void FairHiddenShuffle()
