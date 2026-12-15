@@ -18,6 +18,7 @@ using SabberStoneCore.Model;
 using SabberStoneCore.Model.Entities;
 using SabberStoneCore.Tasks.PlayerTasks;
 #if ENGINE_SOURCE
+using DiscoverRealRules = SabberStoneCore.Actions.DiscoverRealRules;
 using PayloadRules = SabberStoneCore.Actions.PayloadRules;
 using PayloadPolicy = SabberStoneCore.Actions.PayloadPolicy;
 using SabberStoneCore.Model.Rewind;
@@ -1300,7 +1301,7 @@ public sealed class FairBotState
         if (chooser.Choice?.SourceId > 0) offered.Add(chooser.Choice.SourceId);
         foreach (int id in offered.ToArray())
         {
-            int bound = source.IdEntityDic[id][SabberStoneCore.Actions.DiscoverRealRules.BoundEntity];
+            int bound = source.IdEntityDic[id][DiscoverRealRules.BoundEntity];
             if (bound != 0) offered.Add(bound);
             int gift = source.IdEntityDic[id][GameTag.DARK_GIFT_ENTITY];
             if (gift != 0) offered.Add(gift);
@@ -1343,18 +1344,24 @@ public sealed class FairBotState
                 copy.IdEntityDic[pair.Key][GameTag.COST] = pair.Value.Cost;
             }
         var choices = copyChooser.Choice?.Choices;
-        // 只展示代理的对手手牌也要经过完整遮罩，不能让复制效果继承底牌的私有附魔。
+        // 对手手牌和牌库只展示代理，复制效果不能继承底牌的私有附魔。
         List<IPlayable> handOffers = null;
+        List<int> enemyDeckOffers = null;
         if (!exact && choices != null)
             foreach (int id in choices)
             {
                 var offer = copy.IdEntityDic[id];
-                int bound = offer[SabberStoneCore.Actions.DiscoverRealRules.BoundEntity];
-                if (bound != 0 && copy.IdEntityDic.TryGetValue(bound, out var target)
-                    && target.Zone == copyChooser.Opponent.HandZone && offered.Remove(bound))
+                int bound = offer[DiscoverRealRules.BoundEntity];
+                if (bound == 0 || !copy.IdEntityDic.TryGetValue(bound, out var target)) continue;
+                if (target.Zone == copyChooser.Opponent.HandZone && offered.Remove(bound))
                     (handOffers ??= new List<IPlayable>()).Add(offer);
+                else if (target.Zone == copyChooser.Opponent.DeckZone && offered.Remove(bound))
+                {
+                    offer.NativeTags.Remove(DiscoverRealRules.BoundEntity);
+                    (enemyDeckOffers ??= new List<int>()).Add(id);
+                }
             }
-        // Proxy offers reveal their bound deck actors too; project their residence before restoring the real offer list.
+        // 本人牌库的已展示实体仍保留驻留记录。
         if (!removedStale && choices == null && publicHand?.Count == 0) copy.UseFairHistoryProjection(handProjection);
         else
         {
@@ -1642,7 +1649,7 @@ public sealed class FairBotState
             foreach (var offer in handOffers)
             {
                 if (offer is EngineUnknown) continue;
-                var slot = copy.IdEntityDic[offer[SabberStoneCore.Actions.DiscoverRealRules.BoundEntity]];
+                var slot = copy.IdEntityDic[offer[DiscoverRealRules.BoundEntity]];
                 if (slot is EngineUnknown)
                 {
                     // 真实槽位未展示。按选项顺序占用匿名槽，不移动已公开的手牌。
@@ -1654,7 +1661,7 @@ public sealed class FairBotState
                     }
                     ReplaceUnknown(copy, enemy, slot, offer.Card);
                 }
-                SabberStoneCore.Actions.DiscoverRealRules.CopyDisplay(copy.IdEntityDic[slot.Id], offer);
+                DiscoverRealRules.CopyDisplay(copy.IdEntityDic[slot.Id], offer);
             }
         }
         var canonicalIds = exact ? null : CanonicalizePrivateActors(copy, retainedSlots.Select(s => s.Id));
@@ -1746,6 +1753,27 @@ public sealed class FairBotState
             }
             // Sampled own-deck slots carry the bot's belief of their origin.
             var sampledOrigins = new Dictionary<int, bool>();
+            if (enemyDeckOffers != null)
+            {
+                // 编号重排后按模拟种子无放回分配，不从实局绑定推断卡序。
+                var enemy = worldChooser.Opponent;
+                var deck = enemy.DeckZone;
+                var slots = Enumerable.Range(0, deck.Count).Where(i => deck.ReadSlot(i) is EngineUnknown).ToList();
+                var random = new Random(seed);
+                foreach (int id in enemyDeckOffers)
+                {
+                    var offer = world.IdEntityDic[id];
+                    int pick = random.Next(slots.Count);
+                    var slot = deck[slots[pick]];
+                    slots.RemoveAt(pick);
+                    offer[DiscoverRealRules.BoundEntity] = slot.Id;
+                    if (offer is EngineUnknown) continue;
+                    var shown = CreateReplacement(world, enemy, slot, offer.Card);
+                    deck.ChangeEntity(slot, shown);
+                    DiscoverRealRules.CopyDisplay(shown, offer);
+                    shown.Power?.Trigger?.Activate(shown, TriggerActivation.DECK);
+                }
+            }
 #else
             var known = new Dictionary<string, int>(StringComparer.Ordinal);
             var sampled = known;
@@ -2211,7 +2239,7 @@ public sealed class FairBotState
         if (card == null || card.Type == CardType.INVALID) throw new ArgumentException("Unknown sampled card: " + cardId);
         ReplaceUnknown(game, player, old, card, deckPosition);
     }
-    private static void ReplaceUnknown(EngineGame game, EngineController player, IPlayable old, Card card, int deckPosition = -1)
+    private static IPlayable CreateReplacement(EngineGame game, EngineController player, IPlayable old, Card card)
     {
 #if ENGINE_SOURCE
         var tags = new EntityData(4);
@@ -2236,6 +2264,11 @@ public sealed class FairBotState
             game.IdEntityDic[fresh.Id] = new EngineUnknown(player, new Dictionary<GameTag, int> {
                 [GameTag.CONTROLLER] = player.PlayerId, [GameTag.ZONE] = (int)EngineZone.REMOVEDFROMGAME }, fresh.Id);
         }
+        return replacement;
+    }
+    private static void ReplaceUnknown(EngineGame game, EngineController player, IPlayable old, Card card, int deckPosition = -1)
+    {
+        var replacement = CreateReplacement(game, player, old, card);
         if (old.Zone == player.HandZone) player.HandZone.ChangeEntity(old, replacement);
         else if (old.Zone == player.SetasideZone) player.SetasideZone.ChangeEntity(old, replacement);
         else
