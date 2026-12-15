@@ -332,7 +332,6 @@ namespace SabberStoneCore.Model
         }
         internal void CardBurned(IPlayable card)
         {
-            if(_handEntity!=card.Id || _handKind!=HistoryHandEntryKind.Draw && _handKind!=HistoryHandEntryKind.TurnStartDraw) return;
             var source=_executingSource;Store.Append(new CardBurnedFact(Seq,Turn,card.Controller.Id,Active,card.Id,source?.Id??0,source?.Controller?.Id??0,
                 CastId(source as IPlayable),_game.Resolution.Current.SequenceId,HistoryBurnReason.FullHand));
         }

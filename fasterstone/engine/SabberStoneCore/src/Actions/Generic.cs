@@ -133,9 +133,10 @@ namespace SabberStoneCore.Actions
 				if (c.HandZone.IsFull)
 				{
 					c.Game.Log(LogLevel.INFO, BlockType.PLAY, "AddHandPhase", !c.Game.Logging ? "" : $"Hand ist full. Card {playable} drawn is burnt to graveyard.");
-					c.Game.Facts.CardBurned(playable);
+					bool overdraw = entryKind == HistoryHandEntryKind.Draw || entryKind == HistoryHandEntryKind.TurnStartDraw;
+					if (overdraw) c.Game.Facts.CardBurned(playable);
 					c.GraveyardZone.Add(playable);
-					if (c.Game.History && (entryKind == HistoryHandEntryKind.Draw || entryKind == HistoryHandEntryKind.TurnStartDraw))
+					if (c.Game.History && overdraw)
 						c.Game.PowerHistory.BurnedCard(playable.Id);
 					return false;
 				}
