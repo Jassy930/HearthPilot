@@ -64,13 +64,16 @@ namespace SabberStoneCore.Actions
 
         private static bool Excluded(IPlayable e) => e[Pending] == 1 && NeverOpening.Contains(e.Card.AssetId);
 
+        internal static IPlayable[] PendingSources(Game game) =>
+            game.IdEntityDic.Values.Where(e => e[Pending] == 1)
+                .OrderBy(e => Definitions[e.Card.AssetId].Priority)
+                .ThenBy(e => e.Controller == game.FirstPlayer ? 0 : 1).ThenBy(e => e.Id).ToArray();
+
         /// <summary>Runs in MainBegin: retail lands Start of Game effects after both mulligans, before MAIN_READY
         /// (data/rules-evidence/start-of-game/sog-timing-generic.yaml). Eligibility stays captured before the deal.</summary>
         internal static void Resolve(Game game)
         {
-            var sources = game.IdEntityDic.Values.Where(e=>e[Pending] == 1)
-                .OrderBy(e=>Definitions[e.Card.AssetId].Priority)
-                .ThenBy(e=>e.Controller == game.FirstPlayer ? 0 : 1).ThenBy(e=>e.Id).ToArray();
+            var sources = PendingSources(game);
             // Ordinary legacy games must keep their post-mulligan queue timing.
             if (sources.Length > 0) game.ProcessTasks();
             foreach (var source in sources)

@@ -1371,10 +1371,8 @@ internal static partial class TurnValueExperiment
                 if (!capturedStartOfGame)
                 {
                     capturedStartOfGame = true;
-                    startOfGameTriggers = game.IdEntityDic.Values
-                        .Where(e => e is not Unknown && e[StartOfGameRules.Pending] == 1 &&
-                            !string.IsNullOrEmpty(e.Card?.Id))
-                        .OrderBy(e => e.Controller == game.FirstPlayer ? 0 : 1).ThenBy(e => e.Id)
+                    startOfGameTriggers = StartOfGameRules.PendingSources(game)
+                        .Where(e => e is not Unknown && !string.IsNullOrEmpty(e.Card?.Id))
                         .Select(e => (e.Controller.PlayerId, e.Card.Id)).ToArray();
                 }
                 return;
