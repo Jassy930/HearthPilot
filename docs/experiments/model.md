@@ -2029,3 +2029,34 @@ python exp/decision_probe_modules.py "${args[@]}" --base-run "$out/t-base" > mod
 基于 `f5dbbeb`。[普通报告](../../exp/duel_report.py)指定 `--holdout-seeds` 时，即使只报一位候选，也和矩阵、锁定泛化报告共用公开池核对。用完整训练排表排除留出和普通验证，按实际参加更新的双方标签重建候选，拒绝同一构筑多标签加权。各训练目录、实战目录、分开的换座轮及可选参照的 `population.json` 均须匹配。未指定留出的历史单臂仍无需该文件。归档一致只能核实记录，实际进程载入情况仍需比对启动日志。
 
 [普通报告夹具](../../exp/test_duel_report.py)用合成种子 8、11 更新，9 留出，10 普通验证，1、2 实战。覆盖各目录缺失或错配、所有目录一起误用全池、换座轮未抽中条目变化，以及正确输入时计分不变。[矩阵夹具](../../exp/test_duel_matrix.py)另查单臂独立核验。仅本地语法和差异审查，未读正式数据。交主线执行 `python -m pytest -q exp/test_duel_report.py exp/test_duel_matrix.py exp/test_duel_generalization.py`。
+
+### 2026-12-16 · 普通主牌的角色初值对照
+
+基于 `954767d` 与主线 `533d20d` 的同版迁移代码。主线反馈第五批 37.2.2 Top100 的 readquery，820 局普通验证、63,824 个有访多动作决策，完整策略 KL .04320347。清空起始牌表相对完整模型增加 .000015，按种子聚类的 95% 区间 [−.000024, +.000054]。清空已知余量增加约 .07446。前者连有效行一起去掉，后者还拿掉了 V3 已有的数量加权均值。两项均有分布变化，无法据此断定牌表冗余或估计对战胜率。
+
+**从梯度看。** [迁移读出](../../exp/transfer_deck_init.py)把两处残差的输出投影置零，初始牌表汇总为零。首步策略和价值损失可以更新牌表自注意力、各局面层交叉注意力的输出投影。沿这两条路径回传到普通主牌角色的**损失梯度**首步为零，输出投影更新后才可能接通。前述旧批曾实测两步梯度，当前末步权重和优化器矩无法还原该批最后一次的原始梯度。[蒸馏](../../exp/train_distill.py)关闭 dropout 后仍反传，教师冻结，手牌年龄和 EOT v3 掩码不变。以 7,372 个更新局、每批 4 局为例，一轮 1,843 步中前 92 步预热。主干峰值 3e−6、牌表分支 3e−5，末步各降至峰值的十分之一。全局梯度范数上限仍为 1。
+
+**唯一改动**为 `--center-main-role`，需同时启用 `--init-v3 --student multideck --deck-readout-init`。普通主牌输入为卡向量加 `r + n·w + b`，其中 r 是角色 1，n 是份数，w 和 b 来自一维线性层。默认独立初始化时，单份、双份的附加项每维期望平方分别为 5/3、8/3。新组仅将 r 初值改为 `−1.5·w − b`，对应偏移为 `−w/2`、`+w/2`，每维期望平方均为 1/12。数量差保留，其他数量仍线性外推。意图是减少所有普通牌共有的随机方向，让读出首步更容易区分卡牌。这是投影前的解析量，尚未证实会改善梯度或指标。角色仍可训练。同伴、备牌、共享参数、随机流、初始化输出、训练索引、推理图和静态缓存格式均沿用 readquery。训练标记保存在指标、恢复设置和成品顶层，导出直接使用学到的权重。
+
+第六批只加一组同预算训练。下例沿用主线同批的两个目录、训练索引、readquery 目录和仅含训练局的导出样例。复用相同的种子、分片顺序和预读数，留出时两组均延期计分。恢复需带原开关加 `--resume`。
+
+```bash
+split=()
+if [[ -n ${held:-} ]]; then
+    split=(--holdout-seeds "$held" --defer-holdout)
+fi
+data=(--offline-dirs "$a" "$b" --data-index "$index" --collector "$r12a" --device cuda)
+python exp/train_distill.py "${data[@]}" "${split[@]}" --init-v3 "$r12a" --student multideck \
+    --deck-readout-init --center-main-role --branch-lr-scale 10 --no-dropout --mask-hand-age \
+    --public-history recent --action-head query --lr 3e-6 --epochs 1 --batch-games 4 --seed 42 \
+    --save-every 500 --workers 3 --bf16 --out "$out/center"
+python exp/distill_curve.py --only-change center_main_role \
+    --run "readquery=$out/readquery" --run "center=$out/center"
+python exp/decision_probe_transfer.py "${data[@]}" "${split[@]}" \
+    --model "readquery=$out/readquery/final.pt" --model "center=$out/center/final.pt"
+python exp/export_native_policy.py "$out/center/final.pt" "$example" "$out/center-export" \
+    --expect-student multideck --expect-v4-size s --expect-action-head query --expect-public-history recent \
+    --expect-resource-encoder mean --prepared
+```
+
+以同批普通验证的 `center` 减 `readquery` 配对策略 KL 为主项，另查首选、搜索改判、开局及回合末 AUC。若仅提高遮蔽敏感度而整体不改善，保留原初始化。05:00 起在本地做轻量源码、语法及差异审查。未连接 dt、未运行模型。[合成回归](../../exp/test_transfer_deck_init.py)用 16 维学生，初始化、学生和教师种子分别 41、42、43，两局训练一局验证。首两步梯度、连续与恢复、BF16 导出和真实配对结果均待主线在 dt 复核。

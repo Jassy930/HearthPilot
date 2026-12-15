@@ -119,13 +119,14 @@ def test_flips_use_legal_order_and_masked_target_is_frozen(monkeypatch):
         probe.add(game())
 
 
-def test_cli_reconstructs_transfer_counts_duplicate_actions_and_never_decodes_held(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("center", [False, True])
+def test_cli_reconstructs_transfer_counts_duplicate_actions_and_never_decodes_held(tmp_path, monkeypatch, capsys, center):
     root, student, base = tmp_path / "data", tmp_path / "query", tmp_path / "base"
     root.mkdir()
     prior, held, index = tmp_path / "prior.pt", tmp_path / "held.json", tmp_path / "data.pt"
     auto.save_checkpoint(prior, tiny(5, 41), VOCAB)
     full = initialize(prior, VOCAB, 42, True, action_head="query", public_history="recent")
-    initialize_deck_readout(full)
+    initialize_deck_readout(full, center_main_role=center)
     old = initialize(prior, VOCAB, 42, False)
     plan = dict(First=10, Decks=[dict(Label=k, Code=c) for k, c in zip(DECKS, ("c", "bb"))],
                 Pairs=[[0, 1]] * 11)
@@ -145,6 +146,8 @@ def test_cli_reconstructs_transfer_counts_duplicate_actions_and_never_decodes_he
         common = dict(seed=42, lr=3e-6, student=name, from_v3=True)
         if name == "multideck":
             common["deck_readout_init"] = True
+            if center:
+                common["center_main_role"] = True
         settings = dict(common, epochs=1, batch_games=4, initial_weights=file_stamp(prior),
                         collector=file_stamp(prior), source=source)
         auto.save_checkpoint(path / "resume.pt", model, VOCAB, settings=settings,
@@ -157,6 +160,7 @@ def test_cli_reconstructs_transfer_counts_duplicate_actions_and_never_decodes_he
     main(args + ["--initial-from", str(prior)])
     data = json.loads(capsys.readouterr().out)
     assert data["step"] == 0 and "holdout" not in data and data["validation"]["games"] == 2
+    assert data.get("center_main_role", False) == center
     cases = data["validation"]["cases"]
     for key in ("empty_start", "empty_prefix", "no_recent", "no_query", "v3_split"):
         assert cases[key]["kl_from_full"] == 0 and cases[key]["flips"] == 0
