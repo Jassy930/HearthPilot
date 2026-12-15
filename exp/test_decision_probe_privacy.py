@@ -59,6 +59,46 @@ def test_private_choice_may_be_seen_by_owner_and_label_but_not_opponent():
     assert run(g)["violations"] == {"private_action": 1}
 
 
+@pytest.mark.parametrize("card", ["EDR_524", "CAP_401", "EDR_256", "TIME_443"])
+def test_hidden_highlights_are_distinct_from_board_attrs_and_own_deck_review(card):
+    g = fixture()
+    token = dict(Zone=3, CardId=card, Attrs=[0.] * 44)
+    g["Steps"][0]["State"]["Tokens"].append(token)
+    assert run(g)["coverage"][f"conditional_hand/{card}"] == 1
+    token["Attrs"][35] = 1.
+    report = run(g)
+    key = "violations" if card in ("EDR_524", "CAP_401") else "review"
+    assert report[key] == {f"highlight/{card}": 1}
+    token["Zone"] = 4
+    assert not run(g)[key]
+
+
+def test_gift_sources_require_adjacent_own_play_and_check_the_correct_deck_size():
+    g = fixture()
+    play, choice = g["Steps"][:2]
+    play["Actions"][0].update(ActionType=0, SourceCardId="EDR_856")
+    for seat in (1, 2):
+        g[f"EventsSeat{seat}"][1].update(EventType=1, SourceCardId="EDR_856")
+    choice["Actions"][0]["SourceCardId"] = "EDR_102t"
+    tokens = choice["State"]["Tokens"]
+    tokens.append(dict(Zone=1, CardId="own", Attrs=[0.] * 13 + [2 / 30]))
+    tokens.extend(dict(Zone=8, Slot=i, CardId=c, Attrs=[]) for i, c in enumerate(("b", "a")))
+    report = run(g)
+    assert report["review"] == {"offer_size_match/EDR_856": 1}
+    assert report["first"]["offer_size_match/EDR_856"]["offers"] == [(0, "b"), (1, "a")]
+    play["Actions"][0]["SourceCardId"] = "EDR_528"
+    report = run(g)
+    assert not report["review"] and report["coverage"]["offers/EDR_528/2"] == 1
+    play["Actions"][0]["SourceCardId"] = "other"
+    assert probe.deck_offer_source(g["Steps"], 1) is None
+    play["Actions"][0]["SourceCardId"] = choice["Actions"][0]["SourceCardId"] = "TIME_432"
+    assert probe.deck_offer_source(g["Steps"], 1) == "TIME_432/after_play"
+    play["Actions"][0]["ActionType"] = 4
+    assert probe.deck_offer_source(g["Steps"], 1) == "TIME_432/after_choice"
+    play["Seat"] = 1
+    assert probe.deck_offer_source(g["Steps"], 1) is None
+
+
 @pytest.mark.parametrize("key", ["Turn0Samples", "Steps", "EotSamples"])
 @pytest.mark.parametrize("failure", ["aya_dense", "aya_token", "private_power_tag", "power_components",
                                      "named_secret", "opponent_stored_spell", "hand_age", "prior"])
