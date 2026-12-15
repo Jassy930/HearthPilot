@@ -18,7 +18,8 @@ def read_run(path, *, final_key=None):
             raise ValueError(f"{path.name}: incomplete training budget")
         final = torch.load(path / "final.pt", weights_only=True, map_location="cpu", mmap=True)
         expected = {k: saved.get(k) for k in ("config", "vocab", "unknown_card_id_start")}
-        expected.update({k: settings.get(k) for k in ("student", "seed", "lr", "center_main_role", final_key)})
+        expected.update({k: settings.get(k) for k in
+                         ("student", "seed", "lr", "center_main_role", "freeze_count_weights", final_key)})
         expected.update(step=steps, epoch=settings["epochs"])
         for key, value in expected.items():
             if final.get(key) != value:
@@ -27,13 +28,15 @@ def read_run(path, *, final_key=None):
         a, b = saved["state_dict"], final["state_dict"]
         if a.keys() != b.keys() or any(a[k].dtype != b[k].dtype or not torch.equal(a[k], b[k]) for k in a):
             raise ValueError(f"{path.name}: final.pt weights differ from resume.pt")
+        if settings.get("freeze_count_weights") and b["event_counts.weight"].count_nonzero():
+            raise ValueError(f"{path.name}: expected zero event count weights")
     return settings, history
 
 
 def curves(runs, *, only_change=None):
     reference = next(iter(runs))
     baseline = runs[reference][0]
-    public_history = "public_counts"
+    allowed_modes = ("public_counts",)
     if only_change is not None:
         if len(runs) != 2:
             raise ValueError("Expected exactly two runs for a single change")
@@ -41,8 +44,8 @@ def curves(runs, *, only_change=None):
         changes = {k for k in baseline.keys() | other.keys() if baseline.get(k) != other.get(k)}
         if changes != {only_change}:
             raise ValueError(f"Expected only {only_change} to change, got {sorted(changes)}")
-        if baseline.get("public_history") in ("recent", "turns", "decay"):
-            public_history = baseline["public_history"]
+        # 唯一差异已在上面核对。E1 可切换同一公开白名单的汇总方式，仍排除旧 counts。
+        allowed_modes = ("public_counts", "recent", "turns", "decay")
     budget = ("seed", "batch_games", "epochs", "device", "bf16")
     comparable = (*budget, "collector")
     expected_source = {k: v for k, v in baseline["source"].items() if k != "bound_attacks"}
@@ -57,8 +60,8 @@ def curves(runs, *, only_change=None):
         for key in comparable:
             if settings[key] != baseline[key]:
                 raise ValueError(f"{name}: different {key}")
-        if settings["student"] == "multideck" and settings.get("public_history") != public_history:
-            raise ValueError(f"{name}: expected {public_history}")
+        if settings["student"] == "multideck" and settings.get("public_history") not in allowed_modes:
+            raise ValueError(f"{name}: expected {' or '.join(allowed_modes)}")
         if not source.get("mask_hand_age") or source.get("eot") != (True, 3):
             raise ValueError(f"{name}: expected masked hand ages and EOT v3")
         steps = [row["step"] for row in history]

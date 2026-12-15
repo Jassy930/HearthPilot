@@ -2075,3 +2075,63 @@ python exp/decision_probe_modules.py "${probe[@]}" --run "$out/center" --base-ru
 只取普通验证。缺匹配 t-base 时去掉 `--base-run` 及其参数。改用 `--initial-from "$r12a" --per-dir 2` 可先查两组初值。每组在 `validation.cases` 中读 `no_main_embeddings.delta_kl`（遮蔽减完整）和 `empty_start.delta_kl_vs_no_main_embeddings`（再去掉牌表中其余信息）。均值相加等于原 `empty_start.delta_kl`，区间分别按种子聚类，不能相加。后段混有数量、关联卡、有效行变化等交互。普通主牌仍可能由动态余量和关联卡推断，置零后的局面也可能偏离训练分布。首选改变或模型间 KL 只表明敏感度，优先依据未遮蔽的同预算配对结果判断训练改动。
 
 北京时间 05:12 起完成源码及语法审查，未读取正式数据或运行模型。随附[合成回归](../../exp/test_decision_probe_modules.py)覆盖未知号、填充、两种份数、关联卡、教师与原输入隔离、初值和配对差。沿用上节小模型，CPU 和 CUDA 均待主线调用。
+
+### 2026-12-16 · 第六批迁移蒸馏的 E1 配对检查
+
+基于 `00bbb19`。原[曲线工具](../../exp/distill_curve.py)即使指定只改历史，仍要求两组历史都与首组相同。现在显式单项比较允许在 `public_counts/recent/turns/decay` 中切换，继续核对唯一变量、分片与分区、更新和有效搜索行、最终权重与断点。普通多组汇总仍要求多牌组学生使用 `public_counts`。旧 `counts` 涵盖不同事件，不能充当无历史组。
+
+```bash
+python exp/distill_curve.py --only-change public_history \
+    --run "query-count=$out/query-count" --run "readquery=$out/readquery"
+```
+
+两组均用同一 R12a 迁移、动作查询与全前缀公开计数，后者增加最近 32 项。仅读已延期留出的训练目录。北京时间 05:22 起本地完成源码及静态检查，[合成回归](../../exp/test_distill_curve.py)覆盖正反顺序、额外参数变化、旧历史和缺字段，待主线运行。未读正式数据，无收益结论。
+
+### 2026-12-16 · 分开起始牌表、全前缀计数、扁平动作和近期事件
+
+基于 `81e1269`，第六批 8,192 局 Top100 的候选设计。冻结版 `110a695` 可做下表除第二组外的五组。[蒸馏训练器](../../exp/train_distill.py)新增的 `--freeze-count-weights` 只用于 `--init-v3 --student multideck --public-history public_counts`。V3 迁移把计数投影初始化为零。本组只冻结权重矩阵，让偏置与其他组一样可训练。计数仍按原样传递，策略和价值均不随这一路计数变化。V4-S 少优化 32 × 256 个标量，参数总量、输入、导出图和静态缓存接口不变。偏置、本人动态余量及对手公开出牌统计仍在。
+
+| 目录 | 动作头 | 新增信息或单项改动 |
+|---|---|---|
+| t-base | v3 | V3 迁移蒸馏，共同基线 |
+| r3-static | v3 | 仅新增本人起始牌表分支，冻结计数权重 |
+| r3-count | v3 | 恢复全前缀公开计数 |
+| flat-count | flat | 加乘积交互及重复动作的组内平分 |
+| query-count | query | 加逐动作查询局面的交叉注意力 |
+| readquery | query | 在计数上叠加最近 32 个公开事件的类型、行动方和位置 |
+
+所有组从同一 R12a 继承公开主干、词表、语义表及归一化，训练中更新主干。另加载同一 R12a 冻结重建搜索目标。A′ 的 ExIt 目标和调度不同。迁移不支持对手辅助头，另做随机学生消融时，公开标签预测后续首次观测的对方出牌，缺后续则排除。特权标签取对手起始主牌和同伴，覆盖率与任务均不同，不能只按同一辅助损失权重比较。两类标签都不送入推理。
+
+已有同批 t-base 与 readquery 时只补中间四组。下例在另存的实验代码中运行，沿用两端的分片顺序、索引、预读数、保存间隔和延期策略。有独立留出时必须指定同一份 `held`。只取训练样例做导出。
+
+```bash
+data=(--offline-dirs "$a" "$b" --data-index "$index" --collector "$r12a" --device cuda --mask-hand-age)
+if [[ -n ${held:-} ]]; then data+=(--holdout-seeds "$held" --defer-holdout); fi
+train=("${data[@]}" --init-v3 "$r12a" --lr 3e-6 --no-dropout --bf16 --seed 42
+       --epochs 1 --batch-games 4 --workers "${workers:-3}" --save-every "${save_every:-500}")
+deck=("${train[@]}" --student multideck --deck-readout-init --branch-lr-scale 10)
+count=("${deck[@]}" --public-history public_counts)
+python exp/train_distill.py "${count[@]}" --action-head query --out "$out/query-count"
+python exp/train_distill.py "${count[@]}" --action-head flat --out "$out/flat-count"
+python exp/train_distill.py "${count[@]}" --action-head v3 --out "$out/r3-count"
+python exp/train_distill.py "${count[@]}" --action-head v3 --freeze-count-weights --out "$out/r3-static"
+# 两端如需从头训练，分别使用 "${train[@]}" --student base 和 "${deck[@]}" --action-head query --public-history recent。
+python exp/distill_curve.py --only-change freeze_count_weights --run "static=$out/r3-static" --run "counts=$out/r3-count"
+python exp/distill_curve.py --only-change action_head --run "counts=$out/r3-count" --run "flat=$out/flat-count"
+python exp/distill_curve.py --only-change action_head --run "flat=$out/flat-count" --run "query=$out/query-count"
+python exp/distill_curve.py --only-change public_history --run "query=$out/query-count" --run "recent=$out/readquery"
+python exp/distill_probe.py "${data[@]}" --all --model "base=$out/t-base/final.pt" --model "static=$out/r3-static/final.pt" \
+    --model "counts=$out/r3-count/final.pt" --model "flat=$out/flat-count/final.pt" \
+    --model "query=$out/query-count/final.pt" --model "recent=$out/readquery/final.pt" \
+    --reference counts static --reference flat counts --reference query flat --reference recent query
+python exp/export_native_policy.py "$out/r3-static/final.pt" "$example" "$out/r3-static-export" \
+    --expect-student multideck --expect-v4-size s --expect-action-head v3 --expect-public-history public_counts
+```
+
+**判读边界**。用前述 `decision_probe_modules --base-run` 核对 readquery 与 t-base 的共同设置和独立迁移结果。静态组相对 t-base 也改变了交叉注意力和容量，不能归因于卡名本身。可配合普通主牌遮蔽判断输入敏感度。其余相邻差按同一普通验证集、同一教师目标逐行配对，区间按种子聚类。优先补 query-count 检查近期事件，再补 flat-count 看动作查询。可选同批 flat/recent 交叉检验两者的交互。普通验证没有重复动作也不能证明训练集没有。
+
+以 7,372 个训练局为例，每组一轮 1,843 次更新，预热 92 步，新增分支峰值 3e−5，四组共 7,372 步。全局梯度裁剪意味着分支改动也会影响主干。实际成本看更新数、有效搜索行、耗时和峰值显存。重载后可连接的参数数目不能代替训练时优化器参数量。恢复须保留开关，曲线核验会比对两份权重并检查计数矩阵为零。另起自更新会重新训练该矩阵。
+
+固定搜索实战统一原始 R12a 对手、排表、公开池、换座和先手，Gumbel K16、可能终结时 K64、换牌 4 次、计划复用 1。预处理加速只适用于部分动作头，建议先统一普通导出。把实际按回合调度、事后按耗时判负及固定搜索单列。离线 KL 和敏感度不能代替实战。
+
+北京时间 05:27 起仅本地源码及静态检查。随附[合成回归](../../exp/test_transfer_v4.py)用四卡词表、16 维主干、初始化与采集器种子 41 和 43、学生种子 42、两局训练一局验证，覆盖计数与牌表扰动、断点、预算和 CPU BF16 导出。待主线在 dt 运行，未读正式数据或权重。

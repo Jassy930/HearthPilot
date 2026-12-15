@@ -86,6 +86,29 @@ def test_final_pair_requires_only_the_declared_change():
         curves(runs, only_change=key)
 
 
+@pytest.mark.parametrize("left,right", [("public_counts", "recent"), ("recent", "public_counts"),
+                                        ("turns", "decay")])
+def test_history_ablation_only_allows_public_modes_and_matching_budgets(left, right):
+    a, b = training(), training(.9)
+    a[0].update(public_history=left, action_head="query")
+    b[0].update(public_history=right, action_head="query")
+    runs = dict(control=a, candidate=b)
+    with pytest.raises(ValueError, match="public_counts"):
+        curves(runs)
+    paired = curves(runs, only_change="public_history")
+    assert paired["models"]["candidate"]["public_history"] == right
+    assert paired["points"][-1]["models"]["candidate"]["val"]["delta_policy_kl"] < 0
+    b[0]["action_head"] = "flat"
+    with pytest.raises(ValueError, match="action_head"):
+        curves(runs, only_change="public_history")
+    b[0].update(action_head="query", public_history="counts")
+    with pytest.raises(ValueError, match="public_counts"):
+        curves(runs, only_change="public_history")
+    del b[0]["public_history"]
+    with pytest.raises(ValueError, match="public_counts"):
+        curves(runs, only_change="public_history")
+
+
 def test_capacity_report_keeps_pre_resume_peak_outside_common_steps():
     a, b = training(), training()
     b[0]["v4_size"] = "m"

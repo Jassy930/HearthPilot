@@ -148,6 +148,10 @@ def run(args):
             init["deck_readout_init"] = True
         if args.center_main_role:
             init["center_main_role"] = True
+        if args.freeze_count_weights:
+            # V3 迁移已将投影清零。保留两组相同的可训练偏置，只去掉事件计数信号。
+            model.event_counts.weight.requires_grad_(False)
+            init["freeze_count_weights"] = True
     if args.no_dropout:
         init["no_dropout"] = True
     if args.branch_lr_scale != 1:
@@ -321,6 +325,8 @@ def main():
     parser.add_argument("--init-v3", type=Path, help="迁移无历史 V3 的公开决策参数及归一化，搜索先验仍来自 --collector")
     parser.add_argument("--deck-readout-init", action="store_true", help="迁移时将牌表分支的零初始化移到输出投影")
     parser.add_argument("--center-main-role", action="store_true", help="让普通主牌的单份和双份偏移在迁移初始化时互为相反数")
+    parser.add_argument("--freeze-count-weights", action="store_true",
+                        help="V3 迁移的 public_counts 对照，冻结零计数权重，保留偏置和牌表")
     parser.add_argument("--no-dropout", action="store_true", help="训练时关闭 dropout，与离线 ExIt 的前向模式一致")
     parser.add_argument("--search-change-weight", type=float, default=1.,
                         help="搜索目标首选与采样器先验不同时的策略损失权重，按批内权重和归一化")
@@ -367,6 +373,9 @@ def main():
         parser.error("--deck-readout-init requires --init-v3 --student multideck")
     if args.center_main_role and not args.deck_readout_init:
         parser.error("--center-main-role requires --deck-readout-init")
+    if args.freeze_count_weights and (not args.init_v3 or args.student != "multideck"
+                                      or args.public_history != "public_counts"):
+        parser.error("--freeze-count-weights requires --init-v3 --student multideck --public-history public_counts")
     if args.branch_lr_scale != 1 and (not args.init_v3 or args.student != "multideck"
                                       or args.branch_lr_scale <= 0 or not math.isfinite(args.lr * args.branch_lr_scale)):
         parser.error("--branch-lr-scale requires a positive multiplier with --init-v3 --student multideck")
