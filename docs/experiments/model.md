@@ -522,3 +522,32 @@ for name in c d1-attributes d2-flat d2-hierarchical d3 d4; do
 done
 uv run --active python -m pytest -q exp/test_v4.py exp/test_distill_init.py exp/test_distill_resume.py
 ```
+
+## 2026-12-15 · E1 公开历史与同口径计数
+
+15:35–15:51 在前述 9950X3D 机器上用单个逻辑核、nice 18 和 CPU FP32 验证，禁用 CUDA。代码 `775e02c`。仍用第一批 8000000–8000010 双座位的 22 局旧轨迹，原牌池、冻结 R12a、18 个训练局 1266 个目标、4 个验证局 258 个目标。随机初始化种子 42，`--token-init both`、原动作头和动态均值、屏蔽手牌年龄、一轮、每批一局、最大学习率 3e-4。旧搜索监督可能有历史偏差。验证仅两个独立种子，以下用于检查流程和记录成本。
+
+[公开历史](../../exp/multideck.py)先按本座位原始 `[0,EventCursor)` 截断，检查公开事件没有超出当前回合，再压紧保留类型 1、2、3、4、6、7、9、13，最后取最近 256 条。先截 256 再过滤会让一次私有操作挤掉一个公开动作。训练、导出样本与 [0x81/82/83 请求](../../exp/check_multideck_policy.py)仅保留类型、己方标志和截到 0–63 的回合。源卡、目标、步号、目标侧、六项变化量全部为零。32 维计数只用上述白名单的完整前缀，不受窗口截断。`deck_v2` 的 `vocab.json` 标明 `history_mode=public` 及 `public_history`。对照 `counts` 仍为 `deck_v1`，保留原 C 对 11 和 12 的计数，重建教师先验时按教师口径单独计算。
+
+| public_history | 新增结构 | 参数总数 | 验证 KL 初始 → 训练后 | 回合末 AUC | 开局 AUC | 墙钟秒 | 峰值 RSS KiB |
+| --- | --- | ---: | --- | ---: | ---: | ---: | ---: |
+| public_counts | 仅改计数口径，与 C 的全部参数逐位同初值 | 7969290 | 1.146429 → 0.947030 | 0.577011 | 0.5625 | 31.44 | 1751364 |
+| recent | 最近 32 项，右对齐，64 维 4 头单层因果 Transformer | 8023370 | 1.146123 → 0.951761 | 0.573563 | 0.5625 | 50.60 | 1770376 |
+| turns | 按最新公开事件回合回看 8 回合，逐回合 32 维计数取 log1p 后投影 | 8034826 | 1.146635 → 0.945395 | 0.585057 | 0.5625 | 46.95 | 1751784 |
+| decay | 每次结束回合先将既有累计量减半，再加入本次事件，取 log1p 后投影 | 7977482 | 1.146338 → 0.944672 | 0.558621 | 0.5625 | 34.45 | 1751036 |
+
+`decay` 在当前窗口内等价于逐事件递推。现阶段从每个分支的公开前缀直接重建，没有部署跨节点缓存。`recent` 区分同回合先后顺序，`turns` 忽略同回合内排列，`decay` 对跨结束回合移动敏感。三者独立初始化，将历史输出加到计数与起始牌表的汇总表示。`public_counts` 保存完整断点，CPU BF16 导出 1 / 8 / 32 / 128 / 256 / 512 行和 73 行对照包逐位通过，耗时 5.59 秒、最大 RSS 1335136 KiB。另三种仅把最终权重写读到内存，146 / 130 / 130 个张量均逐位相同，未测正式服务延迟。各组运行时其他作业和写盘不同，墙钟不作性能排序。合成轨迹另验断点恢复、自更新、空历史、超长窗口、被忽略操作的插入和置换、未来事件、双座位和分支。首次指定回归类名错误未收集，用正确类名后 78 项通过。
+
+早先 `c943128` 含事件 12 的试跑已停用。开局触发的记录顺序可能与实际生效顺序不同，无效触发的公开性也未确认。该版 `recent` 在相同小样上 KL 1.146035 → 0.946099，回合末 AUC 0.571264，开局 AUC 0.5625，37.86 秒，峰值 RSS 1771148 KiB。不得把旧版 E1 的检查点与去掉 12 的新协议混用。
+
+```bash
+for mode in public_counts recent turns decay; do
+    uv run --active python exp/train_distill.py --collector "$r12a" --student multideck \
+        --offline-dirs "$paired" --mask-hand-age --data-index "$out/paired.pt" --token-init both \
+        --public-history "$mode" --seed 42 --device cpu --batch-games 1 --lr 3e-4 --epochs 1 \
+        --out "$out/e1-$mode"
+done
+uv run --active python -m pytest -q exp/test_v4.py exp/test_public_history.py native/test_bench_policy_service.py
+```
+
+上述复跑命令对每组均正常落盘。按相同 `public_history` 传入导出器的 `--expect-public-history` 核对实验身份。请将结果与严格新轨迹的正式训练分开。
