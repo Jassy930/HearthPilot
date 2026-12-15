@@ -86,6 +86,20 @@ internal static partial class TurnValueExperiment
         Check(shortDeck.Take(draws).All(s => s.Hand.Select(c => c.Id).SequenceEqual(new[] { twin, filler, unique }) && s.OwnDeck.Length == 0),
             "With only one replacement available, the unfilled slot stays and the first draw picks the returned card.");
 
+        var pending = Capture([new(1, unique, 1), new(2, filler, 1)], false,
+            [unique, filler, twin, "TIME_020", "TIME_875t"], masks: 4, expectedKeeps: []);
+        for (int i = 0; i < pending.Length; i++)
+            Check(pending[i].Hand.SequenceEqual(shortDeck[i].Hand) && pending[i].OwnDeck.Length == 0 &&
+                pending[i].Dense64[21] == 0, "Self-removing opening cards cannot be replacements or the first draw.");
+
+        var blocked = Capture(secondOffers, true,
+            [quest, sidequest, unique, twin, "TIME_020", "TIME_875t"], masks: 4, expectedKeeps: [11, 12]);
+        foreach (var sample in blocked)
+        {
+            CheckDeck(sample, [quest, sidequest, unique, twin], 0);
+            Check(sample.Hand.Count(c => c.Id == coin) == 1, "No replacement available must preserve the Coin.");
+        }
+
         Console.WriteLine("Mulligan sampling regression passed.");
         return 0;
     }
