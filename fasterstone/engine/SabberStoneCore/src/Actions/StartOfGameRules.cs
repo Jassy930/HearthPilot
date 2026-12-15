@@ -62,7 +62,8 @@ namespace SabberStoneCore.Actions
         /// <summary>Only excluded sources remain: deal nothing rather than an excluded card.</summary>
         internal static bool OpeningBlocked(Controller c) => c.DeckZone.Any(Excluded) && c.DeckZone.All(Excluded);
 
-        private static bool Excluded(IPlayable e) => e[Pending] == 1 && NeverOpening.Contains(e.Card.AssetId);
+        internal static bool LeavesBeforeFirstDraw(Card card) => card != null && NeverOpening.Contains(card.AssetId);
+        private static bool Excluded(IPlayable e) => e[Pending] == 1 && LeavesBeforeFirstDraw(e.Card);
 
         internal static IPlayable[] PendingSources(Game game) =>
             game.IdEntityDic.Values.Where(e => e[Pending] == 1)
