@@ -26,7 +26,7 @@ from torch import nn
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
-from action_heads import HierarchicalPolicy, action_groups, split_duplicates
+from action_heads import HierarchicalPolicy, action_groups, combat_features, split_duplicates
 from check_matchups import indexed_lines, offline_rollout_shards
 from deck_pool import read_holdout
 from eval_autostone import add_reply_search_options, nondefault_search_options, run_sharded_workers
@@ -90,8 +90,11 @@ class AutoConfig:
     card_source: str | None = None
     card_seed: int | None = None
     match_c_init: bool = False
+    combat_bias: bool = False
 
     def __post_init__(self):
+        if self.combat_bias and self.action_head != "flat":
+            raise ValueError("Combat bias requires the flat action head")
         if self.match_c_init and (self.use_deck_context or self.arch_version != 3 or self.history_mode != "none"):
             raise ValueError("Matching C initialization requires a base V3 student without history")
         if self.card_init is not None and (self.card_init not in CARD_INITS or not self.card_source
@@ -136,6 +139,8 @@ class AutoConfig:
         fields = {}
         if self.action_head != "v3":
             fields["action_head"] = self.action_head
+        if self.combat_bias:
+            fields["combat_bias"] = True
         if self.resource_encoder != "mean":
             fields["resource_encoder"] = self.resource_encoder
         if self.public_history != "counts":
@@ -427,6 +432,8 @@ class AutoStoneNet(nn.Module):
                     self.pol_interaction = nn.Linear(3 * d, c.policy_hidden, bias=False)
                 else:
                     self.pol_hierarchy = HierarchicalPolicy(d)
+        if c.combat_bias:
+            self.combat_bias = nn.Parameter(torch.zeros(16))
         if c.resource_encoder != "mean":
             with torch.random.fork_rng(devices=[]):
                 torch.random.default_generator.manual_seed(torch.initial_seed() ^ 0xD3)
@@ -640,6 +647,8 @@ class AutoStoneNet(nn.Module):
             context = summary.unsqueeze(1).expand(-1, action.shape[1], -1)
             action_context = self.pol_head1(torch.cat((context, action.relu()), dim=-1)).relu()
             logits = self.pol_head2(action_context).squeeze(-1)
+            if self.config.combat_bias:
+                logits = logits.float() + (combat_features(batch) * self.combat_bias).sum(-1)
             if prepared == "policy":
                 logits = logits.float() - batch["duplicate_counts"].log()
             elif self.config.action_head != "v3":
@@ -814,6 +823,8 @@ def save_checkpoint(path, model, vocab, **extra):
         del config["mask_hand_age"]
     if model.config.action_head == "v3":
         del config["action_head"]
+    if not model.config.combat_bias:
+        del config["combat_bias"]
     if model.config.resource_encoder == "mean":
         del config["resource_encoder"]
     if model.config.public_history == "counts":

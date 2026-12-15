@@ -18,13 +18,13 @@ import train_autostone as auto
 
 
 def random_model(vocab_size, seed, multideck=False, *, action_head="v3", resource_encoder="mean",
-                 public_history="counts", aux_task=None, aux_weight=.1, match_c_init=False):
+                 public_history="counts", aux_task=None, aux_weight=.1, match_c_init=False, combat_bias=False):
     torch.manual_seed(seed)
     config = auto.AutoConfig(history_mode="none", mask_eot_dead_features=True, eot_mask_version=3,
                              use_omniscient_critic=False, use_deck_context=multideck,
                              history_layers=1 if multideck else 3, action_head=action_head,
                              resource_encoder=resource_encoder, public_history=public_history,
-                             aux_task=aux_task, aux_weight=aux_weight, match_c_init=match_c_init)
+                             aux_task=aux_task, aux_weight=aux_weight, match_c_init=match_c_init, combat_bias=combat_bias)
     return auto.random_student(vocab_size, config)
 
 
@@ -63,7 +63,8 @@ def update(model, collector, optimizer, inputs, targets, args):
 
 def run(args):
     started = time.perf_counter()
-    variants = ("action_head", "resource_encoder", "public_history", "aux_task", "aux_weight", "match_c_init")
+    variants = ("action_head", "resource_encoder", "public_history", "aux_task", "aux_weight",
+                "match_c_init", "combat_bias")
     options = {k: getattr(args, k) for k in variants if getattr(args, k, None) is not None}
     collector, vocab = auto.load_checkpoint(args.collector, args.device)
     if args.evaluate:
@@ -249,6 +250,8 @@ def main():
     parser.add_argument("--token-init", choices=("attributes", "positions", "both"),
                         help="仅随机学生初始化。属性投影权重乘 4、位置向量乘 0.25，或两者同时使用。默认保持原样。")
     parser.add_argument("--action-head", choices=auto.ACTION_HEADS, help="学生动作头，默认 v3，评估时仅核对")
+    parser.add_argument("--combat-bias", action="store_true", default=None,
+                        help="扁平动作头学习公开攻血差的线性偏置，评估时仅核对")
     parser.add_argument("--card-init", choices=auto.CARD_INITS, help="随机码混合公开属性或英文词袋，评估时仅核对")
     parser.add_argument("--resource-encoder", choices=auto.RESOURCE_ENCODERS, help="剩余牌库编码，默认 mean，评估时仅核对")
     parser.add_argument("--public-history", choices=auto.PUBLIC_HISTORIES, help="公开历史消融，默认 counts，评估时仅核对")
@@ -272,6 +275,9 @@ def main():
     args = parser.parse_args()
     if args.student and args.out is None:
         parser.error("--student requires --out")
+    if args.combat_bias and not args.evaluate and (args.student != "multideck" or args.action_head != "flat"
+                                                   or args.from_collector or getattr(args, "init_v3", None)):
+        parser.error("--combat-bias requires a random multideck student with --action-head flat")
     if args.workers < 0:
         parser.error("--workers must be non-negative")
     if args.match_c_init and (args.student == "multideck" or args.from_collector or getattr(args, "init_v3", None)):
