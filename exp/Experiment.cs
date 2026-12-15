@@ -132,6 +132,8 @@ internal static class Experiment
             return TurnValueExperiment.TransformerVerify(args[1..]);
         if (args.FirstOrDefault() == "mull-test")
             return TurnValueExperiment.MullTest(args[1..]);
+        if (args.FirstOrDefault() == "autostone-fair-verify")
+            return TurnValueExperiment.AutoStoneFairVerify();
         if (args.FirstOrDefault() == "mulligan-sampling-verify")
             return TurnValueExperiment.MulliganSamplingVerify();
         if (args.FirstOrDefault() == "advisor-serve")

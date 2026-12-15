@@ -1,0 +1,176 @@
+using System.Text.Json;
+using SabberStoneCore.Config;
+using SabberStoneCore.Enums;
+using SabberStoneCore.Model;
+using SabberStoneCore.Model.Entities;
+using SabberStoneCore.Tasks.PlayerTasks;
+
+internal static partial class TurnValueExperiment
+{
+    public static int AutoStoneFairVerify()
+    {
+        FairMulligan();
+        FairHiddenShuffle();
+        FairOpponentPlays();
+        FairSearchHistory();
+        Console.WriteLine("PASS AutoStone fair view: mulligan, hidden deck, opponent plays and branch history");
+        return 0;
+    }
+
+    private static Game FairFixture(CardClass hero = CardClass.MAGE, string[] own = null, string[] enemy = null,
+        bool mulligan = false, int seed = 37)
+    {
+        own ??= Enumerable.Repeat("CS2_182", 30).ToArray();
+        var game = new Game(new GameConfig
+        {
+            Player1HeroClass = hero, Player2HeroClass = hero,
+            Player1Deck = own.Select(Cards.FromId).ToList(), Player2Deck = (enemy ?? own).Select(Cards.FromId).ToList(),
+            FormatType = FormatType.FT_WILD, RandomSeed = seed, StartPlayer = 1, Shuffle = false,
+            DrawWithRandom = false, SkipMulligan = !mulligan, History = true, Logging = false
+        });
+        game.StartGame();
+        return game;
+    }
+
+    private static AutoMatchTrace FairTrace(Game game, bool opening = false, bool privileged = false)
+    {
+        static ImportedDeck Deck(Controller p) => new($"seat{p.PlayerId}", "", FormatType.FT_WILD,
+            p.Hero.Card, p.DeckCards.ToArray(), new Dictionary<string, string[]>());
+        var trace = new AutoMatchTrace(37, Deck(game.Player1), Deck(game.Player2), new BrainOptions(), opening, privileged);
+        trace.BeforeDecision(game);
+        return trace;
+    }
+
+    private static void FairMove(Game game, AutoMatchTrace trace, Func<PlayerTask, bool> select)
+    {
+        var legal = Legal(game, trace.Steps.Count);
+        var task = legal.First(select);
+        trace.BeforeTask(game, legal, task, true);
+        Apply(game, task);
+        trace.AfterTask(game);
+        trace.BeforeDecision(game);
+    }
+
+    private static void FairMulligan()
+    {
+        string[] deck = ["JAIL_384", "DINO_410t", "CS2_101t", "CS2_182", "CS2_182", "CS2_182", "CS2_182"];
+        var game = FairFixture(own: deck, mulligan: true);
+        var trace = FairTrace(game, opening: true);
+        for (int seat = 2; seat >= 1; seat--)
+        {
+            Require(game.Step == Step.BEGIN_MULLIGAN && trace.Log(1).Count == 0 && trace.Log(2).Count == 0 &&
+                trace.Openings.Length == 0, "Start-of-game events or cards appeared before both players responded.");
+            FairMove(game, trace, t => t.Controller.PlayerId == seat && t is ChooseTask c && c.Choices.Count == 0);
+        }
+        Require(trace.Steps.Count == 0 && trace.Openings.Length == 2, "Mulligans became policy targets.");
+        foreach (var sample in trace.Openings)
+        {
+            var hand = sample.State.Tokens.Where(t => t.Zone == 3).Select(t => t.CardId).Where(id => id != "GAME_005");
+            var rest = sample.State.OwnDeck.SelectMany(c => Enumerable.Repeat(c.Id, c.Count));
+            Require(AutoCounts(hand.Concat(rest)).SequenceEqual(AutoCounts(deck.Append("DINO_410t"))),
+                "Opening lost an original or a publicly declared legendary copy.");
+            var events = trace.Log(sample.Seat).All();
+            Require(events.Length == 2 && events.Count(e => e.IsOwn) == 1 &&
+                events.All(e => e.EventType == AutoStartOfGameEventType && e.SourceCardId == "JAIL_384"),
+                "Mulligan or replacement card entered the public log.");
+        }
+    }
+
+    private static void FairHiddenShuffle()
+    {
+        static (string Input, string[] Hidden) Sample(int seed)
+        {
+            var game = FairFixture(CardClass.DRUID, seed: seed);
+            var p = game.CurrentPlayer;
+            p.BaseMana = 10;
+            var source = Add(p, "CATA_136", Zone.HAND);
+            var trace = FairTrace(game);
+            FairMove(game, trace, t => t.Source == source);
+            var hidden = p.DeckZone.Where(c => c.Card.Id != "CS2_182").Select(c => c.Card.Id).ToArray();
+            var state = SrbEncode(game, trace, 1).State;
+            Require(hidden.Length == 5 && state.OwnDeck.SequenceEqual([new CountAtom("CS2_182", 26)]),
+                "Randomly shuffled cards must increase deck size without revealing their identities.");
+            return (JsonSerializer.Serialize(state, AutoJson), hidden);
+        }
+        var a = Sample(37);
+        var b = Sample(53);
+        Require(!a.Hidden.Order().SequenceEqual(b.Hidden.Order()) && a.Input == b.Input,
+            "A hidden shuffle changed the policy input.");
+    }
+
+    private static void FairOpponentPlays()
+    {
+        static string Observe(string id, bool secret)
+        {
+            var game = FairFixture(own: Enumerable.Repeat(id, 12).ToArray(),
+                enemy: Enumerable.Repeat("CS2_182", 12).ToArray());
+            var p = game.CurrentPlayer;
+            p.BaseMana = 10;
+            var trace = FairTrace(game, privileged: true);
+            FairMove(game, trace, t => t.PlayerTaskType == PlayerTaskType.PLAY_CARD && t.Source.Card.Id == id);
+            FairMove(game, trace, t => t.PlayerTaskType == PlayerTaskType.END_TURN);
+            var (state, history) = SrbEncode(game, trace, 2);
+            Require(history.Length == 2 && !history[0].IsOwn && history[0].SourceCardId == (secret ? "UNKNOWN_SECRET" : id),
+                "Opponent action visibility is wrong.");
+            Require(secret ? state.OppPlayed.Length == 0 : state.OppPlayed.SequenceEqual([new CountAtom(id, 1)]),
+                "Opponent posterior must include only visible plays from the starting deck.");
+            FairMove(game, trace, t => t.PlayerTaskType == PlayerTaskType.END_TURN);
+            var step = trace.Steps.Last();
+            Require(step.OppHandIds.Contains(id) && step.OppDeckCounts.Single().Id == id &&
+                step.EventCursor == history.Length && trace.Log(2).All()[step.EventCursor].IsOwn &&
+                JsonSerializer.Serialize(step.State, AutoJson) == JsonSerializer.Serialize(state, AutoJson),
+                "The recorded step must match its pre-action view and keep labels separate.");
+            return JsonSerializer.Serialize(state, AutoJson) + JsonSerializer.Serialize(history, AutoJson);
+        }
+        Require(Observe("EX1_287", true) == Observe("EX1_289", true),
+            "Two unrevealed Mage secrets produced different public states or histories.");
+        Observe("CS2_182", false);
+    }
+
+    private static void FairSearchHistory()
+    {
+        var game = FairFixture();
+        var p = game.CurrentPlayer;
+        p.BaseMana = 4;
+        var spell = Add(p, "CS2_029", Zone.HAND);
+        var trace = FairTrace(game);
+        var log = trace.Log(1);
+        for (int i = 0; i < 257; i++) log.AddStartOfGame(2, "JAIL_384", i);
+        var targets = new HashSet<int>();
+        var evaluator = new BeamVerifyEvaluator
+        {
+            Value = (state, events) =>
+            {
+                var cast = events[^2];
+                Require(events.Length == 256 && cast is { SourceCardId: "CS2_029", TargetSide: 1 or 2 } &&
+                    events[^1].EventType == AutoEnd + 1 && events[..^2].All(e => e.EventType == AutoStartOfGameEventType),
+                    "Gumbel endpoint inherited an unrelated action.");
+                var hero = state.Tokens[cast.TargetSide - 1];
+                Require(hero.Attrs[0] == 2.4f, "Spell target and simulated hero health disagree.");
+                targets.Add(cast.TargetSide);
+                return 0;
+            }
+        };
+        var options = AutoSearch(new Dictionary<string, string> { ["search_mode"] = "gumbel", ["rollout_k"] = "16" });
+        var policy = new AutoStoneSeatPolicy(evaluator, 37, 1, null, 0, 0, options, trace, 0, 1);
+        var choices = LegalTasks(game).Where(t => t.Source == spell && t.ActionTarget is Hero).ToArray();
+        var result = policy.ChooseGumbelSearch(game, choices, 0, new float[choices.Length], false, false);
+        Require(result.Visits.Sum() == 16 && targets.SetEquals([1, 2]) && log.Count == 257,
+            "Both targets must be searched without mutating the root log.");
+
+        var fork = trace.ForkReplay();
+        var own = fork.ForkReplay();
+        FairMove(game.CloneExact(), fork, t => t.Source?.Id == spell.Id && t.ActionTarget == t.Controller.Opponent.Hero);
+        FairMove(game.CloneExact(), own, t => t.Source?.Id == spell.Id && t.ActionTarget == t.Controller.Hero);
+        FairMove(game, trace, t => t.PlayerTaskType == PlayerTaskType.END_TURN);
+        Require(fork.Log(1).Since(257).Single().TargetSide == 2 && own.Log(1).Since(257).Single().TargetSide == 1 &&
+            log.Since(257).Single().EventType == AutoEnd + 1, "Replay siblings overwrote each other's events.");
+        foreach (var branch in new[] { trace, fork, own })
+        {
+            var events = branch.Log(1);
+            Require(events.Count == 258 && events.Recent().Length == 256 && events.All().Take(257)
+                .All(e => e.EventType == AutoStartOfGameEventType) && branch.Steps.Single().EventCursor == 257,
+                "Branch lost its prefix or included a future action at the decision cursor.");
+        }
+    }
+}
