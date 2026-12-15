@@ -8,6 +8,61 @@ internal static class FairScriptProof
 {
     private const string Pair = "BE_EVENT_103e";
 
+    [GroupProof("fair-effect-keys")]
+    internal static void EffectKeys()
+    {
+        var g = new Game(new SabberStoneCore.Config.GameConfig {
+            RandomSeed = 37, StartPlayer = 1, Shuffle = false, DrawWithRandom = false, SkipMulligan = true,
+            History = true, Logging = false, FormatType = FormatType.FT_WILD,
+            Player1HeroClass = CardClass.DRUID, Player2HeroClass = CardClass.DRUID,
+            Player1Deck = Enumerable.Repeat(Cards.FromId("CS2_182"), 30).ToList(),
+            Player2Deck = Enumerable.Repeat(Cards.FromId("CS2_182"), 30).ToList()
+        });
+        g.StartGame();
+        g.Player1.BaseMana = 10;
+        var bashana = Entity.FromCard(g.Player1, Cards.FromId("MEND_046"), zone: g.Player1.HandZone);
+        var missiles = Entity.FromCard(g.Player1, Cards.FromId("EX1_277"), zone: g.Player1.HandZone);
+        LocationProofs.Minion(g.Player2);
+        var root = Root(g, g.Player1, 13);
+        FairBotState EndAfter(int first, int second)
+        {
+            var next = root.Apply(root.Actions.First(a => a.Source == first));
+            return next.Apply(next.Actions.First(a => a.Source == second)).ForReplyEndTurn();
+        }
+        var left = EndAfter(bashana.Id, missiles.Id);
+        var right = EndAfter(missiles.Id, bashana.Id);
+        static IEnumerable<string> Spells(FairBotState state) => state.FingerprintGame.Player1.HandZone
+            .Where(c => c.Card.Id == "MEND_046t").Select(c => PayloadRules.Entries(c, 1).Single().Card.Id);
+        Core2026Proof.Check(Spells(left).Count() == 3 && !Spells(left).SequenceEqual(Spells(right)) &&
+            GoldenPublicKey.For(left, false) == GoldenPublicKey.For(right, false), "same endpoint except for the carved spells");
+        Core2026Proof.Check(GoldenPublicKey.For(left) != GoldenPublicKey.For(right),
+            "the same world can reach different visible Treants after swapping two legal plays");
+        foreach (string id in new[] { "TIME_704t", "MEND_046t", "BE_055t", "EDR_454t", "EDR_259e1" })
+        {
+            bool egg = id == "EDR_454t";
+            (string Own, string Other) Keys(bool alternate, bool extra)
+            {
+                var game = LocationProofs.Game(41);
+                var p = game.Player1;
+                var host = egg ? Summon(p, id) : id == "EDR_259e1" ?
+                    Entity.FromCard(p, Cards.FromId(id)) : Add(p, id);
+                if (extra) Entity.FromCard(p, Cards.FromId("CS2_182"), zone: p.SetasideZone);
+                var definition = Cards.FromId(egg ? alternate ? "EX1_561" : "EX1_043" : alternate ? "CS2_009" : "CS2_005");
+                var stored = PayloadRules.StoreCard(host, id == "BE_055t" ? PayloadRules.WeaponSpell : 1, definition,
+                    PayloadPolicy.Copy | (egg ? PayloadPolicy.ShowAll : PayloadPolicy.ShowOwner));
+                host[GameTag.TAG_SCRIPT_DATA_NUM_1] = stored.Id;
+                if (id == "EDR_259e1") AuraSpellRules.Install((Spell)host);
+                return (Root(game, p).OwnVisibleEffectsKey(), Root(game, p.Opponent).OwnVisibleEffectsKey());
+            }
+            var original = Keys(false, false);
+            var changed = Keys(true, false);
+            Core2026Proof.Check(original.Own != changed.Own && (original.Other != changed.Other) == egg,
+                id + " keys distinguish only authorized stored names");
+            Core2026Proof.Check(original == Keys(false, true), id + " stored entity allocation cannot change the key");
+        }
+        Console.WriteLine("PASS fair effect keys");
+    }
+
     [GroupProof("fair-hand-links")]
     internal static void HandLinks()
     {
@@ -152,10 +207,10 @@ internal static class FairScriptProof
         Core2026Proof.Check(p.BoardZone.Count(m => m.Card.Id == dragon.Card.Id) == 2, "real egg still summons a copy");
     }
 
-    private static FairBotState Root(Game g, Controller p) =>
+    private static FairBotState Root(Game g, Controller p, int seed = 37) =>
         FairBotState.CreateTemplate(g, p.PlayerId, DeckStyle.Control,
             new FairOptions { TrackOwnDeck = true, RemoveOpponentSecrets = true, MaterializeOwnDeckTriggers = true,
-                ShowOwnCarriedCards = true, ShowPublicCaptures = true }).Instantiate(37);
+                ShowOwnCarriedCards = true, ShowPublicCaptures = true }).Instantiate(seed);
 
     private static FairBotState Reply(FairBotState root)
     {
