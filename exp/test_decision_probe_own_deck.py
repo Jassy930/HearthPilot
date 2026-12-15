@@ -25,7 +25,9 @@ def test_plain_jsonl_group_by_seed_card_and_exact_cursor(tmp_path):
     c["EotSamples"][0]["State"]["OwnDeck"] = []
     raw.write_text("".join(json.dumps(x) + "\n" for x in (a, b, c, d)))
     stream = StringIO()
-    report = audit([raw], stream)
+    replay = StringIO()
+    report = audit([raw], stream, replay)
+    assert [json.loads(line) for line in replay.getvalue().splitlines()] == [a, b, d]
     assert report["counts"] == dict(games=4, eot=4, paired_eot=4, partial=1, oversized=0, deck_excess=2,
                                     deck_alias=1, min_extra_copies=4)
     assert report["excess_eot_by_seed"] == {2: 2}

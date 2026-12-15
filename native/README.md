@@ -91,6 +91,20 @@ uv run --active --with backports.zstd python exp/audit_training.py "$run" --popu
 
 这一步按 `sample.sh` 的种子范围读每个分片，同时复核 `checked.json`、训练标签、双方可见事件、手牌年龄、公开出牌与构筑后验。校验失败或 `privacy.violations` 非空时返回非零。`privacy.review` 另列需调查的样本，尤其要用 `exp/decision_probe_own_deck.py` 排查已知余牌超额。验证过程可以读取事后标签，模型输入禁止引用。复核耗时不计入采样。
 
+当回合末余牌比下一条对座标签多时，可用同版本引擎复放原局。以下命令把含差异的对局各选一次。JSONL 含事后标签，只留在实验目录。若原采集指定了公开候选，应传入同一文件。
+
+```sh
+uv run --active --with backports.zstd python exp/decision_probe_own_deck.py "$run"/rollout-*.jsonl.zst \
+    --details "$run/review.csv" --replay "$run/review.jsonl"
+if test -s "$run/review.jsonl"; then
+    set -- matchups="$run/plan.json" in="$run/review.jsonl"
+    if test -f "$run/population.json"; then set -- "$@" population="$run/population.json"; fi
+    dotnet exp/bin/Release/net10.0/Experiment.dll autostone-replay-verify "$@"
+fi
+```
+
+复放要求完整双座自博弈记录。旧轨迹没有记录换牌动作，程序遍历合法组合，核对两座开局、逐步编码、合法动作次序、选择、可用标签、回合末、双方事件和终局。只有找到一致的路径，且每个回合末的已知数量都不超过复放局面的对应数量，才输出通过。`aliases` 统计需要按伪装前的可见卡号才能对齐的张数，同一张牌可能跨回合重复计数。复放不执行模型和搜索，不能用来证明搜索分数正确或唯一确定原换牌。
+
 ## 在现有训练和评测脚本里使用 C++
 
 Python 训练器、评测脚本、回合样本生成器和顾问桥接程序优先使用 `native/build/cpp/Experiment`。缺少该文件时沿用各脚本原有的 DLL 路径。可以用 `--worker` 显式指定原生程序或托管程序集。旧的 `lab.py`、`meta_driver.py`、`rerank_driver.py` 和 V7 PPO 仍使用参数名 `--dll`，同样支持这两种文件。只有传入 DLL 时才会启动 dotnet。旧的客户端配置若写死了 DLL，请删除 `--worker` 和对应路径，或改成相对于 `backend_cwd` 的原生程序路径。
