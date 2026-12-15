@@ -1,3 +1,4 @@
+using System.Text.Json;
 using SabberStoneCore.Actions;
 using SabberStoneCore.Config;
 using SabberStoneCore.Enums;
@@ -95,7 +96,7 @@ internal static partial class TurnValueExperiment
                 Require((plain.Cost == game.IdEntityDic[variant].Cost) == sameCost, "Map discount fixture changed.");
                 var map = Add(owner, "TLC_515", Zone.HAND);
                 FairMove(game, trace, t => t.Source == map);
-                var rows = new List<string>();
+                var rows = new List<string> { CheckPrivatePicks(game, trace, seat) };
                 var first = FairChoiceTemplate(game, seat, trace).Instantiate(3);
                 foreach (int chosen in new[] { wisp.Id, variant })
                 {
@@ -130,6 +131,47 @@ internal static partial class TurnValueExperiment
             }
         }
         static string Show(IPlayable card) => card.Card.Name + "/" + card.Cost;
+
+        static string CheckPrivatePicks(Game game, AutoMatchTrace trace, int seat)
+        {
+            int foe = 3 - seat;
+            var snapshot = game.SaveSnapshot();
+            var prefix = trace.Log(seat).All();
+            var opponentPrefix = trace.Log(foe).All();
+            var before = trace.Log(foe).PublicContext();
+            var publicRows = new HashSet<string>();
+            var privateCards = new HashSet<string>();
+            foreach (int id in game.CurrentPlayer.Choice.Choices)
+            {
+                var copy = Game.LoadSnapshot(snapshot);
+                var branch = trace.ForkReplay();
+                FairMove(copy, branch, t => t is ChooseTask c && c.Choices.Contains(id));
+                var chosen = branch.Steps.Single();
+                var own = branch.Log(seat);
+                var other = branch.Log(foe);
+                var after = other.PublicContext();
+                var masked = own.CloneForSampledReply(other).Since(chosen.EventCursor).Single();
+                Require(chosen.Seat == seat && chosen.EventCursor == prefix.Length &&
+                    own.All().Take(prefix.Length).SequenceEqual(prefix) && other.All().Take(prefix.Length).SequenceEqual(opponentPrefix) &&
+                    own.Since(prefix.Length).Single().TargetCardId == AutoCardId(game.IdEntityDic[id]) &&
+                    other.Since(prefix.Length).Single() is { IsOwn: false, SourceCardId: "", TargetCardId: "", TargetSide: 0 } &&
+                    masked is { SourceCardId: "", TargetCardId: "", TargetSide: 0 } &&
+                    before.Counts.SequenceEqual(after.Counts) && before.Window.SequenceEqual(after.Window),
+                    "A private map pick changed the prefix, sampled reply or public context.");
+                var restored = Game.LoadSnapshot(copy.SaveSnapshot());
+                var (state, events) = SrbEncode(restored, branch, foe);
+                var view = FairChoiceTemplate(restored, foe, branch).Instantiate(3).FingerprintGame;
+                Require(copy.HistoryFacts.Query.Discoveries().Last().SelectedEntityIds.Single() == id &&
+                    view.HistoryFacts.Query.Discoveries().Last() is { DefinitionsKnown: false, EntityIdsKnown: false },
+                    "The other seat recovered a private map decision from the snapshot.");
+                publicRows.Add(JsonSerializer.Serialize(new { state, events }, AutoJson));
+                privateCards.Add(Show(copy.CurrentPlayer.HandZone.Last()));
+            }
+            Require(publicRows.Count == 1 && privateCards.Count == 3 && trace.Log(seat).All().SequenceEqual(prefix) &&
+                trace.Log(foe).All().SequenceEqual(opponentPrefix) && snapshot.SequenceEqual(game.SaveSnapshot()),
+                "A restored map choice escaped its branch or seat.");
+            return publicRows.Single();
+        }
     }
 
     private static void VerifyUnderbellySlots()
