@@ -481,8 +481,8 @@ public sealed class FairPlayer
         QuestEffects = questEffects == null ? NoCards : Array.AsReadOnly(questEffects.ToArray());
 
         List<FairCard> playerEffects = null;
-        AddPlayerEffects(applied, ref playerEffects);
-        AddPlayerEffects(player.Hero?.AppliedEnchantments, ref playerEffects);
+        AddPlayerEffects(applied, own, ref playerEffects);
+        AddPlayerEffects(player.Hero?.AppliedEnchantments, own, ref playerEffects);
         PlayerEffects = playerEffects == null ? NoCards : Array.AsReadOnly(playerEffects.ToArray());
 
         PublicTags = SnapshotPublicTags(player);
@@ -556,11 +556,11 @@ public sealed class FairPlayer
     private static readonly IReadOnlyDictionary<int, string> NoRewards = new ReadOnlyDictionary<int, string>(new Dictionary<int, string>());
 
 
-    private static void AddPlayerEffects(List<Enchantment> enchantments, ref List<FairCard> effects)
+    private static void AddPlayerEffects(List<Enchantment> enchantments, bool own, ref List<FairCard> effects)
     {
         if (enchantments == null) return;
         foreach (IPlayable e in enchantments)
-            if (!(e is EngineUnknown) && !string.IsNullOrEmpty(e?.Card?.Id))
+            if (!(e is EngineUnknown) && !string.IsNullOrEmpty(e?.Card?.Id) && (own || e.Card.Id != "BE_EVENT_103e"))
                 (effects ?? (effects = new List<FairCard>())).Add(FairCard.For(e));
     }
 
@@ -1473,7 +1473,7 @@ public sealed class FairBotState
         foreach (var actor in copy.IdEntityDic.Values.Where(e => e.Controller.PlayerId != owner))
             foreach (var tag in actor.NativeTags.Keys.Where(tag => SabberStoneCore.Actions.DiscoverRealRules.IsInternalTag(tag) || SabberStoneCore.Actions.StartOfGameRules.IsInternalTag(tag)).ToArray())
                 actor.NativeTags.Remove(tag);
-        RedactHiddenTargetEnchantments(copy);
+        RedactHiddenTargetEnchantments(copy, owner);
 #endif
 #if !ENGINE_SOURCE
         copy.SetRandomSeed(artificialSeed);
@@ -1882,9 +1882,11 @@ public sealed class FairBotState
             fresh.Card.Power?.Trigger?.Activate(fresh);
         }
     }
-    private static void RedactHiddenTargetEnchantments(EngineGame game)
+    private static void RedactHiddenTargetEnchantments(EngineGame game, int owner)
     {
+        // 对手的手牌会重新编号，留在控制者上的旧绑定会错误命中采样牌。
         var orphans = game.IdEntityDic.Values.OfType<Enchantment>().Where(e => e.Target is EngineUnknown
+            || e.Controller.PlayerId != owner && e.Card.Id == "BE_EVENT_103e"
             || e.Target is IPlayable target && game.IdEntityDic.TryGetValue(target.Id, out var live) && !ReferenceEquals(live, target))
             .ToArray();
         if (orphans.Length == 0) return;
@@ -1892,7 +1894,7 @@ public sealed class FairBotState
         foreach (var actor in orphans)
         {
             actor.ActivatedTrigger?.Remove(); actor.OngoingEffect?.Remove();
-            (actor.Target as IPlayable)?.AppliedEnchantments?.Remove(actor);
+            actor.Target.AppliedEnchantments?.Remove(actor);
             var redacted = new EngineUnknown(actor.Controller, new Dictionary<GameTag, int> {
                 [GameTag.CONTROLLER] = actor.Controller.PlayerId, [GameTag.ZONE] = (int)EngineZone.REMOVEDFROMGAME
             }, actor.Id);
