@@ -46,7 +46,7 @@ ATTACK_LIMIT = 50.
 ACTION_FLAGS = ("HasTarget", "TargetIsOwnHero", "TargetIsEnemyHero", "IsMinionPlayWithBoard")
 HISTORY_MODES = ("full", "prev_turns", "none")
 ACTION_HEADS = ("v3", "flat", "hierarchical", "query")
-RESOURCE_ENCODERS = ("mean", "set", "cross")
+RESOURCE_ENCODERS = ("mean", "set", "cross", "difference")
 PUBLIC_HISTORIES = ("counts", "public_counts", "recent", "turns", "decay")
 CARD_INITS = ("stats", "lexical")
 GLOBAL_DEAD_COUNTER_TAGS = ("TAG_394", "TAG_418")
@@ -456,7 +456,10 @@ class AutoStoneNet(nn.Module):
                     self.pol_hierarchy = HierarchicalPolicy(d)
         if c.combat_bias:
             self.combat_bias = nn.Parameter(torch.zeros(16))
-        if c.resource_encoder != "mean":
+        if c.resource_encoder == "difference":
+            from resource_difference import ResourceDifference
+            self.resources = ResourceDifference(c.emb_dim)
+        elif c.resource_encoder != "mean":
             with torch.random.fork_rng(devices=[]):
                 torch.random.default_generator.manual_seed(torch.initial_seed() ^ 0xD3)
                 self.resources = ResourceSet(c)
@@ -569,7 +572,11 @@ class AutoStoneNet(nn.Module):
         mask = F.pad(ids.ne(0), (1, 0), value=True)
         for block in self.history_blocks:
             x = block(x, mask=mask)
-        return self.history_norm(x), mask
+        memory = self.history_norm(x)
+        if self.config.resource_encoder == "difference":
+            from resource_difference import pack_stock
+            memory = pack_stock(memory, ids, counts, roles)
+        return memory, mask
 
     def normalized_dense(self, dense):
         # 线上和导出模型可直接收到未经过 encode_state 的原始张量。
@@ -591,6 +598,9 @@ class AutoStoneNet(nn.Module):
             else:
                 raise ValueError("Multi-deck inference requires the acting player's starting deck and event counts")
             index = batch["start_rows"]
+            if self.config.resource_encoder == "difference":
+                decks, stock = decks.split((self.config.d_model, 5), -1)
+                stock = stock.masked_fill(~mask.unsqueeze(-1), 0)[index]
             memory, hist_mask = decks[index], mask[index]
             counts = batch["event_counts"]
             if self.config.public_history != "counts":
@@ -605,8 +615,12 @@ class AutoStoneNet(nn.Module):
                     from multideck import public_summary
                     history = public_summary(batch["ev_meta"], batch["ev_lengths"], self.config.public_history)
                 hist_last = hist_last + self.public_events(history)
-        if self.config.resource_encoder == "mean":
+        if self.config.resource_encoder in ("mean", "difference"):
             own = self.mean_cards(batch["deck"], batch["deck_counts"])
+            if self.config.resource_encoder == "difference":
+                from resource_difference import paired_counts
+                keys, weights, totals = paired_counts(stock, self._map_unknown_card_ids(batch["deck"]), batch)
+                own = own + self.resources(self.embed_card(keys), weights, totals)
         else:
             ids = self._map_unknown_card_ids(batch["deck"])
             counts = batch["deck_counts"].masked_fill(ids.eq(0), 0).clamp_min(0)

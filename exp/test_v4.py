@@ -19,6 +19,8 @@ VARIANTS = [dict(action_head="flat"), dict(action_head="hierarchical"),
             dict(action_head="query", public_history="public_counts"),
             dict(action_head="flat", public_history="public_counts", combat_bias=True),
             dict(resource_encoder="set"), dict(resource_encoder="cross"),
+            dict(action_head="flat", public_history="public_counts", resource_encoder="difference"),
+            dict(action_head="query", public_history="recent", resource_encoder="difference"),
             *(dict(public_history=mode) for mode in ("public_counts", "recent", "turns", "decay"))]
 DECKS = {"mine": ((1, 1, 0, 1), (2, 2, 0, 1))}
 
