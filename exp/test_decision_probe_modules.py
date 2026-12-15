@@ -7,7 +7,7 @@ import json
 import pytest
 import torch
 
-from decision_probe_modules import ModuleProbe, initial_model, main
+from decision_probe_modules import ModuleProbe, initial_model, main, masked_main_inputs
 from deck_pool import Deck
 from distill_data import data_files, file_stamp
 from distill_probe import DistillProbe
@@ -38,11 +38,40 @@ def models():
     return dict(full=(full, VOCAB, DECKS), collector=(tiny(5, 41), VOCAB, {}), base=(base, VOCAB, {}))
 
 
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA unavailable"))])
+@torch.no_grad()
+def test_main_embedding_control_keeps_valid_rows_counts_related_cards_and_dynamic_inputs(device):
+    model = models()["full"][0].to(device).eval()
+    model.unknown_card_id_start = 4
+    cards = torch.tensor([[[1, 1, 0, 1], [2, 2, 0, 1], [3, 1, 1, 2], [2, 1, 1, 3],
+                           [4, 1, 0, 1], [0, 0, 0, 0]]], device=device)
+    batch = dict(start_cards=cards, start_rows=cards.new_tensor([0]), deck=cards.new_tensor([[1, 2]]),
+                 deck_counts=torch.tensor([[2., 1.]], device=device))
+    original = cards.clone()
+    memory, mask = model.encode_starting_decks(cards)
+    control = masked_main_inputs(model, batch)
+    assert torch.equal(cards, original) and "start_cards" not in control
+    assert all(control[k] is batch[k] for k in ("start_rows", "deck", "deck_counts"))
+    assert torch.equal(mask, control["start_mask"]) and mask.tolist() == [[True] * 5 + [False] * 2]
+    assert not torch.equal(memory, control["start_memory"])
+    changed = cards.clone()
+    changed[0, :2, 0] = cards.new_tensor([2, 1])
+    same = masked_main_inputs(model, dict(batch, start_cards=changed))
+    assert torch.equal(same["start_memory"], control["start_memory"])
+    for row, col, value in ((0, 1, 2), (2, 0, 2), (2, 2, 2), (3, 0, 3), (3, 2, 2)):
+        changed = cards.clone()
+        changed[0, row, col] = value
+        other = masked_main_inputs(model, dict(batch, start_cards=changed))
+        assert not torch.equal(other["start_memory"], control["start_memory"])
+    assert torch.equal(model.encode_starting_decks(cards)[0], memory)
+
+
 def test_paired_readouts_recover_existing_probe_without_touching_teacher_or_weights():
     spec = models()
     student = spec["full"][0]
     before = deepcopy(student.state_dict())
-    probe = ModuleProbe(spec)
+    probe = ModuleProbe(spec, mask_main_embeddings=True)
     reference = DistillProbe(spec, mask_hand_age=True)
     for g in (game(), dict(game(), Seed=3, Winner=1)):
         probe.add(g)
@@ -54,11 +83,15 @@ def test_paired_readouts_recover_existing_probe_without_touching_teacher_or_weig
     for name in spec:
         for metric in ("top1", "kl"):
             assert cases[name][metric] == pytest.approx(expected[name][metric])
-    for name in ("empty_start", "empty_remaining", "empty_prefix", "no_recent", "no_query"):
+    for name in ("empty_start", "no_main_embeddings", "empty_remaining", "empty_prefix", "no_recent", "no_query"):
         item = cases[name]
         assert item["kl_from_full"] > 0 and item["forward_us_per_state"] > 0
         assert item["gained"] - item["lost"] == pytest.approx(4 * item["delta_top1"]["mean"])
         assert item["delta_kl"]["ci95"] is not None
+    rest = cases["empty_start"]["delta_kl_vs_no_main_embeddings"]
+    assert rest["ci95"] is not None
+    assert rest["mean"] + cases["no_main_embeddings"]["delta_kl"]["mean"] == pytest.approx(
+        cases["empty_start"]["delta_kl"]["mean"])
     assert cases["full"]["values"] == cases["no_query"]["values"]
     assert cases["empty_prefix"]["values"]["opening"] == cases["full"]["values"]["opening"]
     assert sum(parts[k]["mean"] for k in ("learned", "duplicate_split", "backbone")) == pytest.approx(
@@ -71,7 +104,7 @@ def test_ignored_metadata_is_inert_and_wrong_cursors_are_rejected():
     g, spec = game(), models()
 
     def report():
-        p = ModuleProbe(spec)
+        p = ModuleProbe(spec, mask_main_embeddings=True)
         p.add(g)
         return p.report()
 
@@ -157,17 +190,18 @@ def test_cli_reconstructs_transfer_counts_duplicate_actions_and_never_decodes_he
     with pytest.raises(ValueError, match="holdout"):
         main(list(map(str, args)))
     args = list(map(str, [*args, "--holdout-seeds", held]))
-    main(args + ["--initial-from", str(prior)])
+    main(args + ["--initial-from", str(prior), "--mask-main-embeddings"])
     data = json.loads(capsys.readouterr().out)
     assert data["step"] == 0 and "holdout" not in data and data["validation"]["games"] == 2
     assert data.get("center_main_role", False) == center
     cases = data["validation"]["cases"]
-    for key in ("empty_start", "empty_prefix", "no_recent", "no_query", "v3_split"):
+    for key in ("empty_start", "no_main_embeddings", "empty_prefix", "no_recent", "no_query", "v3_split"):
         assert cases[key]["kl_from_full"] == 0 and cases[key]["flips"] == 0
     assert cases["empty_remaining"]["kl_from_full"] > 0
     assert cases["collector"]["kl"] == cases["v3_path"]["kl"] != cases["full"]["kl"]
     main(args + ["--base-run", str(base)])
     data = json.loads(capsys.readouterr().out)
+    assert "no_main_embeddings" not in data["validation"]["cases"]
     assert data["step"] == 5 and data["validation"]["path_delta_kl"]["backbone"]["mean"] == 0.
     with pytest.raises(ValueError, match="initialization"):
         main(args + ["--initial-from", str(index)])

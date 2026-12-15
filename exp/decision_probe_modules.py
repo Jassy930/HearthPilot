@@ -59,8 +59,19 @@ def inputs_for(name, batch):
     return {**batch, **{k: torch.zeros_like(batch[k]) for k in fields}} if fields else batch
 
 
+def masked_main_inputs(model, batch):
+    inputs = batch.copy()
+    cards = inputs.pop("start_cards")
+    # 直接改卡号会移除有效行。只在静态副本查向量时遮住普通主牌，角色 1 的所属卡本来就是 0。
+    main = cards[..., 3].eq(1)
+    encoder = copy(model)
+    encoder.embed_card = lambda ids: model.embed_card(ids.masked_fill(main, 0))
+    inputs["start_memory"], inputs["start_mask"] = encoder.encode_starting_decks(cards)
+    return inputs
+
+
 class ModuleProbe:
-    def __init__(self, models, device="cpu"):
+    def __init__(self, models, device="cpu", *, mask_main_embeddings=False):
         self.spec = models["full"]
         model, vocab, _ = self.spec
         c = model.config
@@ -73,6 +84,8 @@ class ModuleProbe:
             raise ValueError("Different V3 baseline preprocessing")
         probe.prepare_public_models(models, device)
         self.nets = variants(model)
+        if mask_main_embeddings:
+            self.nets["no_main_embeddings"] = model
         self.nets.update({name: spec[0] for name, spec in models.items() if name != "full"})
         self.device = device
         self.args = SimpleNamespace(in_turn_vf_weight=.25, turn0_weight=1.5, gumbel_cvisit=10.,
@@ -93,6 +106,8 @@ class ModuleProbe:
             if self.device == "cuda":
                 torch.cuda.synchronize()
             start = time.perf_counter()
+            if name == "no_main_embeddings":
+                inputs = masked_main_inputs(net, inputs)
             outputs[name] = probe.predict(net, inputs)
             if self.games:
                 self.seconds[name] += time.perf_counter() - start
@@ -166,6 +181,8 @@ class ModuleProbe:
             if name in self.seconds:
                 part["forward_us_per_state"] = 1e6 * self.seconds[name] / self.timed_states
             result[name] = part
+        if "no_main_embeddings" in self.nets:
+            result["empty_start"]["delta_kl_vs_no_main_embeddings"] = delta("empty_start", "no_main_embeddings")
         path = dict(learned=delta("full", "v3_split"), duplicate_split=delta("v3_split", "v3_path"))
         if "base" in self.nets:
             path.update(backbone=delta("v3_path", "base"), total=delta("full", "base"))
@@ -182,6 +199,7 @@ def main(argv=None):
     parser.add_argument("--per-dir", type=int, help="每目录取前 N 个普通验证种子的两座，默认全部")
     parser.add_argument("--collector", type=Path, required=True)
     parser.add_argument("--run", type=Path, required=True, help="readquery 训练目录，核对 final.pt 和 resume.pt")
+    parser.add_argument("--mask-main-embeddings", action="store_true", help="额外遮蔽起始牌表中普通主牌的卡向量，保留数量与掩码")
     compare = parser.add_mutually_exclusive_group()
     compare.add_argument("--initial-from", type=Path, help="改测训练前初值，传本次 --init-v3 的原始权重")
     compare.add_argument("--base-run", type=Path, help="同预算 V3 迁移蒸馏 t-base 的训练目录")
@@ -217,7 +235,7 @@ def main(argv=None):
             final, vocab, tokens = models["full"]
             net = initial_model(args.initial_from, settings["seed"], final, vocab, center_main_role=center)
             models["full"] = net, vocab, tokens
-        return ModuleProbe(models, args.device)
+        return ModuleProbe(models, args.device, mask_main_embeddings=args.mask_main_embeddings)
 
     result = probe.run(args, create)
     if center:
