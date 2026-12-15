@@ -26,6 +26,7 @@ from multideck import load_decks
 from train_autostone import AutoConfig, encode_events, encode_state
 
 SIZES = (1, 8, 32, 128, 256)
+PUBLIC_EVENTS = (1, 2, 3, 4, 6, 7, 9, 13)
 
 
 def samples(path):
@@ -94,15 +95,18 @@ class Query:
                 offset += 4 * n
 
 
-def query(op, selected, vocab, decks):
+def query(op, selected, vocab, decks, *, public=False):
     from test_autostone_stable_inference import wire_row
 
     cfg = AutoConfig(history_mode="none", use_deck_context=decks is not None, mask_hand_age=True)
+    omit_history = op == 3 and not public
     parts, actions, starting, remaining = [], [], set(), set()
     for sample, label, events in selected:
         row = encode_state(sample, vocab, actions=op != 2, config=cfg)
         actions.append(len(row.get("act_info", ())))
         remaining.add(tuple(zip(row["deck"], row["deck_counts"], strict=True)))
+        if public:
+            events = [e for e in events if e["EventType"] in PUBLIC_EVENTS]
         prefix = b""
         if decks is not None:
             cards = decks[label]
@@ -113,24 +117,32 @@ def query(op, selected, vocab, decks):
                 if kind not in (0, 5, 8, 10):
                     counts[kind + 16 * event["IsOwn"]] += 1
             prefix = struct.pack("<i", len(cards)) + np.asarray(cards, "<i4").tobytes() + counts.tobytes()
-        # 固定权重的批量策略请求省略原始历史，但仍发送当前视角的完整累计计数。
-        if op != 3:
-            row.update(encode_events(events[-cfg.max_events:], vocab))
-        parts.append(prefix + wire_row(row, omit_history=op == 3))
+        # public 禁用客户端的 StepCache，批量策略也发送最近的事件。
+        if not omit_history:
+            recent = events[-cfg.max_events:]
+            if public:
+                recent = [dict(EventType=e["EventType"], IsOwn=e["IsOwn"], Turn=e["Turn"],
+                               TargetSide=0, TurnStep=0, Delta6=[0.] * 6) for e in recent]
+            row.update(encode_events(recent, vocab))
+        parts.append(prefix + wire_row(row, omit_history=omit_history))
     head = REQUEST_HEADER.pack(op | (0x80 if decks is not None else 0), 0, 0 if op == 1 else len(parts))
     return Query(frame(head + b"".join(parts)), actions, len(starting), len(remaining), len(set(parts)))
 
 
 def prepare(pools, path, info):
-    if info["history_mode"] != "none" or not info["static_weights"] or info["arch_version"] != 3:
-        raise ValueError("需要关闭完整历史的固定权重 V3 或 deck_v1 导出包")
+    public = info["history_mode"] == "public"
+    modes = ("public_counts", "recent", "turns", "decay")
+    if public and (not info.get("use_deck_context") or info.get("public_history") not in modes):
+        raise ValueError("公开历史需要 deck_v2 和支持的 public_history")
+    if info["history_mode"] not in ("none", "public") or not info["static_weights"] or info["arch_version"] != 3:
+        raise ValueError("需要固定权重的无历史 V3、deck_v1 或公开历史 deck_v2 导出包")
     vocab = info["vocab"]
     decks = load_decks([path.parent], vocab) if info.get("use_deck_context") else None
     cases = {}
     for key, rows in pools.items():
         for n in SIZES:
             op = 2 if key == "EotSamples" else 1 if n == 1 else 3
-            cases[key, n] = [query(op, part, vocab, decks) for part in (rows[:n], rows[-n:][::-1])]
+            cases[key, n] = [query(op, part, vocab, decks, public=public) for part in (rows[:n], rows[-n:][::-1])]
     return cases
 
 
@@ -204,7 +216,12 @@ def model_metadata(policy, actual):
         name, = [p for p in package.namelist() if p.endswith("/extra/vocab.json")]
         if json.loads(package.read(name)) != actual:
             raise ValueError("服务返回的模型元数据与导出包不符")
-    fields = ("arch_version", "mask_hand_age", "use_deck_context", "token_init", "action_head", "resource_encoder")
+        if actual.get("history_mode") == "public":
+            tags = package.read(name.removesuffix("vocab.json") + "preprocess").split()
+            if tags[1:2] != [b"deck_v2"]:
+                raise ValueError("公开历史导出包需要 deck_v2 预处理")
+    fields = ("arch_version", "mask_hand_age", "use_deck_context", "history_mode", "public_history",
+              "token_init", "action_head", "resource_encoder")
     return {k: actual.get(k) for k in fields}
 
 
