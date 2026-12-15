@@ -1311,7 +1311,7 @@ namespace SabberStoneCore.Model
 
 		public static Card GetTigerCard(int value, bool modifyTags)
 		{
-			Card instance = Cards.FromId("TRL_309t");
+			Card instance = Cards.FromId("TRL_309t").Clone();
 			instance.ATK = value;
 			instance.Health = value;
 			if (modifyTags)

@@ -83,6 +83,45 @@ internal static class CloneProof
                 clone.PowerHistory.Last.Select(e => Canonical.Value(e))), "focused clone future history");
     }
 
+    private static void TigerDefinitions()
+    {
+        var tiger = Cards.FromId("TRL_309t");
+        foreach (bool history in new[] { true, false })
+        {
+            var game = new Game(new GameConfig { RandomSeed = 1, StartPlayer = 1, SkipMulligan = true,
+                History = history, Logging = false, FormatType = FormatType.FT_WILD });
+            game.StartGame();
+            game.Player1.BaseMana = 10;
+            Play(game, "TRL_309");
+            Play(game, "CS2_024");
+            var clone = game.CloneExact(history);
+            var snapshot = game.SaveSnapshot();
+            var branch = game.CloneForSimulation(19, history);
+            Play(branch, "CS2_029");
+            var loaded = Game.LoadSnapshot(snapshot);
+            Check(snapshot.SequenceEqual(loaded.SaveSnapshot()), "Tiger snapshot bytes changed on load");
+            foreach (var state in new[] { game, clone, loaded, branch })
+            {
+                var tigers = state.Player1.BoardZone.Where(c => c.Card.Id == "TRL_309t").ToArray();
+                int[] sizes = state == branch ? [2, 4] : [2];
+                Check(tigers.Select(c => c.Card.ATK).SequenceEqual(sizes) && tigers.Select(c => c.Card.Health).SequenceEqual(sizes)
+                    && tigers.Select(c => c.AttackDamage).SequenceEqual(sizes) && tigers.Select(c => c.BaseHealth).SequenceEqual(sizes),
+                    "a later Tiger changed the first summon, a sibling or a saved game");
+                Check(state.HistoryFacts.Query.Summons().Where(f => f.DbfId == tiger.AssetId)
+                    .Select(f => f.Definition.Materialize().ATK).SequenceEqual(sizes), "the recorded Tiger definition changed");
+            }
+            Check(tiger.ATK == 1 && tiger.Health == 1 && tiger[GameTag.ATK] == 1 && tiger[GameTag.HEALTH] == 1,
+                "Spirit of the Tiger changed the catalogue");
+        }
+
+        static void Play(Game game, string id)
+        {
+            var player = game.Player1;
+            var card = Entity.FromCard(player, Cards.FromId(id), zone: player.HandZone);
+            Check(game.Process(PlayCardTask.Any(player, card, card is Spell ? player.Opponent.Hero : null)), "playing " + id);
+        }
+    }
+
     private static void ExtraHeroAttacks()
     {
         foreach (bool history in new[] { true, false })
@@ -513,6 +552,7 @@ internal static class CloneProof
     internal static void Run()
     {
         WholeGameProbes();
+        TigerDefinitions();
         ManaDisplayHistory();
         FinjaRecruitment();
         ExtraHeroAttacks();
