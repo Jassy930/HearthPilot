@@ -452,26 +452,18 @@ namespace SabberStoneCore.Tasks
 				}));
 
 		public static ISimpleTask ExplosiveRunes
-			=> ComplexTask.Create(
-				new ConditionTask(EntityType.EVENT_SOURCE, SelfCondition.IsNotDead, SelfCondition.IsNotUntouchable),
-				new FlagTask(true, ComplexTask.Secret(
-					new IncludeTask(EntityType.SOURCE),
-					new IncludeTask(EntityType.EVENT_SOURCE, null, true),
-					new FuncPlayablesTask(list =>
-					{
-						var target = (Minion) list[1];
-						int health = target.Health;
-						int amount = 6 + target.Controller.CurrentSpellPower + list[0][GameTag.SPELLPOWER];
-						amount *= (int) Math.Pow(2, target.Controller.ControllerAuraEffects[GameTag.SPELLPOWER_DOUBLE]);
-						if (health >= amount)
-						{
-							Generic.DamageCharFunc(list[0], target, 6, true);
-							return null;
-						}
-						target.TakeDamage(list[0], health);
-						target.Controller.Hero.TakeDamage(list[0], amount - health);
-						return null;
-					}))));
+			=> new CustomTask((game, owner, source, target, stack) =>
+			{
+				if (!(target is Minion minion) || minion.Zone != minion.Controller.BoardZone || minion.IsDead || minion.Untouchable) return;
+				var secret = (IPlayable)source;
+				// 奥秘按拥有者的加成计算一次，在圣盾等减免生效前分配伤害。
+				int amount = SpellDamageRules.Amount(secret, 6);
+				int hit = Math.Min(amount, minion.Health);
+				minion.TakeDamage(secret, hit);
+				if (amount > hit) minion.Controller.Hero.TakeDamage(secret, amount - hit);
+				new SetGameTagTask(GameTag.REVEALED, 1, EntityType.SOURCE).Process(game, owner, source, target, stack);
+				new MoveToGraveYard(EntityType.SOURCE).Process(game, owner, source, target, stack);
+			});
 
 		public static ISimpleTask DiamondSpellstone(int i)
 		{
