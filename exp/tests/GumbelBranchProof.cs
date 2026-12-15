@@ -20,6 +20,34 @@ internal static partial class TurnValueExperiment
             var donors = Assemble(seat, false);
             Require(donors.SequenceEqual(Assemble(seat, true)), "Hidden assembly body changed a Gumbel input or result.");
             Console.WriteLine($"PASS Gumbel Assemble seat {seat}: {donors.Count} input and search records");
+            var played = Watfin(seat, false);
+            Require(played.All(row => !row.Contains(WatfinAnswer)) && played.SequenceEqual(Watfin(seat, true)),
+                "Watfin's internal answer changed a Gumbel input or result after play.");
+            Console.WriteLine($"PASS Gumbel Watfin seat {seat}: {played.Count} input and search records");
+        }
+        static List<string> Watfin(int seat, bool redact)
+        {
+            var game = FairFixture();
+            var owner = game.CurrentPlayer;
+            owner.BaseMana = 10;
+            var source = Add(owner, "JAIL_EVENT_100", Zone.HAND);
+            var trace = FairTrace(game);
+            game.SetRandomSeed(1);
+            FairMove(game, trace, t => t.Source == source);
+            var chosen = owner.Choice.Choices.Select(i => game.IdEntityDic[i]).Single(c => c.Card.Id == WatfinAnswer);
+            var visible = DiscoverRealRules.VisibleBase(chosen.Card).Id;
+            FairMove(game, trace, t => t is ChooseTask choice && choice.Choices.Contains(chosen.Id));
+            // 在出牌前去掉内部定义，使出牌历史本身也不同。
+            if (redact) DiscoverRealRules.RedactSuspiciousOffers(game);
+            FairMove(game, trace, t => t.Source == chosen);
+            if (seat == 2) FairMove(game, trace, t => t is EndTurnTask);
+            Require(chosen.Zone == owner.BoardZone && chosen.Card.Id == (redact ? visible : WatfinAnswer),
+                "Expected the played Watfin result on the board.");
+            game.CurrentPlayer.BaseMana = 10;
+            trace.BeforeDecision(game);
+            Require(SrbEncode(game, trace, seat).State.Tokens.Any(t =>
+                t.Zone == (seat == 1 ? 4 : 5) && t.CardId == visible), "Missing visible Watfin card.");
+            return Evaluate(game, trace, seat);
         }
         static List<string> Assemble(int seat, bool change)
         {
