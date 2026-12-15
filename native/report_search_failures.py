@@ -27,22 +27,32 @@ def read_probe(lines):
     return totals[0], totals[1], events
 
 
-def report(lines, log=None, details=False):
+def report(lines, log=None, details=False, coverage=False):
     roots, workers, events = read_probe(log) if log is not None else (None, None, {})
     # 并发时各局按完成顺序写盘，根请求的编号无法确定属于哪一局。
     aligned = workers == 1
     counts = Counter()
     sources = Counter()
     kinds = Counter()
+    by_source = defaultdict(Counter)
     rows = []
     for line in lines:
         game = json.loads(line)
         counts["games"] += 1
+        watfin = set()
+        previous = None
         for index, step in enumerate(game["Steps"]):
             counts["steps"] += 1
             root = counts["steps"]
             observed = events.get(root, {}) if aligned else {}
             actions = step["Actions"]
+            if coverage and index:
+                # 单动作也会推进选择阶段，只看当前步之前同一行动方实际选过的卡号。
+                prior = game["Steps"][index - 1]
+                chosen = prior["Actions"][prior["ChosenIdx"]]
+                previous = (prior["Seat"], chosen["SourceCardId"]) if chosen["ActionType"] == 4 else None
+                if previous and previous[1] == "JAIL_EVENT_100":
+                    watfin.add((prior["Seat"], chosen["TargetCardId"]))
             if len(actions) == 1:
                 if observed:
                     raise ValueError(f"单动作步骤出现搜索异常，根序号不匹配 {root}")
@@ -53,18 +63,29 @@ def report(lines, log=None, details=False):
             total = sum(visits)
             counts["search_visits"] += total
             counts["search_steps" if total else "zero_visit_steps"] += 1
-            if total and not observed:
+            if total and not observed and not coverage:
                 continue
             # 混合动作的第一项常为结束回合，不能以此推断失败原因。
             source = None
             if all(a["ActionType"] == 4 for a in actions):
                 ids = {a["SourceCardId"] for a in actions}
                 source = ids.pop() if len(ids) == 1 else None
+            if coverage:
+                stats = by_source[source or "other"]
+                stats["steps"] += 1
+                stats["zero"] += not total
+                if source:
+                    key = (step["Seat"], source)
+                    for label, match in (("continued", key == previous), ("after_watfin", key in watfin),
+                                         ("distinct_targets", len({a["TargetCardId"] for a in actions}) > 1)):
+                        if match:
+                            stats[label + "_steps"] += 1
+                            stats[label + "_zero"] += not total
             if not total:
                 sources[source or "other"] += 1
                 if aligned:
                     kinds["+".join(sorted({k.split("/", 1)[0] for k in observed})) or "unattributed"] += 1
-            if details:
+            if details and (not total or observed):
                 rows.append(dict(seed=game["Seed"], seat=game["Seat"], group=game["GroupId"], step=index,
                                  actor=step["Seat"], turn=step["Turn"], root=root, visits=total,
                                  choice_source=source, exceptions=observed if aligned else None))
@@ -72,6 +93,8 @@ def report(lines, log=None, details=False):
         raise ValueError(f"轨迹步数 {counts['steps']} 与根请求数 {roots} 不匹配")
     result = {k: counts[k] for k in ("games", "steps", "search_steps", "search_visits", "zero_visit_steps")}
     result["zero_by_choice_source"] = sources
+    if coverage:
+        result["coverage"] = by_source
     if log is not None:
         totals = Counter()
         for values in events.values():
@@ -89,6 +112,7 @@ if __name__ == "__main__":
     parser.add_argument("rollout", help="一个完整 JSONL 或逐局 zstd 分片，- 读取标准输入")
     parser.add_argument("--log", type=Path, help="同一分片的原生探针日志")
     parser.add_argument("--details", action="store_true", help="列出零访问或观察到异常的步骤")
+    parser.add_argument("--coverage", action="store_true", help="按选择来源、相邻步骤和此前 Watfin 同号选择统计分母")
     opts = parser.parse_args()
     if opts.rollout == "-":
         lines = sys.stdin
@@ -98,7 +122,7 @@ if __name__ == "__main__":
         lines = read_shard(Path(opts.rollout))
     if opts.log:
         with opts.log.open() as log:
-            result = report(lines, log, opts.details)
+            result = report(lines, log, opts.details, opts.coverage)
     else:
-        result = report(lines, details=opts.details)
+        result = report(lines, details=opts.details, coverage=opts.coverage)
     print(json.dumps(result, ensure_ascii=False, sort_keys=True))
