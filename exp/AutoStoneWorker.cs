@@ -146,11 +146,9 @@ internal static partial class TurnValueExperiment
 
     private static bool AutoKnown(FairCard card) => card != null && !card.Unknown && !string.IsNullOrEmpty(card.CardId);
     // Watfin 以特殊定义和部件字段保存正确答案。只投影卡号，费用、身材、种族仍取可见的变体。
-    private const string WatfinAnswer = "JAIL_EVENT_100t";
-    private static Card AutoVisibleBase(Card card) => card?.Id == WatfinAnswer &&
-        card[GameTag.MODULAR_ENTITY_PART_1] != 0 ? Cards.FromAssetId(card[GameTag.MODULAR_ENTITY_PART_1]) : card;
+    private const string WatfinAnswer = DiscoverRealRules.WatfinAnswer;
 
-    private static string AutoCardId(IPlayable card) => card is null or Unknown ? "" : AutoVisibleBase(card.Card)?.Id ?? "";
+    private static string AutoCardId(IPlayable card) => card is null or Unknown ? "" : DiscoverRealRules.VisibleBase(card.Card)?.Id ?? "";
     private static string AutoLabelId(IPlayable card) => card is null or Unknown ? "" : card.Card.Id ?? "";
 
     private static readonly string[] AutoBasicPowers = ["CS2_102", "CS2_049", "CS2_083b", "CS2_101",
@@ -548,7 +546,7 @@ internal static partial class TurnValueExperiment
                     continue;
                 }
                 var components = ExtractComponents(game, ent, card, true, false);
-                var printed = card.CardId == WatfinAnswer ? PrintedFor(AutoVisibleBase(ent?.Card)) : CanonicalPrinted(card);
+                var printed = card.CardId == WatfinAnswer ? PrintedFor(DiscoverRealRules.VisibleBase(ent?.Card)) : CanonicalPrinted(card);
                 handAttrs.Clear();
                 FillAutoHandAttrs(BuildHandAtom(card, mana, printed), slot, card, ent,
                     AutoHasParts(components.CompRoles), printed?.Definition, handAttrs);

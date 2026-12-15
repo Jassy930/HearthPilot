@@ -294,7 +294,8 @@ public sealed class FairCard
         else if (!Unknown && (card.AppliedEnchantments?.Count ?? 0) > 0 && DeathMeasures.Holds(card.Card.Id)) {
             var held = new List<string>();
             foreach (var effect in card.AppliedEnchantments)
-                if (effect.CapturedCard != null && effect.CapturedCard.Type == CardType.MINION) held.Add(effect.CapturedCard.Id);
+                if (effect.CapturedCard?.Type == CardType.MINION &&
+                    SabberStoneCore.Actions.DiscoverRealRules.VisibleBase(effect.CapturedCard) is Card visible) held.Add(visible.Id);
             if (held.Count != 0) Held = held.ToArray();
         }
 #endif

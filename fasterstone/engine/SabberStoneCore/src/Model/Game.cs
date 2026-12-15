@@ -474,6 +474,8 @@ namespace SabberStoneCore.Model
 				PowerHistory = suppressPowerHistory ? Kettle.PowerHistory.Suppressed : new PowerHistory(history, game.PowerHistory);
 				if (history && !suppressPowerHistory)
 				{
+                    // 克隆保留全部事实，展示包却从当前分支重新计数。
+                    PowerHistory.FirstFactSequence = game.HistoryFacts.Sequence;
 					EntityChoicesMap = new Dictionary<int, PowerEntityChoices>();
 					AllOptionsMap = new Dictionary<int, PowerAllOptions>();
 				}

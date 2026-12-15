@@ -308,6 +308,20 @@ internal static partial class TurnValueExperiment
             var hand = SrbEncode(game, trace, 1).State.Tokens.Last(t => t.Zone == 3);
             Require(hand.CardId == original.Id && hand.Attrs[31] == 0 && !AutoHasParts(hand.CompRoles),
                 "Watfin's chosen card should retain its public identity in hand.");
+            var shuffled = game.CloneExact(history: true);
+            var player = shuffled.CurrentPlayer;
+            var ledger = OwnDeckLedger.Observe(shuffled, player, null);
+            int before = ledger.Known(shuffled, player, 37).GetValueOrDefault(original.Id);
+            var returned = shuffled.IdEntityDic[chosen.Id];
+            Generic.ShuffleIntoDeck(player, player.Hero, player.HandZone.Remove(returned));
+            ledger = OwnDeckLedger.Observe(shuffled, player, ledger);
+            var deck = ledger.Known(shuffled, player, 37);
+            Require(!deck.ContainsKey(WatfinAnswer) && deck.GetValueOrDefault(original.Id) == before + 1,
+                "A shuffled Watfin card must be tracked by its visible definition.");
+            Generic.Draw(player, returned);
+            var after = OwnDeckLedger.Observe(shuffled, player, ledger).Known(shuffled, player, 37);
+            Require(!after.ContainsKey(WatfinAnswer) && after.GetValueOrDefault(original.Id) == before,
+                "Drawing the card must remove the visible definition.");
             owner.HandZone.Remove(chosen);
             Generic.SummonBlock(game, (Minion)chosen, -1, null);
             foreach (var seat in new[] { 1, 2 })
@@ -316,6 +330,11 @@ internal static partial class TurnValueExperiment
                     t.Zone == (seat == 1 ? 4 : 5) && t.CardId == original.Id);
                 Require(!AutoHasParts(token.CompRoles), "Watfin answer leaked through a board component.");
             }
+            var holder = Add(owner, "CAP_805t", Zone.HAND);
+            Enchantment.GetInstance(owner, source, holder, Cards.FromId("CAP_805e")).CapturedCard = card;
+            var held = SrbEncode(game, trace, 1).State.Tokens.Single(t => t.CardId == "CAP_805t");
+            Require(held.CompIds[0] == original.Id && held.CompRoles[0] == CompHeldMinion &&
+                !held.CompIds.Contains(WatfinAnswer), "Captured minion must retain only its visible identity.");
         }
         Require(seen.Count == 5, "Missing Watfin mutations.");
     }

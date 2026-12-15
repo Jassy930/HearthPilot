@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.CompilerServices;
+using SabberStoneCore.Actions;
 using SabberStoneCore.Enums;
 using SabberStoneCore.Kettle;
 using SabberStoneCore.Model;
@@ -67,11 +68,12 @@ internal sealed class OwnDeckLedger
         if (inherited != null) foreach (var pair in inherited.moveDefinitions) if (!frozen.ContainsKey(pair.Key)) frozen.Add(pair.Key, pair.Value);
         var effects = same ? new Dictionary<long, DeckOperationKind>(previous.effects) : new Dictionary<long, DeckOperationKind>();
         if (inherited != null) foreach (var pair in inherited.effects) effects[pair.Key] = pair.Value;
-        var plays = facts.OfType<CardPlayedFact>().Where(f => f.ControllerId == player.Id).ToLookup(f => f.EntityId);
+        long start = game.PowerHistory?.FirstFactSequence ?? 0;
+        var plays = facts.OfType<CardPlayedFact>().Where(f => f.Sequence >= start && f.ControllerId == player.Id).ToLookup(f => f.EntityId);
         var playCounts = new Dictionary<int, int>();
         CardPlayedFact currentPlay = null;
-        var deckMoves = facts.OfType<ResidenceChangedFact>().Where(f => f.ControllerId == player.Id && f.Zone == EngineZone.DECK).ToLookup(f => f.EntityId);
-        var hand = facts.OfType<HandEnteredFact>().Where(f => f.ControllerId == player.Id).ToLookup(f => f.EntityId);
+        var deckMoves = facts.OfType<ResidenceChangedFact>().Where(f => f.Sequence >= start && f.ControllerId == player.Id && f.Zone == EngineZone.DECK).ToLookup(f => f.EntityId);
+        var hand = facts.OfType<HandEnteredFact>().Where(f => f.Sequence >= start && f.ControllerId == player.Id).ToLookup(f => f.EntityId);
         void Remember(int id, string definition)
         {
             if (string.IsNullOrEmpty(definition)) return;
@@ -90,15 +92,16 @@ internal sealed class OwnDeckLedger
             int index = deckArrivals.TryGetValue(id, out int count) ? count : 0;
             if (!entered) index = Math.Max(0, index - 1);
             var arrival = deckMoves[id].Where(f => f.Entered).Skip(index).FirstOrDefault();
-            if (arrival != null && visible && snapshots.TryGetValue(id, out var snapshot) && !string.IsNullOrEmpty(snapshot.Name))
+            if (arrival != null && visible && snapshots.TryGetValue(id, out var snapshot) &&
+                DiscoverRealRules.VisibleCardId(snapshot) is string name && name.Length != 0)
             {
                 if (!entered) revealedArrivals[id] = arrival.Sequence;
                 if (!frozen.ContainsKey(arrival.Sequence))
                 {
-                    frozen.Add(arrival.Sequence, snapshot.Name);
+                    frozen.Add(arrival.Sequence, name);
                     if (!entered) tentativeArrivals.Add(arrival.Sequence);
                 }
-                Remember(id, snapshot.Name);
+                Remember(id, name);
             }
             if (entered) { deckArrivals[id] = index + 1; visibleSnapshots.Remove(id); }
         }
@@ -109,13 +112,14 @@ internal sealed class OwnDeckLedger
             if (!entered) index = Math.Max(0, index - 1);
             var arrival = hand[id].Skip(index).FirstOrDefault();
             if (arrival == null) return;
-            Remember(id, snapshot.Name);
+            string name = DiscoverRealRules.VisibleCardId(snapshot);
+            Remember(id, name);
             visibleSnapshots.Add(id);
             if (entered)
             {
                 var departure = deckMoves[id].LastOrDefault(f => !f.Entered && f.Sequence < arrival.Sequence);
-                if (departure != null && !string.IsNullOrEmpty(snapshot.Name) && !frozen.ContainsKey(departure.Sequence))
-                    frozen.Add(departure.Sequence, snapshot.Name);
+                if (departure != null && !string.IsNullOrEmpty(name) && !frozen.ContainsKey(departure.Sequence))
+                    frozen.Add(departure.Sequence, name);
             }
             if (entered) arrivals[id] = index + 1;
         }
@@ -188,7 +192,9 @@ internal sealed class OwnDeckLedger
                         if (departure != null && revealedArrivals.TryGetValue(change.EntityId, out long arrival))
                         {
                             if (tentativeArrivals.Remove(arrival)) frozen.Remove(arrival);
-                            if (!frozen.ContainsKey(departure.Sequence)) frozen.Add(departure.Sequence, snapshots[change.EntityId].Name);
+                            if (!frozen.ContainsKey(departure.Sequence) &&
+                                DiscoverRealRules.VisibleCardId(snapshots[change.EntityId]) is string name)
+                                frozen.Add(departure.Sequence, name);
                         }
                     }
                     if (change.Value == (int)EngineZone.HAND && (!zones.TryGetValue(change.EntityId, out int old) || old != change.Value))
@@ -200,16 +206,17 @@ internal sealed class OwnDeckLedger
             }
         }
         foreach (var fact in facts.OfType<HistoryCardFact>().Where(f => f.ControllerId == player.Id && f.DefinitionKnown))
-            Remember(fact.EntityId, Cards.FromAssetId(fact.DbfId).Id);
+            Remember(fact.EntityId, DiscoverRealRules.VisibleBase(Cards.FromAssetId(fact.DbfId))?.Id);
         // Snapshot-only callers can recover visible cards; absent observations stay unknown.
         foreach (var actor in player.HandZone.Concat(player.BoardZone.Slots).Concat(player.GraveyardZone))
-            Remember(actor.Id, actor.Card.Id);
+            Remember(actor.Id, DiscoverRealRules.VisibleBase(actor.Card)?.Id);
         foreach (int id in player.Choice?.Choices ?? new List<int>())
         {
             var offer = game.IdEntityDic[id];
-            Remember(id, offer.Card.Id);
-            int bound = offer[SabberStoneCore.Actions.DiscoverRealRules.BoundEntity];
-            if (bound != 0) Remember(bound, offer.Card.Id);
+            string name = DiscoverRealRules.VisibleBase(offer.Card)?.Id;
+            Remember(id, name);
+            int bound = offer[DiscoverRealRules.BoundEntity];
+            if (bound != 0) Remember(bound, name);
         }
         // Offers can be shuffled without a HAND packet. Freeze the last observation before that move,
         // so a later draw/transform cannot rewrite the insertion either.
@@ -296,7 +303,7 @@ internal sealed class OwnDeckLedger
                     bool hiddenSource = previousResidence != null && previousResidence.ControllerId != player.Id
                         && (previousAppearance == null || previousAppearance.Sequence < previousResidence.Sequence);
                     string definition = moveDefinitions.TryGetValue(move.Sequence, out string addition) ? addition
-                        : !hiddenSource && previousAppearance != null ? Cards.FromAssetId(previousAppearance.DbfId).Id : null;
+                        : !hiddenSource && previousAppearance != null ? DiscoverRealRules.VisibleBase(Cards.FromAssetId(previousAppearance.DbfId))?.Id : null;
                     slot = new Slot(definition, definition != null && Original(move.EntityId));
                 }
                 prepared.Add(new DeckOperation(DeckOperationKind.Add, slot, false));
@@ -309,7 +316,7 @@ internal sealed class OwnDeckLedger
                 || appearance != null && (destination == null || appearance.Sequence < destination.Sequence)
                 || destination == null && player.GraveyardZone.Any(c => c.Id == move.EntityId);
             string departure = moveDefinitions.TryGetValue(move.Sequence, out string frozenDeparture) ? frozenDeparture
-                : appearance != null && (destination == null || appearance.Sequence < destination.Sequence) ? Cards.FromAssetId(appearance.DbfId).Id : null;
+                : appearance != null && (destination == null || appearance.Sequence < destination.Sequence) ? DiscoverRealRules.VisibleBase(Cards.FromAssetId(appearance.DbfId))?.Id : null;
             bool departed = departure != null && Original(move.EntityId);
             bool known = (observed || moveDefinitions.ContainsKey(move.Sequence)) && departure != null;
             bool retained = game.IdEntityDic.TryGetValue(move.EntityId, out var actor)

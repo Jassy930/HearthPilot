@@ -360,6 +360,7 @@ namespace SabberStoneCore.Kettle
 	{
 		private readonly bool _enabled = true;
 		[NonSerialized] private readonly bool _suppressPackets;
+        [NonSerialized] internal long FirstFactSequence;
 		internal bool CapturesPackets => !_suppressPackets;
 		internal static readonly PowerHistory Suppressed = new PowerHistory(false, null, true);
 
@@ -986,9 +987,11 @@ namespace SabberStoneCore.Kettle
                 || !snapshot.Tags.TryGetValue(GameTag.REVEALED, out int flag) || flag == 0
                 || !snapshot.Tags.TryGetValue(GameTag.CONTROLLER, out int controller)
                 || string.IsNullOrEmpty(snapshot.Name)) return;
-            PublicHandReveals[snapshot.Id] = new PowerHistoryEntity { Id = snapshot.Id, Name = snapshot.Name,
+            string name = Actions.DiscoverRealRules.VisibleCardId(snapshot);
+            if (string.IsNullOrEmpty(name)) { PublicHandReveals.Remove(snapshot.Id); return; }
+            PublicHandReveals[snapshot.Id] = new PowerHistoryEntity { Id = snapshot.Id, Name = name,
                 Tags = new Dictionary<GameTag, int> { [GameTag.CONTROLLER] = controller,
-                    [GameTag.COST] = snapshot.Tags.TryGetValue(GameTag.COST, out int cost) ? cost : Cards.FromId(snapshot.Name).Cost } };
+                    [GameTag.COST] = snapshot.Tags.TryGetValue(GameTag.COST, out int cost) ? cost : Cards.FromId(name).Cost } };
         }
 
 		public PowerHistory() { _publicHandReveals = new Dictionary<int, PowerHistoryEntity>(); }

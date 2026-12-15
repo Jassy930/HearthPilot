@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Text.RegularExpressions;
+using SabberStoneCore.Actions;
 using SabberStoneCore.Enums;
 using SabberStoneCore.Model;
 using SabberStoneCore.Model.Entities;
@@ -40,12 +41,17 @@ internal static class PublicHandKnowledge
                 known.Remove(residence.EntityId); appearances.Remove(residence.EntityId);
             }
             if (fact is HistoryCardFact actor && publicCards.TryGetValue(fact.Sequence, out var visible)) {
-                var definition = Cards.FromAssetId(visible.DbfId);
+                var definition = DiscoverRealRules.VisibleBase(Cards.FromAssetId(visible.DbfId));
+                if (definition == null) { appearances.Remove(actor.EntityId); continue; }
                 // Casting/playing a Secret is face down. Summons and non-Secret plays are public.
                 if (!definition.IsSecret && (visible is CardPlayedFact || visible is MinionSummonedFact || visible is MinionDiedFact))
                     appearances[actor.EntityId] = definition.Id;
             }
-            if (fact is MinionFormChangedFact form) appearances[form.NewEntityId] = Cards.FromAssetId(form.NewDefinition.DbfId).Id;
+            if (fact is MinionFormChangedFact form) {
+                var definition = DiscoverRealRules.VisibleBase(Cards.FromAssetId(form.NewDefinition.DbfId));
+                if (definition != null) appearances[form.NewEntityId] = definition.Id;
+                else appearances.Remove(form.NewEntityId);
+            }
             if (!(fact is HandEnteredFact hand) || hand.ControllerId != enemy.Id) continue;
             known.Remove(hand.EntityId);
             string id = null, opaqueQuest = null;
@@ -76,13 +82,15 @@ internal static class PublicHandKnowledge
         }
         // Incremental, branch-local observations survive cold forks without rescanning packet history.
         foreach (var actor in enemy.HandZone)
-            if (game.PowerHistory != null && game.PowerHistory.TryGetPublicHandReveal(actor.Id, enemy.PlayerId, out string id, out int cost))
+            if (game.PowerHistory != null && game.PowerHistory.TryGetPublicHandReveal(actor.Id, enemy.PlayerId, out string id, out int cost)
+                && id != DiscoverRealRules.WatfinAnswer)
                 known[actor.Id] = new Card { Id = id, Cost = cost };
         foreach (var reward in QuestRewards(game, enemy)) known[reward.Key] = reward.Value;
         var handIds = new HashSet<int>(enemy.HandZone.Select(c => c.Id));
         foreach (int id in known.Keys.Where(id => !handIds.Contains(id)).ToArray()) known.Remove(id);
         foreach (var card in enemy.HandZone)
-            if (card[GameTag.REVEALED] != 0) known[card.Id] = new Card { Id = card.Card.Id, Cost = card[GameTag.COST] };
+            if (card[GameTag.REVEALED] != 0 && DiscoverRealRules.VisibleBase(card.Card) is { } visible)
+                known[card.Id] = new Card { Id = visible.Id, Cost = card[GameTag.COST] };
         if (captures)
             foreach (var card in enemy.HandZone) {
                 // A holder's rules name its product (Slime 'em: "Each player gets a 3-Cost spell that resummons theirs"), so it
@@ -92,8 +100,9 @@ internal static class PublicHandKnowledge
                 if (held == null || held.Length == 0) continue;
                 if (!publicCards.Values.Any(f => f is CardPlayedFact && f.EntityId == held[0].Creator?.Id)) continue;
                 if (!held.All(e => publicCards.Values.Any(f => f.DbfId == e.CapturedCard.AssetId))) continue;
-                known[card.Id] = new Card { Id = card.Card.Id, Cost = card[GameTag.COST],
-                    Captured = held.Select(e => e.CapturedCard.Id).ToArray(), CaptureEffect = held[0].Card.Id };
+                var captured = held.Select(e => DiscoverRealRules.VisibleBase(e.CapturedCard)?.Id).ToArray();
+                if (captured.All(id => id != null)) known[card.Id] = new Card { Id = card.Card.Id, Cost = card[GameTag.COST],
+                    Captured = captured, CaptureEffect = held[0].Card.Id };
             }
         return known;
     }
