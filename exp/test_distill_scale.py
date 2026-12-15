@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 import json
+from pathlib import Path
 import sys
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -15,7 +16,7 @@ from distill_curve import curves, read_run
 from distill_data import prepare_data
 from test_distill_resume import tiny
 from test_train_distill import VOCAB
-from test_train_hand_age import sample
+from test_train_hand_age import sample, write_games
 from test_v4 import DECKS
 
 
@@ -116,3 +117,28 @@ def test_deferred_games_do_not_reach_training_or_validation(tmp_path, mode, caps
         distill.main()
     expected = json.loads((tmp_path / "control" / log).read_text().splitlines()[-1])
     assert json.loads(capsys.readouterr().out)["holdout_policy_kl"] == expected["holdout_policy_kl"]
+
+
+def test_resume_repairs_last_metrics_without_repeating_update(tmp_path):
+    out, ckpt = tmp_path / "fit", tmp_path / "teacher.pt"
+    metrics = out / "metrics.jsonl"
+    data = write_games(tmp_path / "games", 0.).parent
+    auto.save_checkpoint(ckpt, tiny(5, 43), VOCAB)
+    argv = ["train", "--student", "base", "--collector", str(ckpt), "--offline-dirs", str(data), "--out", str(out)]
+    original = Path.replace
+
+    def interrupt(path, target):
+        if target == metrics and metrics.exists():
+            raise InterruptedError
+        return original(path, target)
+
+    with patch.object(distill, "random_model", tiny):
+        with patch.object(sys, "argv", argv), patch.object(Path, "replace", interrupt), pytest.raises(InterruptedError):
+            distill.main()
+        assert not (out / "final.pt").exists()
+        history = read_run(out)[1]
+        assert len(history) == 2 and len(metrics.read_text().splitlines()) == 1
+        with patch.object(sys, "argv", [*argv, "--resume"]), patch.object(distill, "update", side_effect=AssertionError):
+            distill.main()
+    assert (out / "final.pt").is_file()
+    assert list(map(json.loads, metrics.read_text().splitlines())) == history

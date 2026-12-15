@@ -217,16 +217,21 @@ def run(args):
         args.out.mkdir(parents=True, exist_ok=False)
         report(epoch=0, **full_validation())
 
-    def save_progress():
-        auto.save_checkpoint(resume, model, vocab, settings=settings, optimizer=optimizer.state_dict(),
-                             history=history, train_totals=(count, kl_sum), rng=torch.get_rng_state(),
-                             cuda_rng=torch.cuda.get_rng_state(args.device) if cuda else None)
-        # 从同一恢复点重写曲线，避免中途退出后追加重复记录。
+    def write_metrics():
         tmp = args.out / "metrics.jsonl.tmp"
         tmp.write_text("".join(json.dumps(row, allow_nan=False) + "\n" for row in history))
         tmp.replace(args.out / "metrics.jsonl")
 
-    if not args.resume:
+    def save_progress():
+        auto.save_checkpoint(resume, model, vocab, settings=settings, optimizer=optimizer.state_dict(),
+                             history=history, train_totals=(count, kl_sum), rng=torch.get_rng_state(),
+                             cuda_rng=torch.cuda.get_rng_state(args.device) if cuda else None)
+        write_metrics()
+
+    if args.resume:
+        # 最后一步也可能在断点替换后、指标替换前中断，此时不会再有下一次保存。
+        write_metrics()
+    else:
         save_progress()
     stop = min(steps, step + args.max_updates) if args.max_updates else steps
     for epoch in range(1, args.epochs + 1):
