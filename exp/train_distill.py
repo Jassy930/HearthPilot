@@ -67,7 +67,9 @@ def update(model, collector, optimizer, inputs, targets, args):
     if len(rows):
         target = auto.search_policy_target(prior, inputs[0], targets, select, args)
         logp = auto.policy_log_probs(output["policy_logits"][rows], inputs[0]["act_mask"][rows])
-        ce = -(target * logp).sum(-1)
+        odds = getattr(args, "single_win_odds", 1)
+        train_target = single_win_target(target, targets, select, rows, odds) if odds != 1 else target
+        ce = -(train_target * logp).sum(-1)
         weight = getattr(args, "search_change_weight", 1.)
         if weight == 1:
             loss = loss + ce.mean()
@@ -78,6 +80,19 @@ def update(model, collector, optimizer, inputs, targets, args):
         kl = (torch.xlogy(target, target) - target * logp.detach()).sum().item()
     auto.optimize(model, optimizer, loss)
     return len(rows), kl
+
+
+def single_win_target(target, targets, select, rows, odds):
+    """只调整当回合实胜且唯一一次访问落在实选高分动作上的训练目标。"""
+    chosen = targets["chosen"][select, None]
+    visits = targets["search_visits"][select]
+    won = (targets["outcome"][rows] == 1) & (targets["turns"][rows] == 0)
+    # Q=12 也可能来自非终局估值。未访问的动作还可能填入同样的分数。
+    hit = ((won & (visits.sum(-1) == 1))[:, None] & (visits.gather(1, chosen) == 1)
+           & (targets["search_q"][select].gather(1, chosen) == 12))
+    p = target.gather(1, chosen)
+    extra = p * hit * (odds - 1)
+    return target.scatter(1, chosen, p + extra) / (1 + extra)
 
 
 def run(args):
@@ -141,6 +156,8 @@ def run(args):
     if collector.config.use_deck_context and not model.config.use_deck_context:
         raise ValueError("A deck-conditioned collector requires starting decks for target reconstruction")
     args.public_collector = collector.config.public_history != "counts"
+    if getattr(args, "single_win_odds", 1) != 1:
+        init["single_win_odds"] = args.single_win_odds
     defer_holdout = getattr(args, "defer_holdout", False)
     if defer_holdout:
         init["defer_holdout"] = True
@@ -311,6 +328,8 @@ def main():
     parser.add_argument("--data-index", type=Path, help="两种学生共用的分片偏移、切分与训练集归一化统计")
     parser.add_argument("--bound-attacks", action="store_true", default=None,
                         help="随机学生仅将七列攻击特征限制在 ±50 后再归一化，评估时核对")
+    parser.add_argument("--single-win-odds", type=int, choices=(1, 2), default=1,
+                        help="仅训练时，实选为唯一一次访问且 Q=12、该回合实际获胜时的目标赔率倍数")
     auto.add_holdout_options(parser)
     parser.add_argument("--resume", action="store_true", help="从输出目录的 resume.pt 继续相同训练")
     parser.add_argument("--save-every", type=int, default=500, help="保存进度并抽查验证集前128局的更新间隔")
@@ -346,6 +365,8 @@ def main():
         parser.error("--combat-bias requires a random multideck student with --action-head flat")
     if args.workers < 0:
         parser.error("--workers must be non-negative")
+    if args.single_win_odds != 1 and (args.evaluate or getattr(args, "search_change_weight", 1) != 1):
+        parser.error("--single-win-odds requires training with unweighted search rows")
     if args.bound_attacks and (args.from_collector or getattr(args, "init_v3", None)):
         parser.error("--bound-attacks requires random initialization or a matching checkpoint for evaluation")
     if getattr(args, "defer_holdout", False) and not args.holdout_seeds:
