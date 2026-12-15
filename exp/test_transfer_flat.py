@@ -92,6 +92,47 @@ def test_base_flat_is_an_isolated_transfer_option(monkeypatch, flags):
         train_distill.main()
 
 
+@pytest.mark.parametrize("lam", [1., .8])
+def test_flat_eot_only_uses_frozen_values_and_preserves_policy(tmp_path, monkeypatch, lam):
+    model = tiny(5, 42, action_head="flat", mask_hand_age=True)
+    initial, out = tmp_path / "initial.pt", tmp_path / "ft"
+    auto.save_checkpoint(initial, model, VOCAB)
+    g = game()
+    g["EventsSeat1"].append(dict(g["EventsSeat1"][-1], Turn=3))
+    g["EotSamples"] = [dict(Seat=1, State=dict(g["Steps"][0]["State"], Turn=t), Turn=t, EventCursor=i)
+                       for t, i in ((1, 3), (3, 4))]
+    shard = tmp_path / "rollout-0.jsonl"
+    shard.write_text("".join(json.dumps(dict(g, Seed=s)) + "\n" for s in (1, 10)))
+    original = auto.value_ft_targets
+
+    def check(games, targets, logits, args):
+        assert logits is not None and not logits.requires_grad
+        eot = targets["kind"] == 1
+        assert torch.equal(targets["weights"] > 0, eot)
+        y = original(games, targets, logits, args)
+        # 同座两次回合末，终局胜。λ=1 严格还原胜负，λ=.8 时首行混入第二行的 10%。
+        if lam == 1:
+            assert torch.equal(y[eot], targets["outcome"][eot])
+        else:
+            expected = .9 + .1 * logits[eot][1].float().sigmoid().item()
+            torch.testing.assert_close(y[eot], torch.tensor([expected, 1.]))
+        return y
+
+    monkeypatch.setattr(auto, "value_ft_targets", check)
+    argv = ["train", "value-ft", "--init", str(initial), "--data-dirs", str(shard), "--out", str(out),
+            "--device", "cpu", "--seed", "42", "--batch-games", "4", "--epochs", "1", "--lr", "3e-6",
+            "--freeze-trunk", "--no-omniscient-critic", "--aux-weight", "0", "--policy-kl-weight", "0",
+            "--turn0-weight", "0", "--in-turn-vf-weight", "0", "--td-weight", ".5", "--lam-turn", str(lam)]
+    monkeypatch.setattr(sys, "argv", argv)
+    auto.main()
+    fitted, vocab = auto.load_checkpoint(out / "final.pt", "cpu")
+    assert fitted.config == model.config and vocab == VOCAB
+    before = model.state_dict()
+    changed = {k for k, v in fitted.state_dict().items() if not torch.equal(v, before[k])}
+    assert changed and all(k.startswith("value_head.") for k in changed)
+    assert json.loads((out / "value-ft-log.jsonl").read_text())["post_val_policy_kl"] == 0
+
+
 def test_base_flat_training_resume_evaluation_and_cpu_bf16_export(tmp_path, monkeypatch):
     prior, initial = tmp_path / "prior.pt", tmp_path / "old.pt"
     auto.save_checkpoint(prior, tiny(5, 43), VOCAB)

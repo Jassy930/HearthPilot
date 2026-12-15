@@ -2216,4 +2216,62 @@ python -m pytest -q exp/test_holdout_audit.py exp/test_distill_curve.py exp/test
 
 成功时额外返回 `verified_runs=2`。两侧 `resume.pt` 必须与索引的分片、排表、留出种子、预处理及三个切分局数相符。检查采集器记录、训练种子、学习率、轮数、批量、设备、精度和末轮策略目标数一致。[末步检查](../../exp/distill_curve.py)比较实际的 `final.pt` 与恢复权重，两侧的 `dense_mean`、`dense_std` 各自对照索引。原审计继续独立重读双座、偏移和更新局统计。单次合并检查只解码一次分片，不给留出计分。迁移和自更新保留来源统计，不适用于这项检查。它不能证明实战服务加载了哪一份导出包，也不能发现整套材料连同两份权重都选错了规模，仍需核对预注册的局数与范围。
 
-[合成回归](../../exp/test_holdout_audit.py)按两座生成种子 10–17，再追加 18–20，候选不变，新增留出 19。覆盖旧前缀、仅留出清单或仅分片不同、两臂同错的均值或标准差、错用另一臂末步及未延期训练。本线仅做静态检查，由主线在 dt 代测，未读取正式对局和盲留出成绩。
+[合成回归](../../exp/test_holdout_audit.py)按两座生成种子 10–17，再追加 18–20，候选不变，新增留出 19。覆盖旧前缀、仅留出清单或仅分片不同、两臂同错的均值或标准差、错用另一臂末步及未延期训练。主线反馈，`131b87f` 在 dt 单核禁 CUDA 通过上述 22 项检查。本线未读取正式对局和盲留出成绩。
+
+### 2026-12-16 · t-flat 的等计算量价值对照和 5 万局扩量方案
+
+第六批三种子里 t-flat 比 t-base 更贴近搜索分布，但首选一致率略降。第十批先**固定策略网络**，检验用后续估值平滑回合末标签能否改善搜索。后续估值也可能延续初始模型的偏差。沿用 `fcb6b08` 的训练代码、37.2.2 Top100 全池、严格 R12a、dt RTX 5090。只用本批普通前缀 9000000–9004095 的 8,192 局，两个目录为 `a`、`b`，`idx8` 为对应严格索引。先按前文 t-flat 配方得到种子 42 的 `flat8` 训练目录，保留未微调的末步作第三个参照。`r12a` 指采集用的原始训练权重。三层构筑留出不参与本轮。
+
+[蒸馏](../../exp/train_distill.py)同时优化搜索策略交叉熵、终局胜负 BCE 和 0.1 倍的生命差与剩余回合辅助损失。[微调](../../exp/train_autostone.py)只用回合末 BCE 更新价值头。两组都冻结主干和策略，保留价值头自身的 dropout，AdamW 对价值头的衰减固定为 0.05。价值锚定 MSE 对所有行求均值，故设零。两臂都取 `--td-weight .5`，每批都有一次冻结初始网络前向。唯一差异是 `--lam-turn`。
+
+按同局同座的回合末逆序计算，最后一个回合末取 G = 实际结果 z（和局 0.5），更早的 G = (1−λ) × 下一次己方回合末的冻结胜率 + λ × 下一次 G。监督为 (z + G) / 2。λ=1（mc）精确还原终局标签，λ=0.8（td）给下一次冻结胜率 10% 的直接权重。未来局面仅用于训练标签。轨迹仅包含实际走到的回合末，无法据此判定未选分支的真实胜率。两臂对比检验目标变化，各自对原 t-flat 的差异还包含额外训练。
+
+```bash
+set -euo pipefail
+mkdir -- "$trial"
+ft=(value-ft --init "$flat8/final.pt" --data-dirs "$a" "$b" --device cuda --bf16
+    --seed 42 --epochs 1 --batch-games 4 --lr 3e-6 --val-mod 10 --mask-hand-age --eot-mask-version 3
+    --freeze-trunk --no-omniscient-critic --in-turn-vf-weight 0 --turn0-weight 0 --eot-vf-weight 2.5
+    --aux-weight 0 --priv-vf-weight 0 --policy-kl-weight 0 --policy-bc-weight 0 --value-anchor-weight 0 --td-weight .5)
+python exp/train_autostone.py "${ft[@]}" --lam-turn 1  --out "$trial/mc"
+python exp/train_autostone.py "${ft[@]}" --lam-turn .8 --out "$trial/td"
+val8=(--offline-dirs "$a" "$b" --data-index "$idx8" --device cuda)
+models=(--model "mc=$trial/mc/final.pt" --model "td=$trial/td/final.pt" --model "original=$flat8/final.pt")
+python exp/decision_probe_value.py "${val8[@]}" "${models[@]}" > "$trial/phases.json"
+python exp/distill_probe.py "${val8[@]}" --collector "$r12a" --mask-hand-age --all "${models[@]}" > "$trial/fp32.json"
+```
+
+`value-ft` 独立扫描有回合末样本的对局，不用索引、无步间恢复。`--freeze-policy-delta` 仍允许主干更新，不能代替 `--freeze-trunk`。只给已审计的同批目录，每组最多 7,372 训、820 验、1,843 步，核对两份 `value-ft-log.jsonl` 的实际局数和训练前指标，记录过滤差额。只用 `final.pt`，检查 `post_val_policy_kl=0`、非 `value_head.*` 张量不变和 FP32 同行策略一致。[合成检查](../../exp/test_transfer_flat.py)用 CPU FP32、四卡、16 维、训练种子 42、训练局 1 和验证局 10，检查两种 λ 的目标与重载后的冻结范围。运行 `python -m pytest -q exp/test_transfer_flat.py -k eot_only`。
+
+**筛选顺序。** 先看 `phases.json` 的 `validation.phases.own_eot_6.models.td.delta_log_loss`，报告 td 减 mc 的对数损失和按种子聚类的 95% 区间。这里只覆盖活到本人第六次回合末的局。另报全部回合末的对数损失、Brier、AUC 和开局漂移。若 td 的区间跨零，不宣称 TD 收益。若两臂的全回合末损失都未优于原模型，停止加训。否则先让全部回合末损失较低的一组与原模型进配对。要归因于 λ，必须让两组直接作配对比较。
+
+**实战选择。** `native12` 指同一 R12a 的严格原生包，`example` 指同批索引 `--export-example` 生成的 `sample.jsonl`。以下 `ftRun` 取选中的微调目录，`originalDuel` 是未微调 t-flat 对同一 R12a 已完成的同条件四局目录。若缺，先按同一命令用 `flat8` 的导出包跑参照。一个候选用 1,024 个共同种子、每种子四局，换座并交换持牌方向，共 4,096 局。
+
+```bash
+python exp/export_native_policy.py "$ftRun/final.pt" "$example" "$ftRun/serve" --device cuda \
+    --expect-student base --expect-action-head flat
+bash native/sample.sh --duel "$ftRun/serve/policy.pt" "$native12" "$ftRun/duel" 100 9410000 1024 8 6
+python exp/duel_report.py "$ftRun/duel/plan.json" --training "$a/plan.json" "$b/plan.json" \
+    --primary "$ftRun/duel"/primary-*.jsonl --opponent "$ftRun/duel"/opponent-*.jsonl \
+    --compare-run "$originalDuel" --turn-budget-ms 500
+```
+
+主指标是固定搜索 K16、斩杀 K64、换牌 4 次、计划复用下相对同一 R12a 的配对胜率差。和局不记胜，按种子统计区间。报告中的 500 ms 为事后超时判负，实际限时须在两组 `sample.sh` 的 `--duel` 前都加 `--turn-budget-ms 500`。同一输入的策略输出不变，价值头仍会影响换牌、根估值及非终局端点排序，已终局使用规则分。若需要分辨换牌影响，另用 `--mulligan-only --duel` 跑两臂，报告不传时限。换牌后双方均由 R12a 接管，不能直接相减推断叶估值贡献。
+
+**5 万局先只做配套蒸馏。** `dirs50` 为同批 9000000–9024999 的 13 个顺序目录（12 × 2,048 + 424 个种子，双座）。从同一 R12a 分别重训 t-base 和 t-flat，不接续 8,192 局末步。每臂 45,000 训、5,000 验，11,250 步，预热 562 步后余弦降至峰值的 1/10，归一化保留 R12a。两臂共 22,500 步，优先复用同配方已完成的参照。若 8,192 局价值对照通过，先在 5 万局末步复用前两段做相同的短微调，单组仍最多 1,843 步，单列为重复曝光。
+
+```bash
+python exp/distill_data.py --offline-dirs "${dirs50[@]}" --mask-hand-age --data-index "$idx50" --workers 4
+train50=(--offline-dirs "${dirs50[@]}" --data-index "$idx50" --collector "$r12a" --init-v3 "$r12a"
+         --student base --seed 42 --epochs 1 --batch-games 4 --no-dropout --mask-hand-age --lr 3e-6
+         --device cuda --bf16 --save-every 1000 --workers 3)
+python exp/train_distill.py "${train50[@]}" --out "$base50"
+python exp/train_distill.py "${train50[@]}" --out "$flat50" --action-head flat --branch-lr-scale 10
+python exp/distill_curve.py --run "base=$base50" --run "flat=$flat50"
+python exp/distill_probe.py "${val8[@]}" --collector "$r12a" --mask-hand-age --all \
+    --model "flat8=$flat8/final.pt" --model "flat50=$flat50/final.pt"
+python exp/distill_probe.py --offline-dirs "${dirs50[@]}" --data-index "$idx50" --device cuda \
+    --collector "$r12a" --mask-hand-age --all --model "base=$base50/final.pt" --model "flat=$flat50/final.pt"
+```
+
+跨规模用共同 820 局比较，扩量同时增加样本与更新次数。5 万局内用完整 5,000 局比较，t-flat 包含新增分支的 10 倍学习率。要分离动作结构和倍率，补不带倍率的 flat1，再按前文两次 `--only-change` 校验。中断只按原目录原参数追加 `--resume`。重要方向再补训练种子 43、44，复用相同普通验证和实战种子。以上为待测方案，未运行新模型或实战。
