@@ -1,10 +1,15 @@
+from itertools import chain
 import json
+import os
 from pathlib import Path
+import random
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
-from check_matchups import check
+from check_matchups import check, indexed_lines, offline_rollout_shards, read_shard
 
 
 class CheckMatchups(unittest.TestCase):
@@ -42,6 +47,110 @@ class CheckMatchups(unittest.TestCase):
         self.plan["Pairs"][0][0] = -1
         with self.assertRaisesRegex(ValueError, "Invalid match plan"):
             check(self.plan, map(json.dumps, self.games), 2)
+
+    def test_rollout_shards(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            raw, packed = root / "rollout-0.jsonl", root / "sibling-0.jsonl.zst"
+            for name in (raw, packed, root / "warm.jsonl", root / "rollout-1.jsonl.zst.tmp", root / "warm.jsonl.zst"):
+                name.touch()
+            self.assertEqual(offline_rollout_shards(root), [raw, packed])
+            packed.with_suffix("").touch()
+            with self.assertRaisesRegex(ValueError, "Both raw and compressed"):
+                offline_rollout_shards(root)
+
+    def test_zstd(self):
+        binary = Path(__file__).resolve().parents[1] / "native/build/check_matchups_zstd"
+        if not binary.exists():
+            self.skipTest("make -C native build/check_matchups_zstd")
+        try:
+            from compression import zstd
+        except ImportError:
+            from backports import zstd
+        with tempfile.TemporaryDirectory() as tmp:
+            plan, a, b = (Path(tmp) / name for name in ("plan.json", "a.jsonl", "b.jsonl.zst"))
+            plan.write_text(json.dumps(self.plan))
+            a.write_text("\n".join(map(json.dumps, self.games[::2])), encoding="utf-8-sig")
+            odd = self.games[1::2]
+            odd[0]["Extra"] = random.Random(3).randbytes(150000).hex()
+            raw = "\r\n".join(map(json.dumps, odd)).encode("utf-8-sig")
+            packed = subprocess.check_output([binary, "--pack"], input=raw)
+            self.assertEqual(zstd.decompress(packed), raw)
+            b.write_bytes(packed)
+
+            def run():
+                return subprocess.run([binary, plan, b, a, "--group-k", "2"], capture_output=True)
+
+            stats = check(self.plan, chain(read_shard(a), read_shard(b)), 2)
+            self.assertEqual(json.loads(run().stdout), stats)
+            for path, games in ((a, self.games[::2]), (b, odd)):
+                rows = list(indexed_lines(path))
+                self.assertEqual([json.loads(line) for _, line in rows], games)
+                for pos, line in reversed(rows):
+                    self.assertEqual(next(indexed_lines(path, pos)), (pos, line))
+            for corrupt in (b"", packed[:-1], packed[:-1] + bytes([packed[-1] ^ 1]),
+                            packed + b"x", zstd.compress(raw)):
+                b.write_bytes(corrupt)
+                result = run()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(result.stdout)
+                with self.assertRaises((ValueError, zstd.ZstdError)):
+                    list(read_shard(b))
+            b.write_bytes(packed[:rows[-1][0]])
+            self.assertNotEqual(run().returncode, 0)
+            with self.assertRaisesRegex(ValueError, "Expected 8 games"):
+                check(self.plan, chain(read_shard(a), read_shard(b)), 2)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux 采样管道")
+    def test_sample_zstd(self):
+        native = Path(__file__).resolve().parents[1] / "native"
+        binary = native / "build/check_matchups_zstd"
+        if not binary.exists():
+            self.skipTest("make -C native build/check_matchups_zstd")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build = root / "native/build"
+            (build / "cpp").mkdir(parents=True)
+            (build / binary.name).symlink_to(binary)
+            script = root / "native/sample.sh"
+            shutil.copy(native / "sample.sh", script)
+            (root / "plan.json").write_text(json.dumps(self.plan))
+            raw = root / "games.jsonl"
+            original = "".join(json.dumps(game) + "\n" for game in self.games[::2])
+            raw.write_text(original)
+
+            with raw.open("rb") as src, open("/dev/full", "wb") as full:
+                failed = subprocess.run([binary, "--pack"], stdin=src, stdout=full, stderr=subprocess.PIPE)
+                self.assertNotEqual(failed.returncode, 0)
+                self.assertIn(b"Write error", failed.stderr)
+            self.assertEqual(raw.read_text(), original)
+
+            def stub(name, code):
+                path = build / name
+                path.write_text("#!/bin/bash\nset -eu\n" + code)
+                path.chmod(0o755)
+
+            stub("matchups", "cat plan.json")
+            stub("policy_server", "echo READY 1; exec sleep 30")
+            stub("cpp/Experiment", """
+out=${!#}
+if [[ $out != out=/dev/fd/3 ]]; then exit 0; fi
+echo diagnostics
+cat games.jsonl > /dev/fd/3
+exit "$PRODUCER_EXIT"
+""")
+            for code in (0, 7):
+                run = root / str(code)
+                proc = subprocess.run(["bash", script, "--zstd", root / "plan.json", run,
+                                       "100", "42", "2", "1"], capture_output=True, timeout=10,
+                                      env=dict(os.environ, PRODUCER_EXIT=str(code)))
+                self.assertEqual(proc.returncode == 0, code == 0, proc.stderr)
+                self.assertEqual((run / "checked.json").exists(), code == 0)
+                self.assertEqual((run / "rollout-0.jsonl.zst").exists(), code == 0)
+                self.assertFalse((run / "rollout-0.jsonl").exists())
+                self.assertEqual(raw.read_text(), original)
+                if code:
+                    self.assertGreater((run / "rollout-0.jsonl.zst.tmp").stat().st_size, 0)
 
     def test_native_duels(self):
         binary = Path(__file__).resolve().parents[1] / "native/build/check_matchups"
