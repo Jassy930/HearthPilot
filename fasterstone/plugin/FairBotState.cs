@@ -1456,8 +1456,11 @@ public sealed class FairBotState
             for (int id = 0; id < copy.IdEntityDic.Capacity; id++)
             {
                 var card = copy.IdEntityDic.At(id);
-                if (card == null || !PayloadRules.IsStored(card)
-                    || !copy.IdEntityDic.TryGetValue(card[PayloadRules.Owner], out var host)) continue;
+                if (card == null || !PayloadRules.IsStored(card)) continue;
+                // 本人提交的备牌挂在控制器上，不能按普通随从的展示标签查找。
+                if (showCarried && card.Controller == copyChooser && IsUnderbellySlot(card))
+                    displayedPayloads.Add(id);
+                if (!copy.IdEntityDic.TryGetValue(card[PayloadRules.Owner], out var host)) continue;
                 bool own = showCarried && card.Controller.PlayerId == owner && host.Controller.PlayerId == owner;
                 if (!(host is Enchantment) && (card[PayloadRules.Policy] & (int)PayloadPolicy.ShowAll) != 0)
                 {
@@ -1482,12 +1485,15 @@ public sealed class FairBotState
             if (actor != null && !(actor is Enchantment)
                 && (actor.Zone?.Type == EngineZone.SETASIDE || actor[GameTag.ZONE] == (int)EngineZone.REMOVEDFROMGAME)
                 && (!exact || actor.Controller.PlayerId != owner && (actor[PayloadRules.Key] == PayloadRules.WeaponSpell
+                    || IsUnderbellySlot(actor)
                     || (actor[PayloadRules.Policy] & (int)(PayloadPolicy.ShowOwner | PayloadPolicy.ShowAll)) != 0
                         && !PayloadRules.SharedWith(actor, owner)))
                 && !offered.Contains(id) && !knownCrew.Contains(id) && !displayedPayloads.Contains(id)
                 && (SabberStoneCore.Actions.PayloadRules.IsStored(actor) || !visibleOffboard.Contains(id)))
                 privateActors.Add(id);
         }
+        static bool IsUnderbellySlot(IPlayable card) => card[PayloadRules.Owner] == card.Controller.Id
+            && card[PayloadRules.Key] == Cards.FromId(SabberStoneCore.Actions.DeckbuildingRules.Underbelly).AssetId;
         // Retain only the public queue membership, never original links or queue order.
         var retainedSlots = copyChooser.SetasideZone.Where(c => privateActors.Contains(c.Id)
             && copy.IdEntityDic.TryGetValue(c[SabberStoneCore.Actions.PayloadRules.Owner], out var host)
