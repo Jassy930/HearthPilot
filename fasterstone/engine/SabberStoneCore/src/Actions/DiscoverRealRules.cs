@@ -120,6 +120,8 @@ namespace SabberStoneCore.Actions
             var rejected = choice.Choices.Where(id => id != selected).ToArray();
             if (rejected.Length == 0) return;
             var watch = Enchantment.GetInstance(c, (IPlayable)source, c, Cards.FromId(source.Card.Id + "e"));
+            // 对手自动施法也会创建地图附魔。与从实局投影视角一致，保留附魔，隐藏手牌驻留和私选绑定。
+            if (c.Game.HistoryFacts.ProjectedAwayFrom(c.Id)) return;
             watch[WatchedEntity] = chosen.Id; watch[WatchedDefinition] = chosen.Card.AssetId;
             watch[WatchedTurn] = c.Game.Turn; watch[Residence] = ResidenceId(chosen, Zone.HAND);
             watch[RetainedFirst] = rejected[0];
