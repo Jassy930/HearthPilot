@@ -38,6 +38,7 @@ internal static partial class TurnValueExperiment
         Require(failures.Count == 0, "Hidden offer order changed " + string.Join(", ", failures));
         VerifyOfferTies();
         VerifyWatfinHandTies();
+        VerifyWatfinCopyCost();
         VerifyWatfinDeckTies();
         VerifyWatfinReshuffle();
         VerifyQueuedDiscover();
@@ -230,6 +231,95 @@ internal static partial class TurnValueExperiment
         static string Display(IPlayable card) => card.Card.Id + "/" + card.Cost;
     }
 
+    private static void VerifyWatfinCopyCost()
+    {
+        const string card = "CORE_CFM_670";
+        var pools = ExperimentMeta.Load("black-empire").Manifest;
+        foreach (int seat in new[] { 1, 2 })
+        {
+            // 恶魔猎手把减费原版和同费的 Watfin 变体洗回，牧师只看见两个相同的 8 费选项。
+            var priest = new List<string> { "TIME_432", "CATA_721", "CORE_EX1_010", "CORE_EX1_010", "CORE_CS2_189",
+                "CORE_CS2_189", "CORE_EX1_509", "CORE_EX1_509", "CORE_EX1_011", "CORE_GVG_114" };
+            var hunter = new List<string> { "JAIL_EVENT_100", "BE_566", "CATA_721", card, "CORE_CS2_189", "CORE_CS2_189",
+                "CORE_EX1_010", "CORE_EX1_010" };
+            if (seat == 1) hunter.Add("CORE_EX1_011");
+            hunter.Add("CORE_EX1_509");
+            var game = new Game(new GameConfig {
+                Player1HeroClass = seat == 1 ? CardClass.PRIEST : (CardClass)14,
+                Player2HeroClass = seat == 2 ? CardClass.PRIEST : (CardClass)14,
+                Player1Deck = (seat == 1 ? priest : hunter).Select(Cards.FromId).ToList(),
+                Player2Deck = (seat == 2 ? priest : hunter).Select(Cards.FromId).ToList(),
+                ReplayPools = pools, FormatType = FormatType.FT_STANDARD, RandomSeed = 41, StartPlayer = 1,
+                Shuffle = false, DrawWithRandom = false, SkipMulligan = true, History = true, Logging = false
+            });
+            game.StartGame();
+            var trace = FairTrace(game);
+            void Play(string id) => FairMove(game, trace, t => t is PlayCardTask && t.Source.Card.Id == id);
+            void Pick(int id) => FairMove(game, trace, t => t is ChooseTask c && c.Choices.Contains(id));
+            void End() => FairMove(game, trace, t => t is EndTurnTask);
+            if (seat == 1) { Play("CORE_EX1_010"); End(); }
+            End();
+            if (seat == 2) Play("GAME_005");
+            Play("CORE_EX1_010"); End();
+            game.SetRandomSeed(1);
+            Play("JAIL_EVENT_100");
+            int variant = game.CurrentPlayer.Choice.Choices.Single(id => game.IdEntityDic[id].Card.Id == WatfinAnswer);
+            Pick(variant);
+            var own = FairChoiceTemplate(game, 3 - seat, trace).Instantiate(3).FingerprintGame.IdEntityDic[variant];
+            var token = SrbEncode(game, trace, 3 - seat).State.Tokens.Last(t => t.Zone == 3);
+            Require(own.Card.Id == card && own.Card.Cost == 8 && own.Cost == 8 && token.CardId == card &&
+                token.Attrs[0] == AutoScaled(8), "The player's own known Watfin discount was masked.");
+            for (int i = 0; i < 6; i++) End();
+            int original = game.CurrentPlayer.HandZone.Single(c => c.Card.Id == card).Id;
+            Play("BE_566"); Pick(original);
+            Play("CATA_721");
+            var start = game;
+            var prefix = trace;
+            Require(Run(3).SequenceEqual(Run(5)), $"TIME_432/{seat}: hidden reset cost changed search inputs.");
+
+            List<string> Run(int shuffle)
+            {
+                game = start.CloneExact(history: true);
+                trace = prefix.ForkReplay();
+                game.SetRandomSeed(shuffle);
+                Pick(variant);
+                var deck = game.CurrentPlayer.DeckZone;
+                Require(deck.Count == 2 && deck[0].Id == (shuffle == 3 ? original : variant) &&
+                    deck.All(c => c.Cost == 8 && AutoCardId(c) == card), "Expected opposite orders of two 8-cost copies.");
+                End(); Play("TIME_432");
+                Pick(game.CurrentPlayer.Choice.Choices.Single());
+                var (state, history) = SrbEncode(game, trace, seat);
+                var tokens = state.Tokens.Where(t => t.Zone == 8).ToArray();
+                Require(tokens.Length == 2 && tokens.All(t => t.CardId == card && t.CompIds == null) &&
+                    tokens[0].Attrs.SequenceEqual(tokens[1].Attrs), "The enemy copies must look identical.");
+                var rows = new List<string> { JsonSerializer.Serialize(state, AutoJson), JsonSerializer.Serialize(history, AutoJson) };
+                var legal = Legal(game, trace.Steps.Count);
+                RecordChoiceSearch(game, trace.ForkReplay(), legal, rows, prefer: "CATA_721", preferTarget: card);
+                int id = AutoChoiceTasks(legal).Cast<ChooseTask>().First().Choices.Single();
+                var root = FairChoiceTemplate(Game.LoadSnapshotWithPools(game.SaveSnapshot(), pools), seat, trace).Instantiate(1);
+                Require(root.FingerprintGame.CurrentPlayer.Choice.Choices.All(i => root.FingerprintGame.IdEntityDic[i].Cost == 8),
+                    "Projecting the opponent's offers changed the displayed price.");
+                var copied = root.ApplyLegal(BotAction.From(ChooseTask.Pick(game.CurrentPlayer, id)));
+                var held = copied.FingerprintGame.CurrentPlayer.HandZone.Last();
+                var play = AutoSearchTasks(copied).First(t => t.Source?.Card.Id == "CATA_721");
+                var pending = copied.ApplyLegal(BotAction.From(play));
+                var pick = AutoSearchTasks(pending).Cast<ChooseTask>().Single(t => t.Choices.Contains(held.Id));
+                var drawn = pending.ApplyLegal(BotAction.From(pick)).FingerprintGame.CurrentPlayer.HandZone.Last();
+                Require(held.Cost == 8 && drawn.Card.Id == card && drawn.Cost == 9, "The simulated copy inherited a hidden base cost.");
+
+                Pick(id);
+                var real = game.CurrentPlayer.HandZone.Last();
+                Require(real.Cost == 8, "The real copy lost its current cost.");
+                Play("CATA_721");
+                game.SetRandomSeed(1);
+                Pick(real.Id);
+                var result = game.CurrentPlayer.HandZone.Last();
+                Require(AutoCardId(result) == card && result.Cost == (shuffle == 3 ? 9 : 8), "Projection changed the real reset cost.");
+                return rows;
+            }
+        }
+    }
+
     private static void VerifyWatfinHandTies()
     {
         foreach (int seat in new[] { 1, 2 })
@@ -283,7 +373,9 @@ internal static partial class TurnValueExperiment
                 var picks = AutoChoiceTasks(legal).Cast<ChooseTask>().Select(t => t.Choices.Single()).ToArray();
                 var copy = FairChoiceTemplate(Game.LoadSnapshot(game.SaveSnapshot()), seat, trace).Instantiate(3);
                 Require(picks.SequenceEqual(reverse ? raw.AsEnumerable().Reverse() : raw) &&
-                    AutoSearchTasks(copy).Cast<ChooseTask>().Select(t => t.Choices.Single()).SequenceEqual(picks),
+                    AutoSearchTasks(copy).Cast<ChooseTask>().Select(t => t.Choices.Single()).SequenceEqual(picks) &&
+                    picks.All(id => copy.FingerprintGame.IdEntityDic[id].Card.ATK == game.IdEntityDic[id].Card.ATK &&
+                        copy.FingerprintGame.IdEntityDic[id].Card.Health == game.IdEntityDic[id].Card.Health),
                     "A projected action moved away from its displayed variant.");
                 var rows = new List<string> { JsonSerializer.Serialize(state, AutoJson), JsonSerializer.Serialize(history, AutoJson) };
                 RecordChoiceSearch(game, trace, legal, rows);
@@ -566,12 +658,13 @@ internal static partial class TurnValueExperiment
     }
 
     private static void RecordChoiceSearch(Game game, AutoMatchTrace trace, List<PlayerTask> legal, List<string> rows,
-        ImportedDeck deck = null, string prefer = null)
+        ImportedDeck deck = null, string prefer = null, string preferTarget = null)
     {
         var evaluator = new BeamVerifyEvaluator {
             Prior = (st, h, a) => {
                 Record(st, h);
                 rows.Add(JsonSerializer.Serialize(a, AutoJson));
+                if (preferTarget != null && a.TargetCardId == preferTarget) return 20;
                 return prefer != null && a.SourceCardId == prefer ? 10 : 0;
             },
             Value = (st, h) => { Record(st, h); return 0; }
