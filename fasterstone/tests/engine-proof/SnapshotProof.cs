@@ -55,9 +55,7 @@ internal static class SnapshotProof
     }
     private static void Step(Game game, PlayerTask task)
     {
-        Check(game.Process(task), "action rejected");
-        if (game.Step == SabberStoneCore.Enums.Step.BEGIN_MULLIGAN && game.Player1.MulliganState == Mulligan.DONE &&
-            game.Player2.MulliganState == Mulligan.DONE) game.MainBegin();
+        Check(Simulation.Process(game, task), "action rejected");
     }
     private static void Future(Game game, int count = 8, PolicyRandom policy = null)
     {
@@ -264,14 +262,61 @@ internal static class SnapshotProof
 
     internal static void Child(string directory)
     {
-        foreach (string file in Directory.GetFiles(directory, "*.snapshot").OrderBy(f => f, StringComparer.Ordinal))
+        string[] files = Directory.GetFiles(directory, "*.snapshot");
+        Check(files.Length > 0, "no snapshots to verify");
+        foreach (string file in files.OrderBy(f => f, StringComparer.Ordinal))
         {
             byte[] data = File.ReadAllBytes(file);
             var game = Game.LoadSnapshot(data);
-            Check(data.SequenceEqual(game.SaveSnapshot()), "fresh process byte stability");
-            Check(ContinueHash(game) == File.ReadAllText(file + ".hash"), "fresh process future parity");
+            Check(data.SequenceEqual(game.SaveSnapshot()), "fresh process byte stability: " + file);
+            Check(ContinueHash(game) == File.ReadAllText(file + ".hash"), "fresh process future parity: " + file);
         }
         Console.WriteLine("PASS snapshot fresh-process load/continue");
+    }
+
+    private static void WriteCase(Game game, string file)
+    {
+        File.WriteAllBytes(file, game.SaveSnapshot());
+        File.WriteAllText(file + ".hash", ContinueHash(Game.LoadSnapshot(File.ReadAllBytes(file))));
+    }
+
+    private static void WriteChoices(string directory)
+    {
+        var game = Fixture("ICC_828");
+        Step(game, PlayCardTask.Any(game.Player1, game.Player1.HandZone.Last()));
+        game.Player1.UsedMana = 0;
+        Step(game, HeroPowerTask.Any(game.Player1));
+        int index = 0;
+        while (true)
+        {
+            WriteCase(game, Path.Combine(directory, index++ + ".snapshot"));
+            if (game.Player1.Choice == null) break;
+            Step(game, ChooseTask.Pick(game.Player1, game.Player1.Choice.Choices[0]));
+        }
+        game = Fixture("TRL_096");
+        Step(game, PlayCardTask.Any(game.Player1, game.Player1.HandZone.Last()));
+        Step(game, ChooseTask.Pick(game.Player1, game.Player1.Choice.Choices[0]));
+        WriteCase(game, Path.Combine(directory, "griftah.snapshot"));
+    }
+
+    internal static void Export(string directory)
+    {
+        Check(!Directory.Exists(directory), "export requires a new directory");
+        Directory.CreateDirectory(directory);
+        WriteChoices(directory);
+        foreach (string suite in new[] { "death-knight-v1", "offline-standard-pools-v1" })
+        {
+            string[] decks = Simulation.DeckIds(suite);
+            for (int i = 0; i < decks.Length; i++)
+            {
+                int seed = 9151217 + i;
+                var game = Simulation.Create(new GameRecord { Suite = suite, Player = decks[i],
+                    Opponent = decks[(i + 1) % decks.Length], Seed = seed });
+                WriteCase(game, Path.Combine(directory, decks[i] + "-mulligan.snapshot"));
+                Future(game, 24, new PolicyRandom((ulong)seed));
+                WriteCase(game, Path.Combine(directory, decks[i] + "-play.snapshot"));
+            }
+        }
     }
 
     private static void FreshProcess()
@@ -280,25 +325,7 @@ internal static class SnapshotProof
         Directory.CreateDirectory(directory);
         try
         {
-            var game = Fixture("ICC_828");
-            Step(game, PlayCardTask.Any(game.Player1, game.Player1.HandZone.Last()));
-            game.Player1.UsedMana = 0;
-            Step(game, HeroPowerTask.Any(game.Player1));
-            int index = 0;
-            while (true)
-            {
-                string file = Path.Combine(directory, index++ + ".snapshot");
-                File.WriteAllBytes(file, game.SaveSnapshot());
-                File.WriteAllText(file + ".hash", ContinueHash(Game.LoadSnapshot(File.ReadAllBytes(file))));
-                if (game.Player1.Choice == null) break;
-                Step(game, ChooseTask.Pick(game.Player1, game.Player1.Choice.Choices[0]));
-            }
-            game = Fixture("TRL_096");
-            Step(game, PlayCardTask.Any(game.Player1, game.Player1.HandZone.Last()));
-            Step(game, ChooseTask.Pick(game.Player1, game.Player1.Choice.Choices[0]));
-            string continuationFile = Path.Combine(directory, "griftah.snapshot");
-            File.WriteAllBytes(continuationFile, game.SaveSnapshot());
-            File.WriteAllText(continuationFile + ".hash", ContinueHash(Game.LoadSnapshot(File.ReadAllBytes(continuationFile))));
+            WriteChoices(directory);
             var start = new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath) { RedirectStandardOutput = true, RedirectStandardError = true };
             if (Path.GetFileNameWithoutExtension(Environment.ProcessPath) == "dotnet") start.ArgumentList.Add(Assembly.GetExecutingAssembly().Location);
             start.ArgumentList.Add("--snapshot-child");
@@ -307,6 +334,7 @@ internal static class SnapshotProof
             string output = child.StandardOutput.ReadToEnd(), error = child.StandardError.ReadToEnd();
             Check(child.WaitForExit(30000) && child.ExitCode == 0, "fresh process: " + output + error);
             Console.Write(output);
+            Console.Error.Write(error);
         }
         finally { Directory.Delete(directory, true); }
     }

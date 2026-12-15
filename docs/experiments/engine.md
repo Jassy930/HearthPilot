@@ -180,6 +180,28 @@ done
 
 `f7ae273` 的亡语只判断持续治疗转伤，满血时一次性转伤把 (3+2)×2 点结算给己方，又把 10 点当作溢出打给对手，退出 134。基于 `ca1304a` 共用治疗入口的转伤判定，仍在治疗入口消耗附魔。使用同一测试程序集，首次击杀造成己方 10、对手 0。将己方受伤设为 1 后再次击杀，恢复 1 点、对手受 9 点。另跑 `--spell-healing-only`、`--converted-healing-fatigue-only`、`--b13-only`、`--imp-losion-only`、`--split-spell-multipliers-only`、`--snapshot-schema-ids-only`。七组退出 0，标准错误为空。B13 的客户端卡牌导出核对因缺数据跳过，未计为通过。原生版待集成。
 
+## 2026-12-15 · 跨程序快照、挂起的发现与续打
+
+14:13:45–14:19:38，在 dt 用 nice 18 单核验证，基于 `96ae4c4`，另用 `69465e8` 两版作原始对照。无模型、无私有导出。沿用内置 `offline-standard/2` 及 `match-random/1`。新增 `--snapshot-export` 只向新目录写入，原跨进程用例保留种子 91、各 30 张 `CS2_231` 的 Wild 对局，保存 `ICC_828` 三个阶段和 `TRL_096` 的中间选择。再按 `Simulation.DeckIds` 的顺序，死亡骑士三套和标准随机池法师、圣骑士两套在各自组内循环对阵下一套，种子为 9151217 加组内下标。开启历史和换牌。分别在换牌及同种子策略执行 24 步后保存，各步核对原局、精确克隆与恢复版的合法动作、状态、随机数和历史。每份另按原策略种子 67 续打最多 8 步，比较状态、历史、随机数的合并指纹。
+
+- 旧 `--snapshot-child` 对空目录退出 0 并报告通过。新入口拒绝空目录、篡改续打指纹的副本和重复使用导出目录，三项均按相应报错退出 134。跨进程检查转发成功子进程的标准错误，便于检测反射缺失。
+- 首次导出在 `pool-pilot-mage-v1` 对圣骑士、种子 9151217 的换牌快照续打失败。第 3 步打出 `CATA_484`，第 4 步回答 `client/CATA_484/v1` 选择 69。原局和恢复局直接 `Game.Process` 均拒绝挂起效果的答案，已有的 `Simulation.Process` 转发给 `TryAnswer` 后均可继续。快照测试改为调用同一入口，换牌后的 `MainBegin` 也由该入口处理。
+- 在 `69465e8` 同一核心上，用新测试入口生成 14 份共 1,990,309 字节的快照，原普通版与原 C++ 均有 13 份逐字节重存并续打成功，法师换牌例均在动作被拒时失败，分别退出 134 和 1。修后的普通版在这份核心和 `96ae4c4` 核心上各通过 14/14。后者另过原短测 45 次往返、120 步续打、15 个拒绝用例以及快照编号检查，标准错误为空。
+- 跨核心版本的快照即使类型指纹相同，也因模块版本标识不同而被 `69465e8` 原生版拒绝。没有放宽快照格式、引擎标识、牌池或历史核验。两端必须使用同一份核心程序集作为构建输入。修复后 C++ 导出和双向验证待主线重编。
+
+`native/check_offline.sh` 在临时目录分别导出，再互换读取、核对重存字节和续打指纹，最后递归对比两目录。可在 `fasterstone` 下单独执行以下部分，`BIN` 指向同一次生成的独立包程序目录。全量脚本另会检查原生程序的标准错误。
+
+```bash
+set -eu
+work=$(mktemp -d)
+proof=tests/engine-proof/bin/Release/net10.0/EngineProof.dll
+dotnet "$proof" --snapshot-export "$work/ref"
+"$BIN/EngineProof" --snapshot-export "$work/native"
+"$BIN/EngineProof" --snapshot-child "$work/ref"
+dotnet "$proof" --snapshot-child "$work/native"
+diff -qr "$work/ref" "$work/native"
+```
+
 ## 2026-12-15 · 新种子、跨版本重放与克隆续打
 
 本节两版都是修复前的 `69465e8`，分别为 .NET 10 Release 和独立 C++20 包，在同一台 dt 上以 nice 15 运行，最多两个逻辑核。使用 HsSim 随机策略，无神经网络或对战日志输入。牌池为内置 `offline-standard/2`，匹配随机池 `match-random/1`。结果独立于原有 2,250 局与 339 组验收。
