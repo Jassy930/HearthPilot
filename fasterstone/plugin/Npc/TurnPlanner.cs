@@ -558,8 +558,8 @@ internal sealed class TurnBeam : INodeJob
             bool positional = known && (keepPosition || (PlacementFlags(card) & (StaticPosition | Outcast)) != 0);
             var cacheKey = (id, positional);
             if (signatures.TryGetValue(cacheKey, out var cached)) return cached;
-            // Definitions that appear only once cannot match another visible entity's signature.
-            if (!known || !useTextForAll && scratch.DefinitionCounts[card.CardInternId] == 1)
+            // 同名手牌中被单独绑定的副本可能触发额外选择或弃牌。
+            if (!known || !useTextForAll && scratch.DefinitionCounts[card.CardInternId] == 1 || f.IsBoundHand(card))
                 cached = ++nextSignature;
             else
             {
