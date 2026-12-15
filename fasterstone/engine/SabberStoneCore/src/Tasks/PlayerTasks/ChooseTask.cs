@@ -54,7 +54,7 @@ namespace SabberStoneCore.Tasks.PlayerTasks
 			switch (choice.ChoiceType)
 			{
 				case ChoiceType.MULLIGAN:
-					Generic.ChoiceMulligan.Invoke(Controller, Choices);
+					if (!Generic.ChoiceMulligan.Invoke(Controller, Choices)) return false;
 					if (Controller.Game.History)
 						Controller.Game.PowerHistory.Add(PowerHistoryBuilder.BlockStart(BlockType.TRIGGER, Controller.Id, "", 7, 0, effectIndex: -1));
 					Controller.MulliganState = Enums.Mulligan.DONE;
