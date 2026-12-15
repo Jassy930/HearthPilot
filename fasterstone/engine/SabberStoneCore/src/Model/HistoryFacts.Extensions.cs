@@ -263,10 +263,9 @@ namespace SabberStoneCore.Model
     {
         internal void Discarded(IPlayable e)
         {
-            if (Store.IsProjected && e is Unknown)
-                throw new NotSupportedException("Private historical card definition is unavailable in a fair view.");
+            bool hidden=Store.IsProjected && e is Unknown;
             Store.Append(new CardDiscardedFact(Seq,Turn,e.Controller.Id,Active,
-                e.Id,Store.Definition(e.Card),e.Card,Original(e)));
+                e.Id,hidden?null:Store.Definition(e.Card),hidden?null:e.Card,hidden?null:Original(e)));
         }
         private Minion _rebornSource,_rebornEntity;
         internal IDisposable Rebirth(Minion source,Minion returned)
