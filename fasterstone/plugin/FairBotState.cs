@@ -1499,14 +1499,14 @@ public sealed class FairBotState
             ? new[] { copy.Player1, copy.Player2 }.ToDictionary(p => p.PlayerId, p => new HashSet<int>(p.DeckZone.Select(c => c.Id)))
             : null;
 #if ENGINE_SOURCE
-        var preparedSample = template ? samplingLedger?.Prepare(source, chooser) : null;
+        var preparedSample = samplingLedger?.Prepare(source, chooser);
         Dictionary<string, int> fixedKnown = null, fixedOriginals = null;
         List<string> fixedRetained = null;
-        if (preparedSample != null)
+        if (template && preparedSample != null)
         {
             fixedOriginals = new Dictionary<string, int>(StringComparer.Ordinal);
             fixedRetained = new List<string>();
-            var candidate = preparedSample.Replay(artificialSeed, fixedRetained, fixedOriginals, out bool randomized);
+            var candidate = preparedSample.Replay(artificialSeed, fixedRetained, fixedOriginals, out bool randomized, out _);
             if (!randomized) fixedKnown = candidate;
         }
         var fixedKnowledge = fixedKnown == null ? null :
@@ -1554,19 +1554,20 @@ public sealed class FairBotState
         {
 #if ENGINE_SOURCE
             var known = fixedKnown ?? new Dictionary<string, int>(StringComparer.Ordinal);
+            var sampled = known;
             var originals = fixedKnown == null ? new Dictionary<string, int>(StringComparer.Ordinal) : fixedOriginals;
             var retained = fixedKnown == null ? new List<string>() : fixedRetained;
             if (!exact && options?.ExplicitOwnDeck != null)
                 foreach (var pair in options.ExplicitOwnDeck) known.Add(pair.Key, pair.Value);
-            else if (fixedKnown == null && samplingLedger != null)
-                known = preparedSample != null ? preparedSample.Replay(seed, retained, originals, out _)
-                    : samplingLedger.Sample(source, chooser, seed, retained, originals);
+            else if (fixedKnown == null && preparedSample != null)
+                sampled = preparedSample.Replay(seed, retained, originals, out _, out known);
             bool sharedOriginals = fixedKnown != null;
             var worldChooser = world.Player1.PlayerId == owner ? world.Player1 : world.Player2;
             // Sampled own-deck slots carry the bot's belief of their origin.
             var sampledOrigins = new Dictionary<int, bool>();
 #else
             var known = new Dictionary<string, int>(StringComparer.Ordinal);
+            var sampled = known;
             var originals = new Dictionary<string, int>(StringComparer.Ordinal);
 #endif
             // The ledger's slot origins apply whenever it ran; only MaterializeOwnDeckTriggers turns samples into cards.
@@ -1575,7 +1576,7 @@ public sealed class FairBotState
             {
                 var bot = world.Player1.PlayerId == owner ? world.Player1 : world.Player2;
                 // Assign a sampled multiset to canonical slots, never a live card's identity or deck position.
-                var remaining = new SortedDictionary<string, int>(known, StringComparer.Ordinal);
+                var remaining = new SortedDictionary<string, int>(sampled, StringComparer.Ordinal);
                 var deck = bot.DeckZone;
                 var slots = new List<(int Id, int Position)>(deck.Count);
                 for (int position = 0; position < deck.Count; position++)
@@ -2347,7 +2348,7 @@ public sealed class FairBotState
         foreach (var packet in packets)
             if (packet is SabberStoneCore.Kettle.PowerHistoryBlockStart { BlockType: BlockType.POWER } power &&
                 power.Source == source)
-                added += OwnDeckLedger.CopiedSlots(packets, power, player.PlayerId).Count();
+                added += OwnDeckLedger.GeneratedSlots(packets, power, player.PlayerId).Count();
         if (added == 0) return known;
         var copies = OwnDeckLedger.KnownCopies(ownDeckKnowledge.SelectMany(p => Enumerable.Repeat(p.Key, p.Value)),
             size, added, OwnDeckLedger.CopyKind(dbf));
@@ -2629,7 +2630,7 @@ public sealed class FairBotState
         int dbf = deckRoots != null && action.Type == PlayerTaskType.PLAY_CARD &&
             game.IdEntityDic.TryGetValue(action.Source, out var played) ? played.Card.AssetId : 0;
         int nab = dbf == 125571 ? action.Source : 0;
-        bool observe = opaqueQuestRewards.Count != 0 || nab != 0 || OwnDeckLedger.IsSpellCopy(dbf);
+        bool observe = opaqueQuestRewards.Count != 0 || nab != 0 || dbf == 116495 || OwnDeckLedger.IsSpellCopy(dbf);
         consume = consume && !game._hasLazyChildren && (allowEndTurn || action.Type != PlayerTaskType.END_TURN) && RewindKeep == null && !observe
             && (game.PowerHistory == null || !game.PowerHistory.CapturesPackets);
         var clone = consume ? game : observe ? game.CloneExact(history: true) :
@@ -2726,6 +2727,11 @@ public sealed class FairBotState
 #if ENGINE_SOURCE
         if (offers != null || nab != 0) known = AfterReturns(player, cursor, offers, nab, known);
         if (OwnDeckLedger.IsSpellCopy(dbf)) known = AfterSpellCopies(player, action.Source, dbf, Bot.DeckZone.Count, known);
+        if (dbf == 116495 && clone.PowerHistory.Full.Any(entry =>
+            entry is SabberStoneCore.Kettle.PowerHistoryBlockStart { BlockType: BlockType.POWER } power && power.Source == action.Source))
+            known = new SortedOwnDeckKnowledge((known ?? ownDeckKnowledge)
+                .Where(pair => Cards.FromId(pair.Key).Class != CardClass.NEUTRAL)
+                .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal));
 #endif
         var result = WithDeckKnowledge(clone, known);
 #if ENGINE_SOURCE
