@@ -23,11 +23,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--worker", type=Path, default=auto.DEFAULT_WORKER)
     parser.add_argument("--native-server", type=Path, help="以自身的 CPU 对局完成导出，再用原生 CUDA 服务采样")
+    parser.add_argument("--full-search", action="store_true", help="正式分片采用 K16、斩杀 K64、换牌抽样 4 次")
+    parser.add_argument("--workers", type=int, default=1, help="正式分片的并行对局数")
     parser.add_argument("--plan", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--seed", type=int, default=42)
     parser.set_defaults(device="cpu", dotnet=auto.DEFAULT_DOTNET, port=0, bf16=False, compile=False)
     args = parser.parse_args()
+    if args.workers < 1:
+        parser.error("Expected positive --workers")
     out = args.out.resolve()
     plan = args.plan.read_text(encoding="utf-8")
     vocab = public_vocab()
@@ -39,9 +43,12 @@ def main():
     rollout = out / "rollout-0.jsonl"
 
     def play(port, path, **options):
+        full = args.full_search and path == rollout
+        workers = args.workers if path == rollout else 1
         command = auto.worker_command(args, "autostone-rollout", model=f"gpu:127.0.0.1:{port}/0",
-                                      opp_model="self", matchups=out / "plan.json", workers=1, group_k=1,
-                                      search_mode="gumbel", rollout_k=2, lethal_k=2, lethal_ms=0, mull_draws=1,
+                                      opp_model="self", matchups=out / "plan.json", workers=workers, group_k=1,
+                                      search_mode="gumbel", rollout_k=16 if full else 2, lethal_k=64 if full else 2,
+                                      lethal_ms=0, mull_draws=4 if full else 1,
                                       include_privileged=0, out=path, **options)
         result = auto.run_worker(command)
         if result["errors"]:
