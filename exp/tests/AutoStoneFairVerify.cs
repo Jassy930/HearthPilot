@@ -13,6 +13,7 @@ internal static partial class TurnValueExperiment
         FairStartOfGame();
         FairHiddenShuffle();
         FairHandBinding();
+        FairMapBinding();
         FairOpponentPlays();
         FairImportedHistory();
         FairDeckChanges();
@@ -186,6 +187,31 @@ internal static partial class TurnValueExperiment
         var recorded = trace.Steps.Last();
         Require(recorded.OppHandIds.Length == before + 2 && recorded.State.Tokens.All(t => t.CardId != binding),
             "Opponent hand labels must stay separate from policy inputs.");
+    }
+
+    private static void FairMapBinding()
+    {
+        foreach (var (id, hero) in new[] { ("TLC_435", CardClass.DEATHKNIGHT), ("TLC_442", CardClass.PALADIN),
+                                           ("TLC_900", CardClass.DEMONHUNTER) })
+        {
+            var game = FairFixture(hero);
+            var p = game.CurrentPlayer;
+            p.BaseMana = 10;
+            var map = Add(p, id, Zone.HAND);
+            var trace = FairTrace(game);
+            FairMove(game, trace, t => t.Source == map);
+            Require(p.Choice?.Choices.Count >= 2, $"{id}: expected a discovery.");
+            int chosen = p.Choice.Choices[1];
+            FairMove(game, trace, t => t is ChooseTask choice && choice.Choices.Contains(chosen));
+            var effect = p.AppliedEnchantments.Single(e => e.Card.Id == id + "e");
+            var own = SrbEncode(game, trace, 1).State.Tokens.Single(t => t.CardId == id + "e");
+            Require(p.HandZone.Last().Id == chosen && effect[GameTag.TAG_SCRIPT_DATA_NUM_1] == chosen &&
+                effect[GameTag.TAG_SCRIPT_DATA_NUM_2] > 0 && own.Zone == 6 &&
+                own.Attrs[8] == AutoSignedLog(p.HandZone.Count) && own.Attrs[9] == 0,
+                $"{id}: expected only the selected hand position.");
+            Require(SrbEncode(game, trace, 2).State.Tokens.All(t => t.CardId != id + "e"),
+                $"{id}: private choice exposed to opponent.");
+        }
     }
 
     private static void FairOpponentPlays()
