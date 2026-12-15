@@ -91,6 +91,10 @@ struct Reader {
             read(r.ev_tgt, n);
             r.ev_meta.resize(n * 5);
         } else {
+            r.ev_src.clear();
+            r.ev_tgt.clear();
+            r.ev_meta.clear();
+            r.ev_delta.clear();
             for (int i = 0; i < n * 2; ++i) count(masks.vocab);
         }
         bool eot = input == Input::endpoint;
@@ -147,6 +151,7 @@ struct Reader {
     }
 
     void state(Row& r, Input input) {
+        r.output.clear();
         take(r.dense.data(), r.dense.size());
         for (float value : r.dense)
             if (!std::isfinite(value)) throw std::invalid_argument("Non-finite dense feature");
@@ -197,7 +202,13 @@ struct Reader {
         r.attrs.resize(kept * 44);
         r.components.resize(kept * 6);
         r.roles.resize(kept * 6);
-        if (input != Input::policy) return;
+        if (input != Input::policy) {
+            // 同一连接会交替发策略和估值，旧动作不能进入下一次合批。
+            r.info.clear();
+            r.cards.clear();
+            r.flags.clear();
+            return;
+        }
         int actions = count(max_frame / 34);
         read(r.info, actions * 5);
         read(r.cards, actions * 2);
@@ -214,9 +225,18 @@ struct Reader {
 };
 
 struct Request {
+private:
+    // 连接独占缓冲区，较小的后续批次只暴露本次有效的前缀。
+    std::vector<Row> storage;
+
+public:
     int op = 0;
-    std::vector<Row> rows;
+    std::span<Row> rows;
     std::vector<float> grouped;
+
+    Request() = default;
+    Request(const Request&) = delete;
+    Request& operator=(const Request&) = delete;
 
     void decode(std::span<const char> bytes, const Masks& masks) {
         Reader reader{bytes, masks};
@@ -227,8 +247,8 @@ struct Request {
             throw std::invalid_argument("Invalid inference opcode or count");
         int count = (op == 1 || op >= 4) ? n + 1 : n;
         if (reader.bytes.size() < 528u * count) throw std::invalid_argument("Missing state data");
-        rows.clear();
-        rows.resize(count);
+        if (storage.size() < size_t(count)) storage.resize(count);
+        rows = std::span(storage).first(count);
         for (int i = 0; i < count; ++i) {
             auto input = op >= 4 ? (i ? Input::endpoint : Input::root)
                                  : (op == 2 ? Input::value : Input::policy);
