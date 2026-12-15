@@ -2212,17 +2212,14 @@ namespace SabberStoneCore.CardSets.Standard
 			// --------------------------------------------------------
 			// Text: Each player transforms a random minion in their hand into a Demon.
 			// --------------------------------------------------------
+			static ISimpleTask TransformHand(EntityType hand) => ComplexTask.Create(
+				new IncludeTask(hand),
+				new FilterStackTask(SelfCondition.IsMinion),
+				new RandomTask(1, EntityType.STACK),
+				new ChangeEntityTask(EntityType.STACK, CardType.MINION, race: Race.DEMON));
 			cards.Add("BOT_913", new CardDef(new Power
 			{
-				PowerTask = ComplexTask.Create(
-					new IncludeTask(EntityType.HAND),
-					new FilterStackTask(SelfCondition.IsMinion),
-					new RandomTask(1, EntityType.STACK),
-					new ChangeEntityTask(EntityType.STACK, CardType.MINION, race: Race.DEMON),
-					new IncludeTask(EntityType.OP_HAND),
-					new FilterStackTask(SelfCondition.IsMinion),
-					new RandomTask(1, EntityType.STACK),
-					new ChangeEntityTask(EntityType.STACK, CardType.MINION, race: Race.DEMON))
+				PowerTask = ComplexTask.Create(TransformHand(EntityType.HAND), TransformHand(EntityType.OP_HAND))
 			}));
 
 		}
