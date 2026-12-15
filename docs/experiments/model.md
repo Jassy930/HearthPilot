@@ -1493,3 +1493,76 @@ for name in control bounded; do
 done
 "$py" exp/distill_curve.py --run "control=$out/control" --run "bounded=$out/bounded"
 ```
+
+## 搜索只记一次访问且当回合获胜的动作
+
+2026-12-16 北京时间 00:25–00:44，`model/multideck@56b70aa` 加本节改动。参照 `native-sampling@83ee687` 的搜索和迁移训练代码，在独立副本对接。dt 仅用逻辑核 23、nice 18、内存上限 1800 MiB、无交换、无 CUDA。读取第三批 `a866812` 引擎、`29541b1` 服务、37.2.2 Top100、冻结 R12a、K16/K64、换牌 4、温度 1、无计划复用的双座轨迹。第三批有展示手牌后的分支泄漏和深度 16 截断问题，仅用于诊断。尚未在修复后的新批训练或对战。
+
+### 为什么先改策略监督
+
+[搜索](../../exp/AutoStoneSearch.cs) 遇到满足条件的模拟胜局可提前返回。终局胜负直接计 ±1000000，和棋 0，非终局才使用叶估值。写出时 Q 截在 ±12，未访也有填充值。单访不代表只尝试生成了一个分支。第三批普通验证中，按己方第 3 个回合末计，A′ 和 readquery 相对 R12a 的对数损失分别下降 .00770 和 .00760，但换座后同一持牌方胜负不同的 406 对中，胜局排在前面的比例分别为 .70936、.70443，R12a 为 .71429。这些位置无法代表同根不同模拟叶的排序，暂不重复已有的纯价值头微调。
+
+[冻结先验重建](../../exp/train_autostone.py) 在屏蔽手牌年龄时重算根价值。若唯一一次访问落在 Q=12 的动作，且其先验概率大于 1e−5，未访动作采用根概率和 sigmoid(12) 的均值。默认参数下，该动作相对未访动作的对数赔率只增加 `2.75 × (sigmoid(12) − sigmoid(根价值))`。根已经明显偏胜时，走完胜路的首步几乎得不到额外监督。更低先验时，原代码以根概率作回退。
+
+[训练选项](../../exp/train_distill.py) `--single-win-odds 2` 只在有搜索监督的多动作行生效。要求总访问数和实选动作的访问数都恰为 1、实选 Q 恰为 12、决策方实际获胜且决策回合等于整局结束回合。用已有的胜负和剩余回合标签判定，启用时先检查决策回合与状态一致且未超过终局。原目标给实选概率 p，改为 2p/(1+p)，其余各项除以 1+p。未访动作保留相对概率，填充仍为零。此项只用于训练交叉熵，默认值 1 沿用原路径，训练 KL、验证、教师、价值目标和导出图均不变。共享主干更新仍可能影响实际价值预测。设置随断点和最终权重记录，不能中途互换，不能和改判行加权同时启用。
+
+### 冻结模型抽查
+
+按索引的训练切分取下表闭区间，剔除末位 0 的普通验证种子。FP32 逐局重算 R12a，分母为有访多动作决策。表中最后三列是符合上述所有条件的行上，实选动作在三个分布中的平均概率。
+
+| 训练种子区间 | 局 | 有访行 | 实选已访 Q=12 | 其中当回合胜 | 再限单访 | 先验 | 原目标 | 赔率翻倍 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 9000020–9000059、9002070–9002109 | 144 | 11171 | 547 | 468 | 446 | .64092 | .67765 | .74714 |
+| 9001430–9001469、9003580–9003619 | 144 | 11268 | 613 | 512 | 489 | .58931 | .64510 | .72302 |
+
+第二组 489 行里，350 行在最后一步之前，199 行未直接指定敌方英雄。这 199 行的实选概率分别为 .32155、.41152、.51992。用记录根替换重建根时，489 行原目标的平均总变差仅 .00014。两次抽查分别 4.32、4.55 秒，峰值 RSS 712604、718312 KiB。初查若以最后记录的决策回合替代整局结束回合，第一组会高估 20 行，表中已改用整局的 Turns。
+
+另取普通验证种子 9000400–9000550、9002400–9002550，步长 10，双座共 64 局。对 4809 个有访决策中的 210 个符合条件的动作比较冻结的第三批模型（A′、readquery 为种子 42、1843 步）。R12a、A′、readquery 首选实选动作分别为 155、155、156 行，三者前 8 均包含 206 行，前 12 均包含 209 行。原目标与改后目标首选命中 167 和 184 行，前 8 都有 209 行，前 12 都有 210 行。按概率降序，同分保留动作顺序。耗时 4.02 秒，峰值 RSS 837016 KiB。这里的 17 行之差由重写目标直接产生，不能视为学生进步。实选路线可能碰巧获胜，也可能有多条等价胜路。根候选覆盖已经较高，主要假设是模拟后续贪心选择有机会更好地接续胜路。
+
+### 小样验证与新批命令
+
+[小夹具](../../exp/test_single_win.py) 使用 4 个合成训练局、1 个普通验证局，教师种子 43、学生 42、批量 2。分支扁平头与主线副本的 readquery 都使用 recent。初次只重复同一种偏好的行，readquery 两步 AdamW 后策略末层权重相同。加入反向偏好的普通搜索行后该层出现差异，另直接验证实选概率 .25→.40 时两项策略 logit 梯度差为 +.15、−.15，价值输出梯度和原 KL 相同。连续两步与第一步后恢复逐张量相同。CPU BF16 导出时比对 1 和 8 行，重载后再验 8 行，策略与价值逐位相同，训练专属标记不进入推理。分支定向 6 项通过，主线副本含迁移、冻结教师和原加权回归 14 项通过，分别 2.13、2.61 秒，峰值 RSS 845736、847800 KiB。导出仍有 PyTorch 追踪警告，仅覆盖夹具宽度。
+
+以下命令供主线合入后在授权时段执行。从同一新批的两个目录 `a`、`b` 和原始 `r12a` 出发。使用新目录 `out`，`py` 为训练环境 Python。可选 `held` 指定相同的构筑留出。已有同配方 readquery 时复用其索引和成品，只需再训练一组。中断时原训练命令加 `--resume`，保持倍率、索引和输入分片顺序。
+
+```bash
+set -eu
+mkdir -p "$out"
+split=()
+blind=()
+if [[ -n ${held:-} ]]; then
+    split=(--holdout-seeds "$held")
+    blind=(--defer-holdout)
+fi
+data=(--offline-dirs "$a" "$b" --data-index "$out/data.pt" "${split[@]}")
+"$py" exp/distill_data.py "${data[@]}" --mask-hand-age --export-example "$out/example"
+train=(--collector "$r12a" --init-v3 "$r12a" --student multideck --action-head query
+       --public-history recent --deck-readout-init --branch-lr-scale 10 --no-dropout
+       --lr 3e-6 --epochs 1 --batch-games 4 --seed 42 --save-every 500 --workers 3
+       --mask-hand-age --device cuda --bf16)
+for odds in 1 2; do
+    "$py" exp/train_distill.py "${data[@]}" "${blind[@]}" "${train[@]}" \
+        --single-win-odds "$odds" --out "$out/q$odds"
+done
+"$py" exp/distill_probe.py "${data[@]}" "${blind[@]}" --collector "$r12a" --device cuda \
+    --mask-hand-age --all --model "q1=$out/q1/final.pt" --model "q2=$out/q2/final.pt" > "$out/probe.json"
+```
+
+先确认未改标签的全验证 KL、价值 AUC、首选变化和每步成本。对战用同一个修复后客户端、同一份严格 R12a 原生包 `ref` 和同一个未见起始种子 `first`。每组 1024 个种子各四局，K16/K64、换牌 4、计划复用开启。以下为固定搜索量，不保证相同墙钟耗时。时间限制另开相同预算的两组，避免混用。
+
+```bash
+for odds in 1 2; do
+    q="$out/q$odds"
+    "$py" exp/export_native_policy.py "$q/final.pt" "$out/example/sample.jsonl" "$q/native" \
+        --device cuda --expect-student multideck --expect-action-head query --expect-public-history recent \
+        --expect-aux-task none --no-expect-bound-attacks
+    "$py" exp/check_multideck_policy.py "$q/final.pt" "$q/native/policy.pt" \
+        "$out/example/sample.jsonl" "$q/check" --device cuda
+    bash native/sample.sh --duel "$q/native/policy.pt" "$ref" "$q/duel" 100 "$first" 1024 8 9
+done
+"$py" exp/duel_report.py "$out/q2/duel/plan.json" --training "$a/plan.json" "$b/plan.json" \
+    "${split[@]}" --primary "$out/q2/duel"/primary-*.jsonl --opponent "$out/q2/duel"/opponent-*.jsonl \
+    --compare-run "$out/q1/duel" > "$out/paired.json"
+```
+
+`check_multideck_policy.py` 不带端口只核对 TorchScript 并产生请求样例，指定已启动的同包服务 `--port` 才验证原生回包。固定候选后才去掉 `--defer-holdout` 另算留出。此处未执行新批训练、CUDA、C++ 服务或实战，未测得胜率收益。

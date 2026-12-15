@@ -1422,6 +1422,7 @@ def encode_trajectory(game, vocab, args, offsets=None, privileged=False, config=
     global_strip_ids, eot_strip_ids = eot_mask_tag_ids(vocab, config)
     in_turn = args.in_turn_vf_weight / math.sqrt(max(1, len(game["Steps"])))
     eot_weight = getattr(args, "eot_vf_weight", 1.0)
+    check_final_turn = getattr(args, "single_win_odds", 1) != 1
     for kind, key, weight in ((0, "Steps", in_turn), (1, "EotSamples", eot_weight),
                               (2, "Turn0Samples", args.turn0_weight)):
         for step_index, sample in enumerate(game.get(key, ()) or ()):
@@ -1442,6 +1443,9 @@ def encode_trajectory(game, vocab, args, offsets=None, privileged=False, config=
             chosen, soft, delta6 = None, None, None
             search = (None, None, None)
             if kind == 0:
+                # 剩余回合数截断到零，不能把越过终局的异常步骤也标成最后一回合。
+                if check_final_turn and not 0 <= sample["Turn"] == sample["State"]["Turn"] <= game["Turns"]:
+                    raise ValueError(f"Invalid decision turn in seed {game['Seed']}, seat {seat}")
                 q, visits, root = (sample.get(key) for key in ("SearchQ", "SearchVisits", "RootValueLogit"))
                 n_actions = len(sample["Actions"])
                 if q is not None and (len(q) != n_actions or not all(map(math.isfinite, q))):
