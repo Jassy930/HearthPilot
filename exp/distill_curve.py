@@ -18,7 +18,8 @@ def read_run(path, *, final_key=None):
             raise ValueError(f"{path.name}: incomplete training budget")
         final = torch.load(path / "final.pt", weights_only=True, map_location="cpu", mmap=True)
         expected = {k: saved.get(k) for k in ("config", "vocab", "unknown_card_id_start")}
-        expected.update({k: settings.get(k) for k in ("student", "seed", "lr", "center_main_role", final_key)})
+        expected.update({k: settings.get(k) for k in
+                         ("student", "seed", "lr", "center_main_role", "freeze_count_weights", final_key)})
         expected.update(step=steps, epoch=settings["epochs"])
         for key, value in expected.items():
             if final.get(key) != value:
@@ -27,6 +28,8 @@ def read_run(path, *, final_key=None):
         a, b = saved["state_dict"], final["state_dict"]
         if a.keys() != b.keys() or any(a[k].dtype != b[k].dtype or not torch.equal(a[k], b[k]) for k in a):
             raise ValueError(f"{path.name}: final.pt weights differ from resume.pt")
+        if settings.get("freeze_count_weights") and b["event_counts.weight"].count_nonzero():
+            raise ValueError(f"{path.name}: expected zero event count weights")
     return settings, history
 
 
