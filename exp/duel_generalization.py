@@ -9,7 +9,7 @@ import numpy as np
 
 from deck_holdout import public_population
 from deck_pool import read_holdout, read_plan, read_plans, similar_groups
-from duel_report import analyze, records
+from duel_report import analyze, check_paired_inputs, records
 from eval_opponent import deck_exposure, paired_gain, training_seeds
 from holdout_audit import validation_pairs
 
@@ -106,6 +106,11 @@ def run(training, holdout_seeds, *, plan=None, locked_runs=None):
     groups, new = segments(pairs, train, selected, decks, keys)
     runs = []
     if locked_runs:
+        base, candidate = locked_runs
+        actual = check_paired_inputs(base / "plan.json", candidate)
+        # 预注册文件可独立存放，公开候选以实际对战目录为准。
+        if plan != base / "plan.json" and json.loads(plan.read_text(encoding="utf-8")) != actual:
+            raise ValueError("Different preregistered evaluation plan")
         expected = public_population(training, held)
         if len({keys[name] for name in expected}) != len(expected):
             raise ValueError("Duplicate training lists would reweight the public prior")

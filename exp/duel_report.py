@@ -281,6 +281,7 @@ def check_paired_inputs(plan_path, directory, files=()):
             raise ValueError("Different evaluation plan")
         if population(folder) != pool:
             raise ValueError("Different public population")
+    return expected
 
 
 def compare_run(directory, plan, train, decks, current, budget, *, mode=None, openings=None):
