@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Util = SabberStoneCore.Model.Util;
 
 internal static class RuntimeProof
@@ -40,6 +41,8 @@ internal static class RuntimeProof
 
     private class Publisher
     {
+        [NonSerialized] public int Transient = 3;
+
         [Marker(7, Label = "parent")]
         public virtual event Action Changed { add { } remove { } }
     }
@@ -65,6 +68,11 @@ internal static class RuntimeProof
         CheckGenericUtilities();
         CheckExceptionDispatch();
         CheckExceptionTrace();
+        CheckConstructors();
+        var transient = typeof(Publisher).GetField(nameof(Publisher.Transient));
+        Core2026Proof.Check(transient.IsDefined(typeof(NonSerializedAttribute), false) &&
+            transient.GetCustomAttributesData().Single().AttributeType == typeof(NonSerializedAttribute) &&
+            transient.GetCustomAttributes(false).Single() is NonSerializedAttribute, "field metadata from flags");
         var data = new EmptyAttributeData();
         Core2026Proof.Check(data.ConstructorArguments == null && data.NamedArguments == null,
             "base attribute data has no arguments");
@@ -179,7 +187,49 @@ internal static class RuntimeProof
         CheckHash(Unsigned.High, 65432);
         CheckHash(Wide.Negative, ((long)Wide.Negative).GetHashCode());
         CheckHash(Flags64.High, ((ulong)Flags64.High).GetHashCode());
-        Console.WriteLine("PASS arithmetic, GC roots, exception traces, event attributes, command line, multicast delegates and enums");
+        Console.WriteLine("PASS arithmetic, GC roots, exception traces, event attributes, array constructors, command line, multicast delegates and enums");
+    }
+
+    private static void CheckConstructors()
+    {
+        var vector = typeof(string[]).GetConstructor([typeof(int)]);
+        var jagged = (int[][])typeof(int[][]).GetConstructor([typeof(int), typeof(int)]).Invoke([2, 3]);
+        var nested = (int[][][])Activator.CreateInstance(typeof(int[][][]), 2, (short)3);
+        Core2026Proof.Check(vector.Invoke([3]) is string[] { Length: 3 } &&
+            jagged.Length == 2 && jagged[0].Length == 3 && jagged[1].Length == 3 &&
+            !ReferenceEquals(jagged[0], jagged[1]) && nested[1].Length == 3 && nested[1][0] == null,
+            "vector and jagged array constructors");
+        Expect<MissingMethodException>(() => Activator.CreateInstance(typeof(int[]), 2, 3));
+        Expect<OverflowException>(() => vector.Invoke(BindingFlags.DoNotWrapExceptions, null, [-1], null));
+        var matrix = (int[,])Activator.CreateInstance(typeof(int[,]), 2, 3);
+        Core2026Proof.Check(matrix.GetLength(0) == 2 && matrix.GetLength(1) == 3, "matrix dimensions");
+        typeof(int[,]).GetMethod("Set").Invoke(matrix, [0, 1, 9]);
+        Core2026Proof.Check(typeof(int[,]).GetMethod("Get").Invoke(matrix, [0, 1]) is 9 &&
+            matrix[0, 1] == 9 && matrix[1, 0] == 0, "reflected matrix access");
+        var regular = typeof(int[,]).GetConstructor([typeof(int), typeof(int)]);
+        Expect<OutOfMemoryException>(() =>
+            regular.Invoke(BindingFlags.DoNotWrapExceptions, null, [65536, 65536], null));
+        var bounded = typeof(int[,]).GetConstructor([typeof(int), typeof(int), typeof(int), typeof(int)]);
+#if HEARTHPILOT_NATIVE_AOT
+        // NativeAOT 保留构造签名，但无法创建非零下界数组。
+        Expect<PlatformNotSupportedException>(() =>
+            bounded.Invoke(BindingFlags.DoNotWrapExceptions, null, [1, 2, -3, 4], null));
+#else
+        Expect<ArgumentOutOfRangeException>(() =>
+            bounded.Invoke(BindingFlags.DoNotWrapExceptions, null, [int.MaxValue, 2, -2, 0], null));
+        var shifted = (int[,])bounded.Invoke([1, 2, -3, 4]);
+        shifted[2, -1] = 7;
+        Core2026Proof.Check(shifted.Length == 8 && shifted.GetLowerBound(0) == 1 &&
+            shifted.GetLowerBound(1) == -3 && shifted.GetUpperBound(1) == 0 &&
+            shifted[2, -1] == 7 && shifted[1, -1] == 0, "matrix lower bounds and indexing");
+#endif
+        var element = typeof(JsonElement).GetConstructors(BindingFlags.Instance | BindingFlags.NonPublic).Single();
+        using var document = JsonDocument.Parse("123");
+        Core2026Proof.Check(((JsonElement)element.Invoke([document, 0])).GetInt32() == 123,
+            "JSON document element constructor");
+        var json = (JsonObject)typeof(JsonObject).GetConstructor([typeof(JsonNodeOptions?)]).Invoke([null]);
+        Core2026Proof.Check(typeof(JsonObject).GetConstructors().Length == 2 && json.Count == 0,
+            "JSON object constructors");
     }
 
     private static void CheckExceptionDispatch()
