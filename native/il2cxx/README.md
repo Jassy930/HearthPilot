@@ -25,7 +25,7 @@ wc -l classic.jsonl
 ```sh
 export LIBTORCH=/path/to/libtorch CUDA_HOME=/usr/local/cuda
 make -C native sampler
-bash native/sample.sh /path/to/r12a.pt sample-7800000 100 7800000 2048 12 4
+bash native/sample.sh /path/to/r12a.pt sample-8100000 100 8100000 2048 8 9
 ```
 
-示例从 HSGuru 37.2.2 前 100 套独立抽取双方牌组，2,048 个种子互换座次共 4,096 局，使用 12 个进程、每进程 4 路并发。用 `10` 替换 `100` 可只抽前十。输出目录必须是新目录。仅使用通过校验的 `rollout-*.jsonl`，核对同目录下的 `checked.json`。测速复跑的数据不要重复送训。
+示例从 HSGuru 37.2.2 前 100 套独立抽取双方牌组，2,048 个种子互换座次共 4,096 局，使用 8 个进程、每进程 9 路并发。用 `10` 替换 `100` 可只抽前十。输出目录必须是新目录。仅使用通过校验的 `rollout-*.jsonl`，核对同目录下的 `checked.json`。测速复跑的数据不要重复送训。
