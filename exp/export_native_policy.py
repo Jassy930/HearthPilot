@@ -12,7 +12,8 @@ from autostone_gpu_server import prev_turns_prefix_length
 from check_matchups import read_shard
 from multideck import add_context, load_decks
 from train_autostone import (
-    clock_metrics_from_logits, encode_events, encode_state, eot_mask_tag_ids, load_checkpoint, pack_history, pack_states,
+    add_hand_age_option, clock_metrics_from_logits, encode_events, encode_state, eot_mask_tag_ids,
+    load_checkpoint, pack_history, pack_states,
 )
 
 
@@ -63,8 +64,8 @@ class Policy(torch.nn.Module):
 
 
 @torch.no_grad()
-def export(checkpoint, rollout, out, *, device="cuda", expect_student=None):
-    model, vocab = load_checkpoint(checkpoint, device)
+def export(checkpoint, rollout, out, *, device="cuda", expect_student=None, mask_hand_age=False):
+    model, vocab = load_checkpoint(checkpoint, device, mask_hand_age=mask_hand_age)
     model.eval().requires_grad_(False)
     cfg = model.config
     if expect_student is not None:
@@ -183,6 +184,8 @@ def export(checkpoint, rollout, out, *, device="cuda", expect_student=None):
                 history_mode=cfg.history_mode, static_weights=True, has_delta_head="delta" in methods, has_clock_head="clock" in methods)
     if cfg.use_deck_context:
         info["use_deck_context"] = True
+    if cfg.mask_hand_age:
+        info["mask_hand_age"] = True
     version = cfg.eot_mask_version if cfg.mask_eot_dead_features else 0
     tags = [version, "deck_v1" if cfg.use_deck_context else cfg.history_mode, len(vocab), cfg.ev_type_vocab,
             len(global_ids), *sorted(global_ids), len(eot_ids), *sorted(eot_ids)]
@@ -192,9 +195,10 @@ def export(checkpoint, rollout, out, *, device="cuda", expect_student=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    add_hand_age_option(parser)
     parser.add_argument("checkpoint", type=Path)
     parser.add_argument("rollout", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--expect-student", choices=("base", "multideck"), help="核对 B/C 学生类型后再导出")
     args = parser.parse_args()
-    export(args.checkpoint, args.rollout, args.out, expect_student=args.expect_student)
+    export(args.checkpoint, args.rollout, args.out, expect_student=args.expect_student, mask_hand_age=args.mask_hand_age)

@@ -11,7 +11,8 @@ import torch
 from torch.nn import functional as F
 
 from train_autostone import (
-    binary_auc, clock_metrics, clock_metrics_from_logits, encode_events, encode_state, eot_mask_tag_ids, load_checkpoint,
+    add_hand_age_option, binary_auc, clock_metrics, clock_metrics_from_logits, encode_events, encode_state,
+    eot_mask_tag_ids, load_checkpoint,
     mask_eot_dead_features_row, pack_history, pack_states, save_checkpoint,
 )
 
@@ -214,6 +215,7 @@ def train(args):
     device = torch.device(args.device)
     train_rows, val_rows = ClockRows(args.train), ClockRows(args.val)
     model, vocab = load_checkpoint(args.init, device, attach_clock_head=True,
+                                   mask_hand_age=getattr(args, "mask_hand_age", False),
                                    eot_mask_version=getattr(args, "eot_mask_version", None))
     model.requires_grad_(False).eval()
     model.clock_head.requires_grad_(True)
@@ -262,6 +264,7 @@ def train(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    add_hand_age_option(parser)
     parser.add_argument("--init", required=True, type=Path)
     parser.add_argument("--eot-mask-version", type=int, choices=(1, 2, 3), default=None,
                         help="Override the checkpoint end-of-turn mask version. Versions 2 and 3 enable masking.")

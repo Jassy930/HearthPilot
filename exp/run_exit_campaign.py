@@ -90,6 +90,8 @@ def train_round(args, iteration, checkpoints, directories, runtime):
             "--kl-self-weight", args.kl_self_weight, "--eot-vf-weight", args.eot_vf_weight,
             "--pool-ckpts", *checkpoints, "--worker-timeout", args.timeout, *runtime,
         ]
+        if getattr(args, "mask_hand_age", False):
+            options.append("--mask-hand-age")
         if args.v6fast_weight > 0:
             options.extend(("--v6fast-unistone", args.v6fast_unistone))
         if iteration > 1:
@@ -248,6 +250,8 @@ def run_campaign(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--init", type=Path, required=True)
+    parser.add_argument("--mask-hand-age", action="store_true", default=argparse.SUPPRESS,
+                        help="每轮训练都在归一化前清零对手手牌年龄五列")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--rounds", type=int, default=4)
     parser.add_argument("--rollout-seeds", type=int, default=1000)

@@ -37,6 +37,7 @@ DEFAULT_EMBEDDINGS = EXP / "runs/v82-assets/card_text_emb_256.json"
 DEFAULT_WORKER = default_worker(EXP / "bin/snap-v8-3/Experiment.dll")
 DEFAULT_DOTNET = Path.home() / ".dotnet/dotnet.exe"
 END_TURN = 5
+HAND_AGE = slice(84, 89)
 ACTION_FLAGS = ("HasTarget", "TargetIsOwnHero", "TargetIsEnemyHero", "IsMinionPlayWithBoard")
 HISTORY_MODES = ("full", "prev_turns", "none")
 GLOBAL_DEAD_COUNTER_TAGS = ("TAG_394", "TAG_418")
@@ -73,6 +74,7 @@ class AutoConfig:
     history_mode: str = "full"
     eot_mask_version: int = 1
     use_deck_context: bool = False
+    mask_hand_age: bool = False
 
     def __post_init__(self):
         if self.eot_mask_version not in (1, 2, 3):
@@ -105,6 +107,16 @@ def model_config(settings):
                         sem_dim=settings.get("emb_dim", 128))
         settings = defaults | settings
     return AutoConfig(**settings)
+
+
+def add_hand_age_option(parser):
+    parser.add_argument("--mask-hand-age", action="store_true",
+                        help="在归一化前清零对手手牌年龄五列。已启用的检查点始终保留此设置。")
+
+
+def warn_legacy_search():
+    print("已屏蔽手牌年龄并重算采样策略和根价值。旧轨迹的搜索分数、访问量、选择和结果仍可能受原输入影响。",
+          file=sys.stderr)
 
 
 class Attention(nn.Module):
@@ -408,6 +420,13 @@ class AutoStoneNet(nn.Module):
             x = block(x, mask=mask)
         return self.history_norm(x), mask
 
+    def normalized_dense(self, dense):
+        # 线上和导出模型可直接收到未经过 encode_state 的原始张量。
+        if self.config.mask_hand_age:
+            dense = dense.clone()
+            dense[:, HAND_AGE] = 0
+        return (dense - self.dense_mean) / self.dense_std
+
     def score_states(self, batch, memory, hist_last, hist_mask, privileged=False, return_aux=False, return_rep=False):
         if self.config.use_deck_context:
             if "start_memory" in batch:
@@ -423,7 +442,7 @@ class AutoStoneNet(nn.Module):
         if hist_last is None:
             hist_last = own.new_zeros((own.shape[0], self.config.d_model))
         played = self.mean_cards(batch["played"], batch["played_counts"])
-        dense = (batch["dense"] - self.dense_mean) / self.dense_std
+        dense = self.normalized_dense(batch["dense"])
         cls = self.cls_proj(torch.cat((dense, own, played, hist_last), dim=-1))
         cls = cls + self.zone_emb.weight[0].to(cls.dtype)
         base = self.embed_card(batch["tok_ids"])
@@ -622,6 +641,8 @@ def save_checkpoint(path, model, vocab, **extra):
         del config["use_clock_head"]
     if not model.config.use_deck_context:
         del config["use_deck_context"]
+    if not model.config.mask_hand_age:
+        del config["mask_hand_age"]
     if model.config.history_mode == "full":
         del config["history_mode"]
     if model.unknown_card_id_start is not None:
@@ -631,7 +652,7 @@ def save_checkpoint(path, model, vocab, **extra):
 
 
 def load_checkpoint(path, device, *, attach_delta_head=False, delta_arch=None, mask_eot_dead_features=None,
-                    attach_clock_head=False, history_mode=None, eot_mask_version=None):
+                    attach_clock_head=False, history_mode=None, eot_mask_version=None, mask_hand_age=False):
     if history_mode is not None and history_mode not in HISTORY_MODES:
         raise ValueError(f"Unsupported history_mode: {history_mode}")
     if delta_arch is not None and delta_arch not in (1, 2):
@@ -643,6 +664,8 @@ def load_checkpoint(path, device, *, attach_delta_head=False, delta_arch=None, m
     if sorted(vocab.values()) != list(range(1, len(vocab) + 1)):
         raise ValueError("AutoStone vocabulary must use consecutive positive IDs")
     config = model_config({"arch_version": 1, **checkpoint["config"]})
+    if mask_hand_age:
+        config = replace(config, mask_hand_age=True)
     if history_mode is not None:
         config = replace(config, history_mode=history_mode)
     if eot_mask_version is not None:
@@ -945,6 +968,8 @@ def encode_state(sample, vocab, actions=True, privileged=False, config=AutoConfi
                played=played, played_counts=played_counts, tok_ids=[vocab.get(t["CardId"], 0) for t in tokens],
                tok_zone=[t["Zone"] for t in tokens], tok_slot=[t["Slot"] for t in tokens],
                tok_attrs=[feature_vector(t["Attrs"], config.tok_attr_dim) for t in tokens])
+    if config.mask_hand_age:
+        row["dense"][HAND_AGE] = 0
     if config.max_comp:
         row["tok_comp_ids"] = [feature_vector([vocab.get(card, 0) for card in t.get("CompIds", ())],
                                               config.max_comp) for t in tokens]
@@ -1149,6 +1174,8 @@ def set_dense_stats(model, games):
             values = np.asarray([feature_vector(dense_features(s["State"]), width)
                                  for s in game.get(key, ())], dtype=np.float64)
             if len(values):
+                if model.config.mask_hand_age:
+                    values[:, HAND_AGE] = 0
                 if key == "EotSamples" and model.config.mask_eot_dead_features:
                     values[:, 76] = 0
                     if model.config.eot_mask_version in (2, 3):
@@ -1436,6 +1463,7 @@ def pack_trajectories(games, device, privileged=False, config=AutoConfig()):
         "soft": tensor(soft), "private_rows": tensor(private_rows, torch.long),
         "search_q": tensor(search_q), "search_visits": tensor(search_visits, torch.long),
         "root_v_logit": tensor(root_v_logit), "has_search_q": tensor(has_search_q, torch.bool),
+        "mask_hand_age": config.mask_hand_age,
         "delta_rows": tensor(delta_rows, torch.long), "delta_chosen": tensor(delta_chosen, torch.long),
         "delta6": tensor(np.asarray(delta_targets, dtype=np.float32).reshape(-1, 6)),
     }
@@ -1569,6 +1597,8 @@ def train_bc(args):
         settings["eot_mask_version"] = eot_mask_version
     if getattr(args, "mask_eot_dead_features", None) or eot_mask_version in (2, 3):
         settings["mask_eot_dead_features"] = True
+    if getattr(args, "mask_hand_age", False):
+        settings["mask_hand_age"] = True
     config = model_config(settings)
     model = AutoStoneNet(len(vocab) + 1, config, semantic).to(args.device)
     train, val = [], []
@@ -1775,6 +1805,12 @@ def apply_eot_td_targets(fair, games, eot_rows, old_values, args):
 
 def prepare_online_targets(games, targets, args, group_adv, private_values, rollout_value_logits=None):
     is_exit = getattr(args, "mode", "grpo") == "exit"
+    recompute = is_exit and targets.get("mask_hand_age", False)
+    if recompute and rollout_value_logits is None:
+        raise ValueError("Masked ExIt needs the collector's recomputed values")
+    use_eot = is_exit and rollout_value_logits is not None and targets["eot_rows"]
+    if recompute or use_eot:
+        old_values = rollout_value_logits.detach().float().sigmoid().tolist()
     fair = targets["outcome"].clone()
     policy = np.zeros(len(fair), dtype=np.float32)
     by_game_seat = defaultdict(list)
@@ -1785,8 +1821,11 @@ def prepare_online_targets(games, targets, args, group_adv, private_values, roll
         game = games[game_index]
         rows, steps = zip(*entries)
         reward = outcome(game, seat)
-        base = np.array([0.5 if step.get("OldValueProb") is None else step["OldValueProb"]
-                         for step in steps], dtype=np.float32)
+        if recompute:
+            base = np.array([old_values[row] for row in rows], dtype=np.float32)
+        else:
+            base = np.array([0.5 if step.get("OldValueProb") is None else step["OldValueProb"]
+                             for step in steps], dtype=np.float32)
         baseline = np.array([private_values.get(row, value) for row, value in zip(rows, base)], dtype=np.float32)
         unshaped = turn_gae(steps, base, reward, args.lam_turn, 0.0) + base
         fair[list(rows)] = torch.as_tensor((1 - args.td_weight) * reward + args.td_weight * unshaped,
@@ -1797,8 +1836,7 @@ def prepare_online_targets(games, targets, args, group_adv, private_values, roll
             shaped = turn_gae(
                 steps, baseline, reward, args.lam_turn, args.pbrs_coef)
             policy[[rows[i] for i in recorded]] = paired_adv + args.gae_weight * shaped[recorded]
-    if is_exit and rollout_value_logits is not None and targets["eot_rows"]:
-        old_values = rollout_value_logits.detach().float().sigmoid().tolist()
+    if use_eot:
         apply_eot_td_targets(fair, games, targets["eot_rows"], old_values, args)
     return fair, torch.from_numpy(policy).to(args.device)
 
@@ -1963,9 +2001,11 @@ def validate_own_games(model, rollout_policy, games, vocab, args, *, prior_model
 
 def search_policy_target(rollout_output, batch, targets, select, args):
     rows = targets["policy_rows"][select]
+    root = (rollout_output["value_logit"][rows] if targets.get("mask_hand_age")
+            else targets["root_v_logit"][select])
     return completed_q_target(rollout_output["policy_logits"][rows], batch["act_mask"][rows],
                               targets["search_q"][select], targets["search_visits"][select],
-                              targets["root_v_logit"][select], args.gumbel_cvisit, args.gumbel_cscale,
+                              root, args.gumbel_cvisit, args.gumbel_cscale,
                               args.q_norm, args.q_norm_eps)
 
 
@@ -2103,8 +2143,11 @@ def online_update(model, anchor, rollout_policy, optimizer, group, vocab, args, 
                  if len(rows) and args.kl_self_weight else None)
     pi_target = search_policy_target(rollout, batch, targets, select[search_idx], args) if search_idx else None
     if is_exit:
-        old_values = [proposals[i][1].get("OldValueProb") for i in legacy_idx]
-        awr = mask.new_tensor([1 - (0.5 if value is None else value) for value in old_values], dtype=torch.float32)
+        if model.config.mask_hand_age:
+            awr = 1 - rollout["value_logit"][rows[legacy_idx]].float().sigmoid()
+        else:
+            old_values = [proposals[i][1].get("OldValueProb") for i in legacy_idx]
+            awr = mask.new_tensor([1 - (0.5 if value is None else value) for value in old_values], dtype=torch.float32)
         awr = (awr / args.awr_temperature).exp().clamp_max(20)
     else:
         old_logp = torch.tensor([step["OldLogProb"] for _, step in proposals], device=args.device)
@@ -2388,7 +2431,8 @@ def value_ft_targets(games, targets, init_value_logit, args):
     for (game_index, seat), entries in by_game_seat.items():
         rows, steps = zip(*entries)
         reward = outcome(games[game_index], seat)
-        base = np.array([old_values[row] if step.get("OldValueProb") is None else step["OldValueProb"]
+        base = np.array([old_values[row] if targets.get("mask_hand_age") or step.get("OldValueProb") is None
+                         else step["OldValueProb"]
                          for row, step in entries], dtype=np.float32)
         td = turn_gae(steps, base, reward, args.lam_turn, 0.0) + base
         fair[list(rows)] = fair.new_tensor((1 - args.td_weight) * reward + args.td_weight * td)
@@ -2449,6 +2493,7 @@ def train_value_ft(args):
     eot_mask_version = getattr(args, "eot_mask_version", None)
     mask_override = True if eot_mask_version in (2, 3) or getattr(args, "mask_eot_dead_features", False) else None
     model, vocab = load_checkpoint(args.init, args.device,
+                                   mask_hand_age=getattr(args, "mask_hand_age", False),
                                    mask_eot_dead_features=mask_override,
                                    eot_mask_version=eot_mask_version)
     if args.omniscient_critic is True and model.priv_critic is None:
@@ -2853,6 +2898,7 @@ def train_delta_ft(args):
     eot_mask_version = getattr(args, "eot_mask_version", None)
     mask_override = True if eot_mask_version in (2, 3) or getattr(args, "mask_eot_dead_features", False) else None
     model, vocab = load_checkpoint(args.init, args.device, attach_delta_head=True, delta_arch=args.delta_arch,
+                                   mask_hand_age=getattr(args, "mask_hand_age", False),
                                    mask_eot_dead_features=mask_override,
                                    eot_mask_version=eot_mask_version)
     aux_teacher = delta_aux_teacher(args)
@@ -2962,14 +3008,18 @@ def train_exit_offline(args):
     eot_mask_version = getattr(args, "eot_mask_version", None)
     mask_override = True if eot_mask_version in (2, 3) or getattr(args, "mask_eot_dead_features", False) else None
     model, vocab = load_checkpoint(args.init, args.device, delta_arch=args.delta_arch,
+                                   mask_hand_age=getattr(args, "mask_hand_age", False),
                                    mask_eot_dead_features=mask_override, history_mode=history_override,
                                    eot_mask_version=eot_mask_version)
+    if model.config.mask_hand_age:
+        warn_legacy_search()
     base_vocab = vocab
     require_exit_delta_head(model, args)
     if history_override is None:
         init_policy = deepcopy(model).eval().requires_grad_(False)
     else:
         init_policy, init_vocab = load_checkpoint(args.init, args.device, delta_arch=args.delta_arch,
+                                                   mask_hand_age=model.config.mask_hand_age,
                                                    mask_eot_dead_features=mask_override,
                                                    eot_mask_version=eot_mask_version)
         if init_vocab != vocab:
@@ -2980,7 +3030,9 @@ def train_exit_offline(args):
         if key is None:
             prior_models[key] = init_policy
         else:
-            prior, prior_vocab = load_checkpoint(key, args.device)
+            prior, prior_vocab = load_checkpoint(key, args.device, mask_hand_age=model.config.mask_hand_age)
+            if prior.config.mask_hand_age != model.config.mask_hand_age:
+                raise ValueError("Masked collector requires --mask-hand-age for the learner")
             try:
                 prior = align_reference_vocab(prior, prior_vocab, base_vocab)
             except ValueError as error:
@@ -3002,7 +3054,7 @@ def train_exit_offline(args):
         raise ValueError("--omniscient-critic requires a checkpoint with the auxiliary head")
     anchor = init_policy
     if args.anchor_mode != "self" and args.anchor is not None:
-        anchor, anchor_vocab = load_checkpoint(args.anchor, args.device)
+        anchor, anchor_vocab = load_checkpoint(args.anchor, args.device, mask_hand_age=model.config.mask_hand_age)
         try:
             anchor = align_reference_vocab(anchor, anchor_vocab, base_vocab)
         except ValueError as error:
@@ -3054,6 +3106,8 @@ def train_exit_offline(args):
                          if search_steps else None)
             metrics.update(epoch=epoch, lr=lr, target_kl=target_kl, search_policy_steps=search_steps,
                            train_games=len(train_index), val_games=len(val_index))
+            if model.config.mask_hand_age:
+                metrics["mask_hand_age"] = True
             metrics.update({f"{phase}_{key}": value for phase, data in (("pre", pre), ("post", post))
                             for key, value in data.items()})
             if holdout:
@@ -3099,6 +3153,7 @@ def train_online(args):
     mask_override = True if eot_mask_version in (2, 3) or getattr(args, "mask_eot_dead_features", False) else None
     history_override = getattr(args, "history_mode", None)
     model, vocab = load_checkpoint(args.init, args.device, mask_eot_dead_features=mask_override,
+                                   mask_hand_age=getattr(args, "mask_hand_age", False),
                                    history_mode=history_override, eot_mask_version=eot_mask_version)
     base_vocab = vocab
     is_exit = args.mode == "exit"
@@ -3106,6 +3161,7 @@ def train_online(args):
     if is_exit:
         require_exit_delta_head(model, args)
     anchor, anchor_vocab = load_checkpoint(args.anchor or args.init, args.device,
+                                           mask_hand_age=model.config.mask_hand_age,
                                            mask_eot_dead_features=mask_override if args.anchor is None else None,
                                            eot_mask_version=eot_mask_version if args.anchor is None else None)
     if vocab != anchor_vocab:
@@ -3116,6 +3172,7 @@ def train_online(args):
     init_policy = None
     if history_override is not None:
         init_policy, init_vocab = load_checkpoint(args.init, args.device,
+                                                   mask_hand_age=model.config.mask_hand_age,
                                                    mask_eot_dead_features=mask_override,
                                                    eot_mask_version=eot_mask_version)
         if init_vocab != vocab:
@@ -3142,23 +3199,24 @@ def train_online(args):
     log_path = args.out / f"{args.mode}-log.jsonl"
     with ExitStack() as stack:
         learner_start = opponent_start = args.init
-        if vocab is not base_vocab:
+        if vocab is not base_vocab or model.config.mask_hand_age:
             directory = Path(stack.enter_context(TemporaryDirectory(dir=args.out)))
             learner_start = directory / "learner.pt"
             save_checkpoint(learner_start, model, vocab)
             # The rollout server keeps a fixed vocabulary for each slot across reloads.
             pool_checkpoints = {}
             for path in dict.fromkeys([args.init.resolve(), *(entry[0] for entry in pool)]):
-                opponent, opponent_vocab = load_checkpoint(path, "cpu")
-                if opponent_vocab == base_vocab:
-                    opponent, _ = expand_model_vocab(opponent, base_vocab, extra_embs, zero_new=True)
+                opponent, opponent_vocab = load_checkpoint(path, "cpu", mask_hand_age=model.config.mask_hand_age)
+                if opponent_vocab != vocab and opponent_vocab != base_vocab:
+                    raise ValueError(f"Rollout checkpoint must share the base or expanded vocabulary: {path}")
+                if opponent_vocab != vocab or model.config.mask_hand_age:
+                    if opponent_vocab != vocab:
+                        opponent, _ = expand_model_vocab(opponent, base_vocab, extra_embs, zero_new=True)
                     expanded_path = directory / f"opponent-{len(pool_checkpoints)}.pt"
                     save_checkpoint(expanded_path, opponent, vocab)
                     pool_checkpoints[path] = expanded_path
-                elif opponent_vocab == vocab:
-                    pool_checkpoints[path] = path
                 else:
-                    raise ValueError(f"Rollout checkpoint must share the base or expanded vocabulary: {path}")
+                    pool_checkpoints[path] = path
                 del opponent
             opponent_start = pool_checkpoints[args.init.resolve()]
             for entry in pool:
@@ -3246,6 +3304,7 @@ def add_delta_teacher_options(parser, default_tau):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     common = argparse.ArgumentParser(add_help=False)
+    add_hand_age_option(common)
     common.add_argument("--out", type=Path, required=True)
     common.add_argument("--device", default="cuda")
     common.add_argument("--bf16", action=argparse.BooleanOptionalAction, default=False)
