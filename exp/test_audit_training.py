@@ -48,16 +48,27 @@ def test_shards_match_both_independent_checks_and_reject_cross_shard_duplicates(
         if i == 5:
             choice["Actions"][1]["SourceCardId"] = "other"
         lines[i] = json.dumps(game) + "\n"
+    for i, (visits, scores) in enumerate((
+            ([0, 13], [12., 1.]), ([3, 0], [12., 1.]), ([32, 32], [1., 2.]), ([65, 0], [12., 1.])), 1):
+        game = json.loads(lines[i])
+        game["Steps"][1].update(SearchVisits=visits, SearchQ=scores)
+        lines[i] = json.dumps(game) + "\n"
     paths[0].write_text("".join(lines[:2]))
     paths[1].write_text("".join(lines[2:]))
     stats = check(plan, lines, 1)
     assert stats["zero_visit_steps"] == 2
     checked.write_text(json.dumps(stats))
     for workers in (1, 2):
-        assert audit(tmp_path, pool, workers)["unvisited"] == [
+        result = audit(tmp_path, pool, workers)
+        assert result["unvisited"] == [
             dict(seed=31, primary=1, group=0, index=1, seat=2, turn=1, actions=2, source="EDR_449p"),
             dict(seed=33, primary=2, group=0, index=1, seat=2, turn=1, actions=2, source=None),
         ]
+        assert [(r["seed"], r["primary"], r["index"], r["visits"]) for r in result["unusual_visits"]] == [
+            (31, 2, 1, 13), (33, 1, 1, 65)]
+        other = result["other"]
+        assert other["other_q12"] == 1 and other["at64"] == 1
+        assert other["at16"] + other["at64"] + other["other_q12"] + len(result["unusual_visits"]) == stats["search_steps"]
     checked.write_text(json.dumps(dict(stats, games=5)))
     with pytest.raises(ValueError, match="native validation"):
         audit(tmp_path, pool)

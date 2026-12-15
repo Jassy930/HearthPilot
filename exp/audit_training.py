@@ -20,9 +20,10 @@ def _check_shard(task, *, decks, candidates):
     path, plan = task
     counts, report = Counter(), _report()
     inspect = partial(inspect_game, decks=decks, prior=peak_prior(candidates), report=report, frozen_plays=True)
-    unvisited = []
-    summary = check(plan, read_shard(path), 1, audit=counts, inspect=inspect, unvisited=unvisited)
-    return summary, counts, report, unvisited
+    unvisited, unusual = [], []
+    summary = check(plan, read_shard(path), 1, audit=counts, inspect=inspect, unvisited=unvisited,
+                    unusual_visits=unusual)
+    return summary, counts, report, unvisited, unusual
 
 
 def audit(directory, expected, workers=1):
@@ -49,9 +50,10 @@ def audit(directory, expected, workers=1):
             results = list(pool.map(run, tasks))
 
     summary, counts, report = Counter(), Counter(), _report()
-    unvisited = []
-    for stats, part, checks, missing in results:
+    unvisited, unusual = [], []
+    for stats, part, checks, missing, atypical in results:
         unvisited.extend(missing)
+        unusual.extend(atypical)
         summary.update(stats)
         counts.update(part)
         for key in ("coverage", "violations", "review"):
@@ -71,6 +73,8 @@ def audit(directory, expected, workers=1):
     result = dict(summary=summary, other=counts, privacy=report)
     if unvisited:
         result["unvisited"] = unvisited
+    if unusual:
+        result["unusual_visits"] = unusual
     return result
 
 

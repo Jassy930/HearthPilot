@@ -80,7 +80,7 @@ def _training_history(game, stats):
     check_cursors(game)
 
 
-def check(plan, lines, groups, *, audit=None, inspect=None, unvisited=None):
+def check(plan, lines, groups, *, audit=None, inspect=None, unvisited=None, unusual_visits=None):
     labels = [d["Label"] for d in plan["Decks"]]
     first = plan["First"]
     pairs = plan["Pairs"]
@@ -123,8 +123,16 @@ def check(plan, lines, groups, *, audit=None, inspect=None, unvisited=None):
             count = sum(visits)
             stats["search_visits"] += count
             if audit is not None:
+                audit["at16"] += count == 16
                 audit["over16"] += count > 16
                 audit["at64"] += count == 64
+                if count not in (0, 16, 64):
+                    # 提前获胜的分数会截断到 12。未访问动作也可能填入同样的根估值。
+                    if count < 64 and any(v and score == 12 for v, score in zip(visits, q)):
+                        audit["other_q12"] += 1
+                    elif unusual_visits is not None:
+                        unusual_visits.append(dict(seed=seed, primary=seat, group=group, index=index,
+                                                   seat=step["Seat"], turn=step["Turn"], actions=n, visits=count))
                 if n == 2 and {a["TargetCardId"] for a in step["Actions"]} == {"TIME_000ta", "TIME_000tb"}:
                     chosen = step["ChosenIdx"]
                     audit["rewind_offers"] += 1

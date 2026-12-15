@@ -91,6 +91,8 @@ uv run --active --with backports.zstd python exp/audit_training.py "$run" --popu
 
 这一步按 `sample.sh` 的种子范围读每个分片，同时复核 `checked.json`、训练标签、双方可见事件、手牌年龄、公开出牌与构筑后验。校验失败或 `privacy.violations` 非空时返回非零。`privacy.review` 另列需调查的样本，尤其要用 `exp/decision_probe_own_deck.py` 排查已知余牌超额。验证过程可以读取事后标签，模型输入禁止引用。复核耗时不计入采样。
 
+对本脚本的 K16/K64 采样，`other.at16` 和 `other.at64` 统计实际访问次数恰好等于两档预算的决策。其余有访问的决策中，少于 64 次且至少一个已访问动作的 Q 达到上限 12 时计入 `other.other_q12`。这与提前获胜相容，不能凭截断分数确认胜因。剩下的决策按种子、主座和从零开始的步号列入 `unusual_visits`，便于排查部分模拟路径中断。以上四类之和应等于 `search_steps`，零访问仍单列。诊断不改写轨迹或筛掉对局。
+
 当回合末余牌比下一条对座标签多时，可用同版本引擎复放原局。以下命令把含差异的对局各选一次。JSONL 含事后标签，只留在实验目录。若原采集指定了公开候选，应传入同一文件。
 
 ```sh
