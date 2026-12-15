@@ -47,6 +47,9 @@ internal static partial class TurnValueExperiment
             var tasks = LegalTasks(game);
             int play = Array.FindIndex(tasks, t => t.Source?.Card.Id == "BE_851");
             Require(play >= 0, "Expected a playable Assemble card.");
+            int attempts = 0;
+            var error = ProbeUnvisitedRoot(game, trace, tasks, 37, 0, ref attempts);
+            Require(error == null && attempts == 2 * tasks.Length, error ?? "Incomplete two-world root probe.");
             var result = policy.ChooseGumbelSearch(game, tasks, 0, new float[tasks.Length], false, true, requiredRoot: play);
             Require(result.Visits[play] == 16 && snapshot.AllRollouts.Count == 16 && evaluator.ValueBatches.Count > 0 &&
                 snapshot.AllRollouts.All(r => r.Lane.Path.Count == 16 && r.Lane.State.HasPendingChoice &&

@@ -229,6 +229,13 @@ internal static partial class TurnValueExperiment
 
     private static int Salt(int seed, int actor, int turn, int world) => Salt(Salt(seed, actor, turn), 0, world);
 
+    private static FairBotState.FairWorldTemplate GumbelTemplate(Game game, int actor, AutoMatchTrace trace,
+        IReadOnlyDictionary<string, int> ownDeck = null) =>
+        FairBotState.CreateTemplate(game, actor, DeckStyle.Control, new FairOptions {
+            TrackOwnDeck = true, Observations = trace.Ledger(actor), RemoveOpponentSecrets = true,
+            MaterializeOwnDeckTriggers = true, ExplicitOwnDeck = ownDeck, ShowOwnCarriedCards = true, ShowPublicCaptures = true
+        });
+
     private sealed class AutoQAggregation
     {
         public readonly int[] Visits;
@@ -1843,10 +1850,8 @@ internal static partial class TurnValueExperiment
                 }
             }
 
-            FairBotState CreateRoot(int worldSeed) => TryV7Simulation(() => (template ??= FairBotState.CreateTemplate(game, actor,
-                DeckStyle.Control, new FairOptions { TrackOwnDeck = true, Observations = trace.Ledger(actor),
-                    RemoveOpponentSecrets = true, MaterializeOwnDeckTriggers = true, ExplicitOwnDeck = explicitOwnDeck,
-                    ShowOwnCarriedCards = true, ShowPublicCaptures = true })).Instantiate(worldSeed));
+            FairBotState CreateRoot(int worldSeed) => TryV7Simulation(() =>
+                (template ??= GumbelTemplate(game, actor, trace, explicitOwnDeck)).Instantiate(worldSeed));
 
             AutoEndpointKey EndpointKey(SearchLane lane)
             {

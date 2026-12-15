@@ -1,6 +1,7 @@
 using System.Text.Json;
 using SabberStoneCore.Enums;
 using SabberStoneCore.Model;
+using SabberStoneCore.Tasks.PlayerTasks;
 
 internal static partial class TurnValueExperiment
 {
@@ -19,6 +20,10 @@ internal static partial class TurnValueExperiment
         var options = V7Options(args);
         var plan = MatchPlan.Read(options) ?? throw new ArgumentException("Expected matchups=plan.json");
         var run = new AutoRun(options, 1, plan);
+        bool verifyUnvisited = options.GetValueOrDefault("verify_unvisited", "0") switch
+        {
+            "0" => false, "1" => true, _ => throw new InvalidDataException("Expected verify_unvisited=0 or 1.")
+        };
         int games = 0;
         foreach (var line in File.ReadLines(V7Path(V7Required(options, "in"))))
         {
@@ -29,14 +34,15 @@ internal static partial class TurnValueExperiment
             var (primary, opponent) = run.DeckPair(item.Seed);
             if (primary.Label != item.Primary || opponent.Label != item.Opponent)
                 throw new InvalidDataException("Recorded decks do not match the plan.");
-            ReplayRollout(run, item, primary, opponent);
+            ReplayRollout(run, item, primary, opponent, verifyUnvisited);
             games++;
         }
         if (games == 0) throw new InvalidDataException("Empty replay input.");
         return 0;
     }
 
-    private static void ReplayRollout(AutoRun run, AutoRolloutGame item, ImportedDeck primary, ImportedDeck opponent)
+    private static void ReplayRollout(AutoRun run, AutoRolloutGame item, ImportedDeck primary, ImportedDeck opponent,
+        bool verifyUnvisited)
     {
         var (deck1, deck2) = item.Seat == 1 ? (primary, opponent) : (opponent, primary);
         string opening = JsonSerializer.Serialize(item.Turn0Samples, AutoJson);
@@ -59,7 +65,8 @@ internal static partial class TurnValueExperiment
             limit = combinations;
             trace.BeforeDecision(game);
             if (JsonSerializer.Serialize(trace.Openings, AutoJson) != opening) continue;
-            int aliases = 0;
+            int aliases = 0, unvisited = 0, attempts = 0;
+            string failure = null;
             error = null;
             for (int i = 0; i < item.Steps.Length; i++)
             {
@@ -70,6 +77,18 @@ internal static partial class TurnValueExperiment
                 var tasks = AutoFilterActions(legal, trace.Facts(game, ctrl), ctrl.Choice != null);
                 var expected = item.Steps[i];
                 if ((uint)expected.ChosenIdx >= tasks.Length) { error = $"chosen index at {i}"; break; }
+                if (verifyUnvisited && tasks.Length > 1 && failure == null)
+                {
+                    var visits = expected.SearchVisits;
+                    if (visits == null || visits.Length != tasks.Length || visits.Any(v => v < 0))
+                        failure = $"invalid visits at {i}";
+                    else if (visits.All(v => v == 0))
+                    {
+                        unvisited++;
+                        // 只有原局完整匹配后才报告，避免将换牌歧义误报为搜索故障。
+                        failure = ProbeUnvisitedRoot(game, trace, tasks, item.Seed, i, ref attempts);
+                    }
+                }
                 var task = tasks[expected.ChosenIdx];
                 trace.BeforeEndTurn(game, legal, task);
                 trace.BeforeTask(game, legal, task, true);
@@ -96,10 +115,39 @@ internal static partial class TurnValueExperiment
                 || JsonSerializer.Serialize(item.EventsSeat1, AutoJson) != JsonSerializer.Serialize(trace.Log(1).All(), AutoJson)
                 || JsonSerializer.Serialize(item.EventsSeat2, AutoJson) != JsonSerializer.Serialize(trace.Log(2).All(), AutoJson))
             { error = "end-of-turn states or events"; continue; }
+            if (failure != null) throw new InvalidDataException($"Seed {item.Seed} seat {item.Seat}: {failure}");
+            if (verifyUnvisited) Console.WriteLine($"PROBE seed={item.Seed} seat={item.Seat} unvisited={unvisited} attempts={attempts}");
             Console.WriteLine($"PASS seed={item.Seed} seat={item.Seat} trial={trial + 1}/{limit} steps={item.Steps.Length} eot={trace.EotSamples.Count} aliases={aliases}");
             return;
         }
         throw new InvalidDataException($"Seed {item.Seed} seat {item.Seat} mismatch: {error}");
+    }
+
+    private static string ProbeUnvisitedRoot(Game game, AutoMatchTrace trace, PlayerTask[] tasks, int seed, int index, ref int attempts)
+    {
+        int actor = tasks[0].Controller.PlayerId, world = 0, action = -1;
+        try
+        {
+            var template = GumbelTemplate(game, actor, trace);
+            for (; world < 2; world++)
+            {
+                action = -1;
+                var root = template.Instantiate(world == 0 ? Salt(seed, actor, game.Turn)
+                    : Salt(seed, actor, game.Turn, world));
+                if (!root.CanExpand) throw new InvalidDataException("Cannot expand root.");
+                for (action = 0; action < tasks.Length; action++)
+                {
+                    root.Apply(BotAction.From(tasks[action]));
+                    attempts++;
+                }
+            }
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            var cause = e.GetBaseException();
+            return $"step={index} world={world} action={action} {cause.GetType().Name}: {cause.Message}";
+        }
+        return null;
     }
 
     // 仅在离线回放中读取实局作核对。相同数量的伪装槽不足以证明它就是缺少的那张牌。
