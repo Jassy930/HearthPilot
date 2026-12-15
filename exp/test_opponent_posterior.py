@@ -9,7 +9,7 @@ from unittest.mock import patch
 import numpy as np
 
 from deck_pool import Deck
-from eval_opponent import card_error, evaluate, paired_gain, read_data, train
+from eval_opponent import card_error, card_limits, evaluate, paired_gain, read_data, train
 from opponent_posterior import PublicView, calibrate, fit, monotone_rates, predict, public_views
 
 
@@ -162,3 +162,14 @@ class OpponentTests(unittest.TestCase):
         ci = paired_gain(np.array([0., 0., 1., 1.]), np.array([0, 0, 1, 1]))
         np.testing.assert_allclose(ci["ci95"], [.5 - .98, .5 + .98])
         self.assertIsNone(paired_gain(np.ones(2), np.zeros(2, dtype=int))["ci95"])
+
+    def test_card_limits_exclude_revealed_names_and_count_forced_errors(self):
+        candidates = [deck("abc"), deck("adc")]
+        target = deck("bdx")
+        # a 已被打出但不在真表中，c 在所有候选中却不在真表，x 没有候选覆盖。
+        self.assertEqual(card_limits(candidates, PLAY, target), (True, 1, 1))
+        revealed = PLAY._replace(played=(("b", 2), ("d", 1), ("x", 1)))
+        self.assertEqual(card_limits(candidates, revealed, target), (False, 0, 2))
+        self.assertEqual(card_limits([], PLAY, target), (False, 2, 0))
+        both = PLAY._replace(played=(("b", 1), ("d", 1)))
+        self.assertEqual(card_limits(candidates, both, target), (False, 1, 2))
