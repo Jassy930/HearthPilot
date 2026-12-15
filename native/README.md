@@ -314,6 +314,16 @@ bash native/sample.sh --duel candidate.pt r12a.pt data/compare-8740000 100 87400
 
 脚本启动两个本机 C++ 推理服务，先用区间外的一个种子预热。四局预热单独校验并存放在 `warm/`，不进入评测。每个种子抽取一对牌组。第一轮由候选持第一副牌，第二轮由基线持第一副牌，两轮各交换一次先后手。上例 512 个种子共 2,048 局。使用 Gumbel K16，可能当回合获胜时提高到 K64，`lethal_ms=0`、`mull_draws=4`、`plan_reuse=1`。评测允许复用回合计划，输出对战摘要。评测数据不送入训练，不统计为完整轨迹的采样吞吐。
 
+两端就绪后，`--duel` 在预热前写入一次 `duel-run.tsv`。这是无表头的两列 UTF-8 表，按 `dict(csv.reader(f, dialect="excel-tab"))` 读取，打开文件时设 `newline=""`。跨批比较先核对以下字段。
+
+- `candidate`、`baseline`、`engine`、`policy_server` 保存解析符号链接后的绝对路径。用 `candidate_port`、`baseline_port` 对照 `server.log`、`baseline.log` 中的 `READY`，两个服务各用槽位 0。`primary.model` 和 `primary.opp_model` 分别为候选与基线，`opponent` 轮对调。候选座位依次为 `Seat` 和 `3 - Seat`。`mulligan_only=1` 时这一方向只适用于换牌。
+- `first`、`seeds`、`shards`、`workers` 和搜索参数按正式分片记录，进程数已经按种子数截断。仅实际限时调度有 `duel_turn_ms`。缓存、牌表预处理和录图开关记录启动请求。
+- `candidate_preparation` 和 `baseline_preparation` 分别取服务启动时确认的模式，如 `flat_v1 recent`。`off` 表示未请求，`unsupported` 表示服务明确回退普通方法，`unconfirmed` 表示已请求但未见服务确认。基础模型 `none_v2` 不使用牌表预处理。`deck_v2` 即使启用预处理也可能按批回退，实际行数需另查服务统计。
+
+记录逻辑不读取权重内容，路径相同不能证明文件未被替换，也无法区分同名的旧 `none` 和 `none_v2`。应保留冻结导出包及其导出记录。启动表含本机路径，仅留在实验目录。完成情况仍看退出码与 `duel.json`。
+
+`--duel` 需要 Bash 4.4 以上和 GNU realpath。在 Linux 上可用 `python3 native/test_sample.py -v` 核对启动记录与两轮实参。测试使用替身，无需模型或 GPU。
+
 `duel.json` 的 `primary`、`opponent` 和 `combined` 分别是候选持第一副、第二副和两轮合并的结果。三个结果都按候选视角统计。和局进入总局数，不计胜。合并区间以每个种子的四局胜率为一个独立样本，用样本均值加减 1.96 倍标准误计算。只有一个种子时不报告区间。`seed_win_histogram[i]` 表示候选赢了 i 局的种子数。
 
 可直接用 C++ 重新核对同一排表的两组分片。检查器会拒绝缺局、重复局、错误的种子、座次或牌组、对战报错和错误的摘要格式。原始日志的 `Seat` 始终指排表第一副牌，手动检查时也要按轮次换算。
