@@ -22,6 +22,7 @@ internal static partial class TurnValueExperiment
         FairOpponentPlays();
         FairImportedHistory();
         FairKnownResources();
+        FairSuspendedRewindBurn();
         FairAzshara();
         FairBoardReturns();
         FairRewind();

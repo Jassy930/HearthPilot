@@ -142,7 +142,12 @@ namespace SabberStoneCore.Model
                 try
                 {
                     _optionsDecisionId = NextDecisionId;
-                    if (!autonomous) PowerHistory?.Last.Clear();
+                    if (!autonomous)
+                    {
+                        // 挂起的选择直接续接效果，绕过了 Process 的外部动作边界。
+                        ReplayedFromHistoryCount = null;
+                        PowerHistory?.Last.Clear();
+                    }
                     owner.NumOptionsPlayedThisTurn++;
                     if (SpellCompletion != null)
                         Actions.Generic.ResumeDecisionSpell(ControllerById(SpellCompletion.ControllerId), answer.SelectedOptionIds[0]);
