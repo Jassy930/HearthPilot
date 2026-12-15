@@ -14,7 +14,7 @@ def _check_bindings(tokens):
         first, second = token["Attrs"][8:10]
         slots = [math.log1p(t["Slot"] + 1) for t in tokens if t["Zone"] == 3]
         pair = token["CardId"] == "BE_EVENT_103e"
-        if (token["Zone"] != 6 or (first > second if pair else second != 0)
+        if (token["Zone"] != 6 or ((first != 0 and second - first <= 2e-6) if pair else second != 0)
                 or any(x and not any(math.isclose(x, s, abs_tol=1e-6) for s in slots) for x in (first, second))):
             raise ValueError("Invalid private hand binding")
 

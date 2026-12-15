@@ -87,6 +87,7 @@ class CheckMatchups(unittest.TestCase):
                 pair = card == "BE_EVENT_103e"
                 a, b = .6931472, 1.0986123
                 for zone, x, y, ok in ((6, a, b if pair else 0, True), (6, 0, 0, True), (7, 0, 0, False),
+                                       (6, 0, a, pair), (6, a, a, False), (6, a, a + 1e-7, False),
                                        (6, 2.70805, 3.04452, False), (6, b, a, False)):
                     games = self.games_with_history()
                     tokens = games[0]["Steps"][0]["State"]["Tokens"]

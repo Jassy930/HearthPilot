@@ -80,7 +80,7 @@ static void training(element game) {
                         };
                         auto attrs = t["Attrs"].get_array().value();
                         double a = attrs.at(8).get_double().value(), b = attrs.at(9).get_double().value();
-                        require(zone == 6 && visible(a) && (pair ? a <= b && visible(b) : b == 0),
+                        require(zone == 6 && visible(a) && (pair ? (a == 0 || b - a > 2e-6) && visible(b) : b == 0),
                                 "Invalid private hand binding");
                     }
                 }
