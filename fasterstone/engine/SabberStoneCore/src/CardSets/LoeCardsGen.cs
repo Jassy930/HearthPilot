@@ -515,7 +515,7 @@ namespace SabberStoneCore.CardSets
 			cards.Add("LOE_113", new CardDef(new Power
 			{
 				Aura = new AdaptiveCostEffect(p => p.Controller.BoardZone.GetAll(q => q.IsRace(Race.MURLOC)).Length),
-				PowerTask = new AddEnchantmentTask("LOE_113e", EntityType.ALLMINIONS)
+				PowerTask = new AddEnchantmentTask("LOE_113e", EntityType.MINIONS)
 			}));
 
 		}

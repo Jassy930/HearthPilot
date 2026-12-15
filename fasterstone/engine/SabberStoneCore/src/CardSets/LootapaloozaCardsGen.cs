@@ -2629,11 +2629,10 @@ namespace SabberStoneCore.CardSets
 			// --------------------------------------------------------
 			cards.Add("LOOT_364", new CardDef(new Power
 			{
-				// TODO Test: Reckless Flurry_LOOT_364
 				PowerTask = ComplexTask.Create(
 					new GetGameTagTask(GameTag.ARMOR, EntityType.HERO),
 					new SetGameTagTask(GameTag.ARMOR, 0, EntityType.HERO),
-					new DamageNumberTask(EntityType.OP_MINIONS))
+					new DamageNumberTask(EntityType.ALLMINIONS))
 			}));
 
 			// ---------------------------------------- SPELL - WARRIOR

@@ -1960,7 +1960,8 @@ namespace SabberStoneCore.CardSets.Standard
 			{
 				PowerTask = ComplexTask.Create(
 					new DestroyTask(EntityType.TARGET),
-					new AddEnchantmentTask("TRL_249e", EntityType.ALLMINIONS))
+					new IncludeTask(EntityType.MINIONS, new[] { EntityType.TARGET }),
+					new AddEnchantmentTask("TRL_249e", EntityType.STACK))
 			}));
 
 			// ---------------------------------------- SPELL - WARLOCK
