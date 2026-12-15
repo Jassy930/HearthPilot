@@ -1051,9 +1051,10 @@ internal static partial class TurnValueExperiment
             count = 0;
             fork = false;
             tail = null;
-            foreach (var ev in history.TakeLast(256))
+            // 先限定可见前缀，避免未来事件挤掉窗口内的历史。
+            foreach (var ev in history.Where(e => e != null && e.Turn <= currentTurn &&
+                e.EventType is >= 1 and <= AutoCardBurnedEventType).TakeLast(256))
             {
-                if (ev == null || ev.EventType is < 1 or > AutoCardBurnedEventType) continue;
                 var delta = new float[6];
                 for (int i = 0; i < Math.Min(delta.Length, ev.Delta6?.Length ?? 0); i++)
                     if (float.IsFinite(ev.Delta6[i])) delta[i] = Math.Clamp(ev.Delta6[i], -50, 50);
@@ -1062,6 +1063,7 @@ internal static partial class TurnValueExperiment
                 int side = Math.Clamp(ev.TargetSide, 0, 6);
                 if (!ev.IsOwn)
                 {
+                    if (side == 5) target = "";
                     if (ev.EventType is AutoChoose + 1 or AutoTrade + 1 or AutoPrepare + 1)
                         (source, target, side) = ("", "", 0);
                     else if (ev.EventType == AutoPlay + 1 && TryCard(source)?.IsSecret == true)
@@ -1096,7 +1098,8 @@ internal static partial class TurnValueExperiment
                     : hide ? 0 : ev.TargetSide switch { 1 => 2, 2 => 1, 3 => 4, 4 => 3, _ => ev.TargetSide };
                 result[i] = ev with
                 {
-                    IsOwn = !ev.IsOwn, SourceCardId = source, TargetCardId = publicBurn || !hide ? ev.TargetCardId : "", TargetSide = side,
+                    IsOwn = !ev.IsOwn, SourceCardId = source, TargetSide = side,
+                    TargetCardId = hide || ev.IsOwn && side == 5 ? "" : ev.TargetCardId,
                     Delta6 = [0, ev.Delta6[2], ev.Delta6[1], ev.Delta6[4], ev.Delta6[3], 0]
                 };
             }
