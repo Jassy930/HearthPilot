@@ -67,8 +67,27 @@ internal static class FairEctoplasmProof
             Core2026Proof.Check(holder.Controller == player.Opponent, "hand exchange fixture");
             Hidden(player, "exchange sender");
             Hidden(player.Opponent, "exchange recipient");
+
+            foreach (bool history in new[] { true, false })
+                PublicGenerator(seat, history);
         }
-        Console.WriteLine("PASS fair Ectoplasm: both seats, discount, copy, hand changes, snapshot and reveal");
+        Console.WriteLine("PASS fair Ectoplasm: both seats, discount, copy, hand changes, snapshot, reveal and fixed generator");
+    }
+
+    private static void PublicGenerator(int seat, bool history)
+    {
+        var game = LocationProofs.Game(41, history);
+        if (seat == 2) End(game);
+        Play(game, game.CurrentPlayer, "EX1_014");
+        var bananas = game.CurrentPlayer.Opponent.HandZone.Where(c => c.Card.Id == "EX1_014t").ToArray();
+        Core2026Proof.Check(bananas.Length == 2 && bananas.All(c => c[GameTag.REVEALED] == 0), "Mukla fixture");
+        bananas[0].Cost = 0;
+        foreach (var branch in new[] { game, game.CloneExact(history: true), Game.LoadSnapshot(game.SaveSnapshot()) })
+        {
+            var known = View(branch.CurrentPlayer).Facts.Opponent.Hand.Where(c => !c.Unknown).ToArray();
+            Core2026Proof.Check(known.Length == 2 && known.All(c => c.CardId == "EX1_014t" && c.Cost == 1),
+                "Mukla publicly promises two Bananas without revealing a private cost change");
+        }
     }
 
     private static Controller Slime(int seat, bool history = true)
