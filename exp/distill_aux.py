@@ -12,7 +12,11 @@ from torch.nn import functional as F
 from deck_pool import read_plans
 
 
-SCALARS = {"horizon": ("win_1", "win_2", "win_3", "survival_1", "survival_2", "survival_3")}
+DAMAGE_BOUNDS = (1, 5, 10)
+SCALARS = {
+    "horizon": ("win_1", "win_2", "win_3", "survival_1", "survival_2", "survival_3"),
+    "damage": tuple(f"damage_{turn}_ge_{n}" for turn in range(1, 4) for n in DAMAGE_BOUNDS),
+}
 TASKS = ("opponent-public", "opponent-privileged", *SCALARS, "resources")
 
 
@@ -49,6 +53,37 @@ def horizon_labels(game, rows):
     if game["Winner"] == 0:
         values[np.tile(ended, (1, 2))] = -1
     return values
+
+
+def damage_labels(game, rows):
+    """对方接下来三个行动回合各自结算后的本人净掉血甲。没有完整回合边界时保留未知。"""
+    first = {}
+    for step in game["Steps"]:
+        first.setdefault(step["Turn"], step)
+    ends = {e["Turn"] - 1: e for e in game.get("EotSamples") or ()}
+    losses = {}
+    for turn, end in ends.items():
+        start, after = first.get(turn), first.get(turn + 1)
+        if (start and after and end["Seat"] == start["Seat"] and end["EventCursor"] == after["EventCursor"]
+                and start["EventCursor"] < end["EventCursor"]
+                and start.get("OppHp") is not None and end.get("OppHp") is not None):
+            # 两个快照都以行动方为主视角。OppHp 是防守方公开生命加护甲，已包括回合切换效果。
+            losses[turn] = tuple(int(start["OppHp"] - end["OppHp"] >= n) for n in DAMAGE_BOUNDS)
+
+    targets = np.full((len(rows), 3, len(DAMAGE_BOUNDS)), -1, dtype=np.int8)
+    for i, row in enumerate(rows):
+        seat, cursor = row[1:3]
+        # EOT 已进入下一回合。按实际行动方计次，不能按奇偶推断额外回合或跳过空缺。
+        turn = 1 if row[9] == 2 else row[7] + (row[9] == 0)
+        k = 0
+        while turn in first and k < 3:
+            step = first[turn]
+            if step["Seat"] != seat:
+                if step["EventCursor"] >= cursor and turn in losses:
+                    targets[i, k] = losses[turn]
+                k += 1
+            turn += 1
+    return targets.reshape(len(rows), len(SCALARS["damage"]))
 
 
 def playable_cards(state):
@@ -97,6 +132,8 @@ def labels(game, rows, args):
     """-1 表示未知或排除，0/1 表示指定事件未发生/已发生。"""
     if args.training_aux == "horizon":
         return horizon_labels(game, rows)
+    if args.training_aux == "damage":
+        return damage_labels(game, rows)
     if args.training_aux == "resources":
         return resource_labels(rows)
     columns = args.columns
@@ -133,8 +170,9 @@ def labels(game, rows, args):
 
 
 def make_head(config):
-    if config.aux_task == "horizon":
-        return nn.Sequential(nn.LayerNorm(2 * config.d_model), nn.Linear(2 * config.d_model, 7))
+    if config.aux_task in SCALARS:
+        width = 7 if config.aux_task == "horizon" else 3 * (len(DAMAGE_BOUNDS) + 1)
+        return nn.Sequential(nn.LayerNorm(2 * config.d_model), nn.Linear(2 * config.d_model, width))
     resources = config.aux_task == "resources"
     width = config.d_model if resources else config.emb_dim
     head = nn.Sequential(nn.LayerNorm(2 * config.d_model), nn.Linear(2 * config.d_model, width + 1))
@@ -159,6 +197,11 @@ def logits(model, output, args):
     query = model.aux_head(output["state_rep"])
     if model.config.aux_task == "horizon":
         return horizon_logits(query)
+    if model.config.aux_task == "damage":
+        # 每个回合在 0、1–4、5–9、10+ 四档上建模，累加得到三个单调的超阈概率。
+        bins = query.float().reshape(-1, 3, len(DAMAGE_BOUNDS) + 1)
+        above = bins.flip(-1).logcumsumexp(-1).flip(-1)
+        return (above[..., 1:] - bins.logcumsumexp(-1)[..., :-1]).flatten(1)
     if model.config.aux_task == "resources":
         keys = output["start_rep"].detach()
         scores = torch.bmm(keys, query[:, :-1, None]).squeeze(-1)
