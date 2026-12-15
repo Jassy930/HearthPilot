@@ -382,3 +382,35 @@ uv run --active python -m pytest -q exp/test_decision_probe_hand_age.py
 `small` 是上一节按种子 8000000–8000031 提取的 64 局逐局压缩小样，旁边保留相应排表。`models` 为上一节四份检查点。用 `without_hand_age` 只置零那五列，先把原值替换为 `1−原值` 再置零，1200 条专项决策的四模型输入和输出均逐位相同。相对未屏蔽输入，R12a、A′、B、C 首选分别变化 37、36、38、22 条，最大价值概率绝对变化分别为 0.08483、0.09152、0.13989、0.13232。耗时 38.14 秒，最大 RSS 850696 KiB。7 项单测通过。初版 XML 读错了出牌枚举，已改为 7 并加回归测试。截断测试曾误把首次登记回合为 1 的牌计作开局牌，已修正期望值。上表和结果均采用修正后的口径。
 
 建议严格组在采样、学生输入、训练统计和所有推理路径统一屏蔽这五项，另行标记原教师搜索仍可能受旧特征影响。旧模型直接屏蔽会改变输入分布。若后续需要恢复年龄，应先取得 37.2.2 的同局双端公开日志，对缺失前缀、洗牌和身份不连续提供明确的未知状态，避免用真实引擎的隐藏实体号补齐。本节没有测试屏蔽后的重训收益和实战胜率。
+
+## 统一屏蔽手牌年龄 · 14:18–14:25
+
+基于 `261eedb` 的 [训练和导出改动](../../exp/train_autostone.py)已提交为 `d599beb`。本节只改 Python。输入屏蔽、搜索监督来源和检查点训练史须分别标注。
+
+- **输入。** `--mask-hand-age` 在编码、训练集统计和模型前向中清零原始 `Dense128[84:89]`。保留手牌数 17 和相邻列 83、89。覆盖步骤、回合末、开局、候选组和时钟头。旧权重的均值和标准差保持原样，归一化后对应常量为 `−mean/std`。随机学生新统计对应均值 0、标准差 1。按模式分开索引与断点，重载严格检查点会自动启用。老检查点不加参数仍走原路径。
+- **监督。** ExIt 与蒸馏在同一次冻结采样器前向中取策略和根价值，掩码模式不用旧 `RootValueLogit` 补全未访问动作。ExIt 的逐步 TD 和零访问胜方动作权重、价值微调的 TD 也不采用旧 `OldValueProb`。对源端已清零的新数据仍从相同采样策略重算根值，精度和组批可能导致舍入差异。旧 `SearchQ`、`SearchVisits`、实际动作、结果及其他历史标签无法据此还原。旧轨迹仅作带历史偏差的对照，不和新采集结果混报。
+- **训练史。** 独立开关只控制这五列。A′ 仍须传 `--no-omniscient-critic`，不能由输入屏蔽推断 R12a 过去使用的监督。特权上界实验仍有意使用私有信息。列 95 的牌池先验另计，本开关不修改该列。
+- **导出。** [导出器](../../exp/export_native_policy.py)将屏蔽写入 TorchScript 前向和 `values`，严格包的 `vocab.json` 增加 `mask_hand_age=true`。原有 wire 和 `preprocess` 格式不变。从旧权重直接导出严格版时也需加开关。[多牌组协议核对](../../exp/check_multideck_policy.py)同时检查元数据。多轮在线训练从旧模型启动时，首轮两个槽位及对手池都使用带配置的临时副本。
+
+复跑沿用本文开头的训练机与牌池。下列 `batch` 包含排表及 JSONL 或逐局 zstd 分片，`shard` 是其中一份有效分片，`out` 为该来源独立的新目录。近似牌组留出时给 `split` 追加 `--holdout-seeds "$held"`。GPU 命令按训练机调度执行。
+
+```bash
+uv run --active python -m pytest -q exp/test_train_hand_age.py
+split=(--offline-dirs "$batch" --mask-hand-age)
+uv run --active python exp/distill_data.py "${split[@]}" --data-index "$out/strict.pt"
+common=("${split[@]}" --device cuda --bf16 --batch-games 4 --seed 42)
+uv run --active python exp/train_autostone.py exit --init "$r12a" "${common[@]}" \
+    --update-epochs 1 --lr 3e-6 --eot-mask-version 3 --no-omniscient-critic --out "$out/aprime"
+for s in base multideck; do
+    uv run --active python exp/train_distill.py --collector "$r12a" "${common[@]}" \
+        --student "$s" --epochs 1 --lr 3e-4 --data-index "$out/strict.pt" --out "$out/$s"
+    uv run --active python exp/export_native_policy.py "$out/$s/final.pt" "$shard" "$out/$s-export" --expect-student "$s"
+done
+uv run --active python exp/export_native_policy.py "$r12a" "$shard" "$out/r12a-strict" --mask-hand-age
+```
+
+**实测。** 同一台 Ryzen 9 9950X3D 机器，单核、低优先级、禁用 CUDA。取 37.2.2 旧批 `cpp114-4096` 种子 8000000、8000001 两个座位共 4 局。316 步中 315 步、67 条回合末全部含非零年龄，8 条开局均为零。冻结 R12a 在原张量上按开关屏蔽，与手工清零再用原模型前向，391 行策略与价值逐位一致。相对未屏蔽模型，价值概率最大绝对变化 0.094785。在屏蔽后策略不变的前提下，257 个有效决策中保留旧根值与重算根值的单动作目标概率最大差 0.017549，包含历史 BF16 与本次 FP32 的差异。
+
+旧 JSONL 对照逐局 zstd 副本。副本仅清零五列，并将已有根价值换成 −10、旧价值概率换成 0.25。两边均采用屏蔽模式、FP32、种子 42、每批 2 局、训练 2 局验证 2 局。A′ 学习率 3e-6，B/C 为 3e-4。一次更新含 165 个有效目标。A′、B、C 各自两份保存模型的 182、148、129 个参数及缓冲张量全部逐位相等，验证 KL 分别 0.093839、1.119695、1.102148。用时 41.01 秒，最大 RSS 1926176 KiB。这里只验证一致性。
+
+以同一批前 32 个种子的 64 局压缩样本导出未更新 R12a 严格版和上面三份小批权重。CPU BF16 下对 1、8、32、128、256、512 条重新注入五列非零值，重载后的策略和价值与清零输入均逐位一致。C 的 73 行额外核对含 1 条单决策、8 条开局、32 条回合末、32 条批决策。耗时 18.98 秒，最大 RSS 1854632 KiB。尚未验证本提交的 CUDA、原生服务和新源端采样。首次隔离测试副本缺少三个旧驱动和客户端解析包，补齐后包含 [7 项专测](../../exp/test_train_hand_age.py)的回归共 100 项通过、24 项跳过，另通过 76 项子测试。
