@@ -744,7 +744,7 @@ internal static partial class TurnValueExperiment
                 if (!AutoKnown(card)) continue;
                 // 实况仅同步本人的绑定。对手仍可见打出的随从和公开行动。
                 bool pair = card.CardId == "BE_EVENT_103e";
-                bool handBinding = pair || card.CardId is "TLC_435e" or "TLC_442e" or "TLC_900e";
+                bool handBinding = FairCard.IsHandBinding(card.CardId);
                 if (handBinding && !isOwn) continue;
                 int s1 = card.ScriptData1;
                 int s2 = card.ScriptData2;
