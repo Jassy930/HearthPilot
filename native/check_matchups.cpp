@@ -1,4 +1,7 @@
 #include <simdjson.h>
+#ifdef WITH_ZSTD
+#include "rollout_zstd.h"
+#endif
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -158,6 +161,14 @@ struct Check {
 };
 
 int main(int argc, char** argv) try {
+#ifdef WITH_ZSTD
+    if (argc == 2 && string_view(argv[1]) == "--pack") {
+        ios::sync_with_stdio(false);
+        cin.tie(nullptr);
+        rollout::pack(cin, cout);
+        return 0;
+    }
+#endif
     int groups = 1;
     bool duel = argc >= 3 && string_view(argv[2]) == "--duel";
     int split = argc;
@@ -183,10 +194,16 @@ int main(int argc, char** argv) try {
         ifstream input(argv[i]);
         size_t number = 0;
         try {
-            while (getline(input, line)) {
+            auto game = [&] {
                 if (++number == 1 && line.starts_with("\xef\xbb\xbf")) line.erase(0, 3);
                 check.game(rows.parse(line).value(), duel ? int(i > split) : -1);
-            }
+            };
+#ifdef WITH_ZSTD
+            string_view name = argv[i];
+            if (name.ends_with(".zst") || name.ends_with(".zst.tmp")) rollout::unpack(input, line, game);
+            else
+#endif
+                while (getline(input, line)) game();
             require(input.eof() && !input.bad(), "Read error");
         } catch (const exception& e) {
             throw runtime_error(string(argv[i]) + ":" + to_string(number) + ": " + e.what());

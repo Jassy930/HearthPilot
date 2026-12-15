@@ -64,9 +64,61 @@ def check(plan, lines, groups):
                 archetypes=len({label.rsplit(" #", 1)[0] for label in decks}))
 
 
+def offline_rollout_shards(directory):
+    files = sorted(path for prefix in ("rollout", "sibling") for suffix in (".jsonl", ".jsonl.zst")
+                   for path in directory.glob(f"{prefix}-*{suffix}") if path.is_file())
+    for path in files:
+        if path.suffix == ".zst" and path.with_suffix("").is_file():
+            raise ValueError(f"Both raw and compressed copies of {path.stem}")
+    return files
+
+
+def _frames(stream):
+    try:
+        from compression import zstd
+    except ImportError:
+        from backports import zstd
+
+    data = stream.read(65536)
+    if not data:
+        raise ValueError("Empty zstd shard")
+    while data:
+        offset = stream.tell() - len(data)
+        decoder = zstd.ZstdDecompressor()
+        line = bytearray()
+        while True:
+            chunk = decoder.decompress(data)
+            if chunk and (line.endswith(b"\n") or chunk.find(b"\n", 0, -1) >= 0):
+                raise ValueError(f"Expected one JSONL record per zstd frame at {offset}")
+            line.extend(chunk)
+            if decoder.eof:
+                break
+            data = stream.read(65536)
+            if not data:
+                raise ValueError(f"Truncated zstd frame at {offset}")
+        data = decoder.unused_data or stream.read(65536)
+        if not line or (data and not line.endswith(b"\n")):
+            raise ValueError(f"Expected one JSONL record per zstd frame at {offset}")
+        yield offset, line
+
+
+def indexed_lines(path, offset=0):
+    """物理偏移可直接用于 ExIt 打乱局序后的随机读取。"""
+    with path.open("rb") as stream:
+        if offset:
+            stream.seek(offset)
+        if path.suffix == ".zst":
+            for pos, line in _frames(stream):
+                yield pos, line.decode("utf-8-sig" if pos == 0 else "utf-8")
+        else:
+            while raw := stream.readline():
+                yield offset, raw.decode("utf-8-sig" if offset == 0 else "utf-8")
+                offset += len(raw)
+
+
 def read_shard(path):
-    with path.open(encoding="utf-8-sig") as f:
-        yield from f
+    for _, line in indexed_lines(path):
+        yield line
 
 
 if __name__ == "__main__":

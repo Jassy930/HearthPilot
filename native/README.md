@@ -65,6 +65,20 @@ K16 指常规预算 `rollout_k=16`。原搜索器在可能当回合获胜时会�
 
 分机部署时，采样目录只需保留 `native/sample.sh`、热门牌组 TSV、`native/build/{matchups,check_matchups,policy_server,cpp/Experiment}` 和 `exp/standard-decks-v3722.json`（预热用）。复制时跟随 `build/cpp` 符号链接。另备导出模型和动态库，包括 LibTorch、CUDA、simdjson、libgc、ICU 和 OpenSSL。用 `ldd` 检查目标机上的链接路径。
 
+### 可选的逐局 zstd 压缩
+
+Linux 上安装 libzstd 开发包后可单独构建压缩校验器。原命令继续写普通 JSONL。压缩采样会直接写入临时分片，全部回读并逐局校验通过后才生成 `rollout-*.jsonl.zst` 和 `checked.json`。计时包含压缩写出，预热和事后校验另计。失败时不要训练临时文件，管道没有未压缩副本。双模型评测沿用原格式。
+
+```sh
+make -C native build/check_matchups_zstd
+bash native/sample.sh --zstd native/build/policy/policy.pt data/compressed-7010000 100 7010000 256
+run=data/compressed-7010000
+native/build/check_matchups_zstd "$run/plan.json" "$run"/rollout-*.jsonl.zst
+uv run --with backports.zstd exp/check_matchups.py "$run/plan.json" "$run"/rollout-*.jsonl.zst
+```
+
+每个标准 zstd 帧只存一局，可以用 `zstd -dc` 还原。Python 3.14 起可用标准库，较早版本读取压缩分片需 `backports.zstd`。训练接入使用 [check_matchups.py](../exp/check_matchups.py) 的 `offline_rollout_shards`、`indexed_lines` 和 `read_shard`。本分支的训练命令仍读取原始 JSONL。格式、随机回读和速度见[压缩实验](../docs/experiments/perf.md)。
+
 ## 在现有训练和评测脚本里使用 C++
 
 Python 训练器、评测脚本、回合样本生成器和顾问桥接程序优先使用 `native/build/cpp/Experiment`。缺少该文件时沿用各脚本原有的 DLL 路径。可以用 `--worker` 显式指定原生程序或托管程序集。旧的 `lab.py`、`meta_driver.py`、`rerank_driver.py` 和 V7 PPO 仍使用参数名 `--dll`，同样支持这两种文件。只有传入 DLL 时才会启动 dotnet。旧的客户端配置若写死了 DLL，请删除 `--worker` 和对应路径，或改成相对于 `backend_cwd` 的原生程序路径。

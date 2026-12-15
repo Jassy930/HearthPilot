@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 baseline=
-if [[ ${1-} == --duel ]] && (( $# >= 7 && $# <= 9 )); then
+compress=
+if [[ ${1-} == --zstd ]]; then
+    compress=1
+    shift
+fi
+if [[ -z $compress && ${1-} == --duel ]] && (( $# >= 7 && $# <= 9 )); then
     policy=$(realpath -e -- "$2")
     baseline=$(realpath -e -- "$3")
     shift 3
@@ -9,7 +14,7 @@ elif [[ ${1-} != --duel ]] && (( $# >= 5 && $# <= 7 )); then
     policy=$(realpath -e -- "$1")
     shift
 else
-    echo "用法：bash native/sample.sh POLICY.pt 新目录 TOP 起始种子 种子数 [进程数] [每进程并发]" >&2
+    echo "用法：bash native/sample.sh [--zstd] POLICY.pt 新目录 TOP 起始种子 种子数 [进程数] [每进程并发]" >&2
     echo "评测：bash native/sample.sh --duel 候选.pt 基线.pt 新目录 TOP 起始种子 种子数 [进程数] [每进程并发]" >&2
     exit 2
 fi
@@ -21,6 +26,11 @@ done
 cd "$(dirname "$0")/.."
 bin=$PWD/native/build
 engine=$bin/cpp/Experiment
+checker=$bin/check_matchups
+if [[ -n $compress ]]; then
+    checker=$bin/check_matchups_zstd
+    [[ -x $checker ]] || { echo "请先 make -C native build/check_matchups_zstd" >&2; exit 1; }
+fi
 mkdir -- "$run"
 "$bin/matchups" native/hsguru-37.2.2-20261214.tsv "$top" "$first" "$seeds" > "$run/plan.json"
 first=$((10#$first))
@@ -47,14 +57,20 @@ start_server() {
 }
 
 sample() {
-    local prefix=$1 i start end pids=()
+    local prefix=$1 i start end cmd pids=()
     shift
     for ((i=0; i<shards; i++)); do
         # 按种子切片，交换座次的两局始终放在同一个文件。
         start=$((i * seeds / shards))
         end=$(((i + 1) * seeds / shards))
-        "$engine" "$@" matchups="$run/plan.json" first="$((first + start))" seeds="$((end - start))" \
-            workers="$workers" out="$run/$prefix-$i.jsonl" > "$run/$prefix-$i.log" 2>&1 &
+        cmd=("$engine" "$@" matchups="$run/plan.json" first="$((first + start))" seeds="$((end - start))" workers="$workers")
+        if [[ -n $compress ]]; then
+            # 只把轨迹送进压缩管道，标准输出和诊断仍写原日志。
+            "${cmd[@]}" out=/dev/fd/3 3>&1 > "$run/$prefix-$i.log" 2>&1 |
+                "$checker" --pack > "$run/$prefix-$i.jsonl.zst.tmp" &
+        else
+            "${cmd[@]}" out="$run/$prefix-$i.jsonl" > "$run/$prefix-$i.log" 2>&1 &
+        fi
         pids+=("$!")
     done
     for i in "${!pids[@]}"; do
@@ -80,5 +96,12 @@ rollout=(autostone-rollout model="$model" opp_model=self search_mode=gumbel roll
     out="$run/warm.jsonl" > "$run/warm.log" 2>&1 || { tail "$run/warm.log" >&2; exit 1; }
 TIMEFORMAT=%3R
 { time sample rollout "${rollout[@]}"; } 2> "$run/elapsed" || { cat "$run/elapsed" >&2; exit 1; }
-"$bin/check_matchups" "$run/plan.json" "$run"/rollout-*.jsonl | tee "$run/checked.json"
+if [[ -n $compress ]]; then
+    parts=("$run"/rollout-*.jsonl.zst.tmp)
+    report=$("$checker" "$run/plan.json" "${parts[@]}")
+    for part in "${parts[@]}"; do mv -- "$part" "${part%.tmp}"; done
+else
+    report=$("$checker" "$run/plan.json" "$run"/rollout-*.jsonl)
+fi
+printf '%s\n' "$report" | tee "$run/checked.json"
 echo "采样耗时 $(cat "$run/elapsed") 秒，结果保存在 $run"
