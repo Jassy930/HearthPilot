@@ -80,7 +80,7 @@ def _training_history(game, stats):
     check_cursors(game)
 
 
-def check(plan, lines, groups, *, audit=None):
+def check(plan, lines, groups, *, audit=None, inspect=None):
     labels = [d["Label"] for d in plan["Decks"]]
     first = plan["First"]
     pairs = plan["Pairs"]
@@ -136,6 +136,8 @@ def check(plan, lines, groups, *, audit=None):
             _training_history(game, audit)
             audit["draws"] += game["Winner"] == 0
             audit["raw_utf8"] += len(line.encode())
+        if inspect is not None:
+            inspect(game)
     expected = 2 * groups * len(pairs)
     if len(seen) != expected:
         raise ValueError(f"Expected {expected} games, got {len(seen)}")
