@@ -6,7 +6,7 @@ from contextlib import contextmanager, ExitStack
 from copy import deepcopy
 from dataclasses import dataclass, asdict, replace
 import filecmp
-from itertools import zip_longest
+from itertools import islice, zip_longest
 import json
 import math
 from pathlib import Path
@@ -1264,8 +1264,9 @@ def game_directory_files(path):
             or offline_rollout_shards(path) or [p for p in sorted(path.glob("*.jsonl")) if p.name != "warm.jsonl"])
 
 
-def indexed_games(path):
-    for offset, line in indexed_lines(path):
+def indexed_games(path, start=0, limit=None):
+    # 按物理行或压缩帧限长，在过滤空行、无效对局之前切块。
+    for offset, line in islice(indexed_lines(path, start), limit):
         if line.strip():
             yield offset, json.loads(line)
 

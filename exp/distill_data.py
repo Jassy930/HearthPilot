@@ -3,6 +3,7 @@
 import argparse
 from functools import partial
 import json
+import mmap
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,6 +11,9 @@ import torch
 
 import train_autostone as auto
 from deck_pool import read_holdout
+
+
+INDEX_CHUNK = 256
 
 
 def file_stamp(path):
@@ -50,8 +54,8 @@ def training_batches(entries, args, vocab, config):
         yield (states, history, move(indices), move(cursors)), targets
 
 
-def _index_rows(path, config, held):
-    for offset, game in auto.indexed_games(path):
+def _index_rows(path, config, held, start=0, limit=None):
+    for offset, game in auto.indexed_games(path, start, limit):
         if game["Winner"] not in (0, 1, 2):
             continue
         seed = game["Seed"]
@@ -60,8 +64,38 @@ def _index_rows(path, config, held):
         yield offset, key, stats
 
 
-def _index_shard(path, *, config, held):
-    return list(_index_rows(path, config, held))
+def _chunk_offsets(path):
+    """每个并行任务只回传有限局数的逐局统计，压缩片仅预读帧边界。"""
+    with path.open("rb") as stream:
+        offset = 0
+        if path.suffix != ".zst":
+            for i, line in enumerate(stream):
+                if i % INDEX_CHUNK == 0:
+                    yield offset
+                offset += len(line)
+            return
+        try:
+            from compression import zstd
+        except ImportError:
+            from backports import zstd
+        size = path.stat().st_size
+        if not size:
+            raise ValueError("Empty zstd shard")
+        while offset < size:
+            yield offset
+            # 每块释放映射，避免大文件已经访问的页面一直留在进程中。
+            base = offset - offset % mmap.ALLOCATIONGRANULARITY
+            with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ, offset=base) as data:
+                for _ in range(INDEX_CHUNK):
+                    with memoryview(data)[offset - base:] as frame:
+                        offset += zstd.get_frame_size(frame)
+                    if offset == size:
+                        break
+
+
+def _index_chunk(task, *, config, held):
+    path, start = task
+    return list(_index_rows(path, config, held, start, INDEX_CHUNK))
 
 
 def data_files(directories):
@@ -140,14 +174,17 @@ def prepare_data(args, model, *, keep_stats=False, index_workers=0):
     def training_moments():
         seen = set()
         if index_workers:
-            # 每次只预读一个分片。逐局按分片原顺序相加，避免并行归约改变模型初值。
+            # 保留分片及逐局归约顺序，避免浮点相加顺序改变模型初值。
+            chunks = [(path, offset) for path in shards for offset in _chunk_offsets(path)]
             parts = torch.utils.data.DataLoader(
-                shards, batch_size=None, num_workers=index_workers, multiprocessing_context="spawn",
+                chunks, batch_size=None, num_workers=index_workers, multiprocessing_context="spawn",
                 generator=torch.Generator(), prefetch_factor=1, timeout=120,
-                collate_fn=partial(_index_shard, config=model.config, held=held))
+                collate_fn=partial(_index_chunk, config=model.config, held=held))
+            paths = (path for path, _ in chunks)
         else:
+            paths = shards
             parts = (_index_rows(path, model.config, held) for path in shards)
-        for path, rows in zip(shards, parts, strict=True):
+        for path, rows in zip(paths, parts, strict=True):
             for offset, key, stats in rows:
                 seed = key[0]
                 if key in seen:

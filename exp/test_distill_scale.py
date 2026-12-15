@@ -13,6 +13,7 @@ import torch
 
 import train_autostone as auto
 import train_distill as distill
+import distill_data
 from distill_curve import curves, read_run
 from distill_data import prepare_data, write_export_example
 from test_distill_resume import tiny
@@ -223,11 +224,54 @@ def test_value_ft_loads_multideck_shards_and_freezes_all_policy_parameters(tmp_p
     assert not torch.equal(model.value_head[-1].weight, fitted.value_head[-1].weight)
 
 
-def test_auxiliary_bc_reads_only_selected_records_in_original_order(tmp_path):
+@pytest.fixture
+def zstd():
     try:
         from compression import zstd
     except ImportError:
         zstd = pytest.importorskip("backports.zstd")
+    return zstd
+
+
+def test_parallel_index_chunks_keep_physical_offsets_and_moments(tmp_path, zstd):
+    n = distill_data.INDEX_CHUNK
+    held = tmp_path / "held.json"
+    held.write_text(json.dumps([n + 2, 2 * n + 1]))
+    for part, ext in enumerate((".jsonl", ".jsonl.zst")):
+        path = tmp_path / f"rollout-{part}{ext}"
+        offsets = []
+        with path.open("wb") as f:
+            for i in range(n * 2 + part):
+                if i % n == 0:
+                    offsets.append(f.tell())
+                seed = 2 * n * part + i + 1
+                row = dict(State=dict(Dense128=[seed / 13.] * 128))
+                g = dict(Seed=seed, Seat=1, Winner=-1 if i == n else 1, Steps=[row], EotSamples=[row])
+                line = b" " if i == n - 1 else json.dumps(g).encode()
+                if i != n * 2 + part - 1:
+                    line += b"\n"
+                f.write(zstd.compress(line) if part else line)
+        assert list(distill_data._chunk_offsets(path)) == offsets
+
+    def build(workers):
+        stats = SimpleNamespace(config=auto.AutoConfig(mask_hand_age=True, mask_eot_dead_features=True,
+                                                       eot_mask_version=3),
+                                dense_mean=torch.zeros(128), dense_std=torch.ones(128))
+        args = SimpleNamespace(offline_dirs=[tmp_path], data_index=tmp_path / f"{workers}.pt",
+                               holdout_seeds=held, evaluate=None)
+        return (prepare_data(args, stats, index_workers=workers), stats.dense_mean, stats.dense_std)
+
+    split, mean, std = build(0)
+    parallel, other_mean, other_std = build(2)
+    assert parallel == split and torch.equal(mean, other_mean) and torch.equal(std, other_std)
+    assert [g.seed for g in split[2]] == [n + 2, 2 * n + 1]
+    assert sum(map(len, split[:3])) == 4 * n - 3
+    path.write_bytes(path.read_bytes()[:-1])
+    with pytest.raises(zstd.ZstdError):
+        list(distill_data._chunk_offsets(path))
+
+
+def test_auxiliary_bc_reads_only_selected_records_in_original_order(tmp_path, zstd):
     games = [dict(sample(.1), Seed=s, Seat=seat) for s in (1, 2, 10, 11, 20, 25) for seat in (1, 2)]
     games[6]["Steps"] = []
     games[7]["Winner"] = -1
