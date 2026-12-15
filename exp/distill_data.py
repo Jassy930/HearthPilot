@@ -64,14 +64,14 @@ def _index_rows(path, config, held, start=0, limit=None):
         yield offset, key, stats
 
 
-def _chunk_offsets(path):
+def _index_chunks(path):
     """每个并行任务只回传有限局数的逐局统计，压缩片仅预读帧边界。"""
     with path.open("rb") as stream:
         offset = 0
         if path.suffix != ".zst":
             for i, line in enumerate(stream):
                 if i % INDEX_CHUNK == 0:
-                    yield offset
+                    yield path, offset, INDEX_CHUNK
                 offset += len(line)
             return
         try:
@@ -80,22 +80,28 @@ def _chunk_offsets(path):
             from backports import zstd
         size = path.stat().st_size
         if not size:
-            raise ValueError("Empty zstd shard")
+            yield path, 0, None
         while offset < size:
-            yield offset
             # 每块释放映射，避免大文件已经访问的页面一直留在进程中。
+            start = offset
             base = offset - offset % mmap.ALLOCATIONGRANULARITY
-            with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ, offset=base) as data:
-                for _ in range(INDEX_CHUNK):
-                    with memoryview(data)[offset - base:] as frame:
-                        offset += zstd.get_frame_size(frame)
-                    if offset == size:
-                        break
+            try:
+                with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ, offset=base) as data:
+                    for _ in range(INDEX_CHUNK):
+                        with memoryview(data)[offset - base:] as frame:
+                            offset += zstd.get_frame_size(frame)
+                        if offset == size:
+                            break
+            except zstd.ZstdError:
+                # 预扫不抢先报错。由原解码器从该块起点顺序检查剩余帧和物理偏移。
+                yield path, start, None
+                return
+            yield path, start, INDEX_CHUNK
 
 
 def _index_chunk(task, *, config, held):
-    path, start = task
-    return list(_index_rows(path, config, held, start, INDEX_CHUNK))
+    path, start, limit = task
+    return list(_index_rows(path, config, held, start, limit))
 
 
 def data_files(directories):
@@ -175,12 +181,12 @@ def prepare_data(args, model, *, keep_stats=False, index_workers=0):
         seen = set()
         if index_workers:
             # 保留分片及逐局归约顺序，避免浮点相加顺序改变模型初值。
-            chunks = [(path, offset) for path in shards for offset in _chunk_offsets(path)]
+            chunks = [chunk for path in shards for chunk in _index_chunks(path)]
             parts = torch.utils.data.DataLoader(
                 chunks, batch_size=None, num_workers=index_workers, multiprocessing_context="spawn",
                 generator=torch.Generator(), prefetch_factor=1, timeout=120,
                 collate_fn=partial(_index_chunk, config=model.config, held=held))
-            paths = (path for path, _ in chunks)
+            paths = (path for path, _, _ in chunks)
         else:
             paths = shards
             parts = (_index_rows(path, model.config, held) for path in shards)

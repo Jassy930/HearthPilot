@@ -251,7 +251,7 @@ def test_parallel_index_chunks_keep_physical_offsets_and_moments(tmp_path, zstd)
                 if i != n * 2 + part - 1:
                     line += b"\n"
                 f.write(zstd.compress(line) if part else line)
-        assert list(distill_data._chunk_offsets(path)) == offsets
+        assert list(distill_data._index_chunks(path)) == [(path, off, n) for off in offsets]
 
     def build(workers):
         stats = SimpleNamespace(config=auto.AutoConfig(mask_hand_age=True, mask_eot_dead_features=True,
@@ -266,9 +266,34 @@ def test_parallel_index_chunks_keep_physical_offsets_and_moments(tmp_path, zstd)
     assert parallel == split and torch.equal(mean, other_mean) and torch.equal(std, other_std)
     assert [g.seed for g in split[2]] == [n + 2, 2 * n + 1]
     assert sum(map(len, split[:3])) == 4 * n - 3
-    path.write_bytes(path.read_bytes()[:-1])
-    with pytest.raises(zstd.ZstdError):
-        list(distill_data._chunk_offsets(path))
+
+
+def test_zstd_index_reports_original_frame_error_and_offset(tmp_path, zstd):
+    path = tmp_path / "rollout-0.jsonl.zst"
+    config = auto.AutoConfig()
+    args = SimpleNamespace(offline_dirs=[tmp_path], data_index=tmp_path / "index.pt", holdout_seeds=None,
+                           evaluate=None)
+    model = SimpleNamespace(config=config, dense_mean=torch.zeros(128), dense_std=torch.ones(128))
+    n = distill_data.INDEX_CHUNK
+    lines = [(json.dumps(dict(Seed=i, Seat=1, Winner=1)) + "\n").encode() for i in range(n + 2)]
+    prefix = b"".join(map(zstd.compress, lines[:n]))
+    multi = zstd.compress(lines[n] + lines[n + 1])
+    bad_line = f"Expected one JSONL record per zstd frame at {len(prefix)}"
+    for data, error in (
+        (b"", "Empty zstd shard"),
+        (multi, "Expected one JSONL record per zstd frame at 0"),
+        (prefix + multi, bad_line),
+        (prefix + multi + b"x", bad_line),
+        (prefix + zstd.compress(lines[n].rstrip()) + zstd.compress(lines[n + 1]), bad_line),
+        (prefix + zstd.compress(lines[n])[:-1], f"Truncated zstd frame at {len(prefix)}"),
+    ):
+        path.write_bytes(data)
+        with pytest.raises(ValueError, match=error):
+            prepare_data(args, model, index_workers=0)
+        with pytest.raises(ValueError, match=error):
+            for chunk in distill_data._index_chunks(path):
+                distill_data._index_chunk(chunk, config=config, held=set())
+        assert not args.data_index.exists()
 
 
 def test_auxiliary_bc_reads_only_selected_records_in_original_order(tmp_path, zstd):
