@@ -16,12 +16,13 @@ from distill_data import file_stamp, prepare_data, training_batches
 import train_autostone as auto
 
 
-def random_model(vocab_size, seed, multideck=False, *, action_head="v3", resource_encoder="mean"):
+def random_model(vocab_size, seed, multideck=False, *, action_head="v3", resource_encoder="mean",
+                 public_history="counts"):
     torch.manual_seed(seed)
     config = auto.AutoConfig(history_mode="none", mask_eot_dead_features=True, eot_mask_version=3,
                              use_omniscient_critic=False, use_deck_context=multideck,
                              history_layers=1 if multideck else 3, action_head=action_head,
-                             resource_encoder=resource_encoder)
+                             resource_encoder=resource_encoder, public_history=public_history)
     model = auto.AutoStoneNet(vocab_size, config)
     # V3 默认把语义表和可学习残差都置零。独立随机码使不同卡牌从第一步就可区分。
     model.sem_emb[1:].normal_(std=config.sem_dim ** -0.5)
@@ -32,7 +33,14 @@ def update(model, collector, optimizer, inputs, targets, args):
     select = targets["has_search_q"]
     rows = targets["policy_rows"][select]
     with torch.no_grad(), auto.autocast(args):
-        prior = collector.forward_game_trajectory(*inputs)
+        prior_batch = inputs[0]
+        prior_mode = collector.config.public_history
+        if collector.config.use_deck_context and (prior_mode == "counts") != (model.config.public_history == "counts"):
+            # 旧 C 还统计 11 和 12，换教师时必须从原始前缀按采样方的口径重建先验。
+            from multideck import add_history
+            prior_batch = {k: v for k, v in prior_batch.items() if k not in ("ev_meta", "ev_lengths")}
+            add_history(prior_batch, inputs[1]["ev_meta"], inputs[2], inputs[3], public_history=prior_mode)
+        prior = collector.forward_game_trajectory(prior_batch, *inputs[1:])
     with auto.autocast(args):
         output = model.forward_game_trajectory(*inputs)
     vf = F.binary_cross_entropy_with_logits(output["value_logit"], targets["outcome"], reduction="none")
@@ -49,7 +57,7 @@ def update(model, collector, optimizer, inputs, targets, args):
 
 def run(args):
     started = time.perf_counter()
-    options = {k: getattr(args, k) for k in ("action_head", "resource_encoder") if getattr(args, k, None)}
+    options = {k: getattr(args, k) for k in ("action_head", "resource_encoder", "public_history") if getattr(args, k, None)}
     collector, vocab = auto.load_checkpoint(args.collector, args.device)
     if args.evaluate:
         model, saved_vocab = auto.load_checkpoint(args.evaluate, args.device)
@@ -88,6 +96,7 @@ def run(args):
         raise ValueError("Student and collector must use identical EOT masking")
     if collector.config.use_deck_context and not model.config.use_deck_context:
         raise ValueError("A deck-conditioned collector requires starting decks for target reconstruction")
+    args.public_collector = collector.config.public_history != "counts"
     if model.config.use_deck_context:
         from multideck import load_decks
         args.decks = load_decks(args.offline_dirs, vocab)
@@ -210,6 +219,7 @@ def main():
                         help="仅随机学生初始化。属性投影权重乘 4、位置向量乘 0.25，或两者同时使用。默认保持原样。")
     parser.add_argument("--action-head", choices=auto.ACTION_HEADS, help="学生动作头，默认 v3，评估时仅核对")
     parser.add_argument("--resource-encoder", choices=auto.RESOURCE_ENCODERS, help="剩余牌库编码，默认 mean，评估时仅核对")
+    parser.add_argument("--public-history", choices=auto.PUBLIC_HISTORIES, help="公开历史消融，默认 counts，评估时仅核对")
     parser.add_argument("--data-index", type=Path, help="两种学生共用的分片偏移、切分与训练集归一化统计")
     parser.add_argument("--holdout-seeds", type=Path, help="近似牌组留出种子 JSON 数组，两座位均隔离")
     parser.add_argument("--resume", action="store_true", help="从输出目录的 resume.pt 继续相同训练")
@@ -236,7 +246,7 @@ def main():
         parser.error("Evaluation does not update or resume training")
     if args.token_init and (args.from_collector or args.evaluate):
         parser.error("--token-init requires a randomly initialized student")
-    if (args.action_head or args.resource_encoder) and (args.from_collector or args.student == "base"):
+    if (args.action_head or args.resource_encoder or args.public_history) and (args.from_collector or args.student == "base"):
         parser.error("Specify the model variant only for a new multideck student or evaluation")
     if args.save_every < 1 or (args.max_updates is not None and args.max_updates < 1):
         parser.error("Expected positive update limits")

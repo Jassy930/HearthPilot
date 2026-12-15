@@ -10,9 +10,9 @@ import torch
 from autostone_fast_inference import _serving_model, prepare_policy_rows
 from autostone_gpu_server import prev_turns_prefix_length
 from check_matchups import read_shard
-from multideck import add_context, load_decks
+from multideck import add_context, check_public_turns, load_decks
 from train_autostone import (
-    ACTION_HEADS, RESOURCE_ENCODERS, add_hand_age_option, clock_metrics_from_logits,
+    ACTION_HEADS, PUBLIC_HISTORIES, RESOURCE_ENCODERS, add_hand_age_option, clock_metrics_from_logits,
     encode_events, encode_state, eot_mask_tag_ids, load_checkpoint, pack_history, pack_states,
 )
 
@@ -65,7 +65,7 @@ class Policy(torch.nn.Module):
 
 @torch.no_grad()
 def export(checkpoint, rollout, out, *, device="cuda", expect_student=None, mask_hand_age=False,
-           expect_action_head=None, expect_resource_encoder=None):
+           expect_action_head=None, expect_resource_encoder=None, expect_public_history=None):
     model, vocab = load_checkpoint(checkpoint, device, mask_hand_age=mask_hand_age)
     model.eval().requires_grad_(False)
     cfg = model.config
@@ -73,6 +73,8 @@ def export(checkpoint, rollout, out, *, device="cuda", expect_student=None, mask
         raise ValueError(f"Expected action head {expect_action_head}, got {cfg.action_head}")
     if expect_resource_encoder is not None and cfg.resource_encoder != expect_resource_encoder:
         raise ValueError(f"Expected resource encoder {expect_resource_encoder}, got {cfg.resource_encoder}")
+    if expect_public_history is not None and cfg.public_history != expect_public_history:
+        raise ValueError(f"Expected public history {expect_public_history}, got {cfg.public_history}")
     if expect_student is not None:
         actual = "multideck" if cfg.use_deck_context else "base"
         if actual != expect_student or cfg.use_omniscient_critic or cfg.use_delta_head or cfg.history_mode != "none":
@@ -92,6 +94,8 @@ def export(checkpoint, rollout, out, *, device="cuda", expect_student=None, mask
         histories, history_rows, cursors = [], [], []
     for line in read_shard(rollout):
         game = json.loads(line)
+        if cfg.public_history != "counts":
+            check_public_turns(game)
         if cfg.history_mode != "none" or cfg.use_deck_context:
             events = {seat: encode_events(game[f"EventsSeat{seat}"], vocab) for seat in (1, 2)}
         if cfg.use_deck_context:
@@ -134,7 +138,13 @@ def export(checkpoint, rollout, out, *, device="cuda", expect_student=None, mask
         batch = pack_states(rows[:size], device, config=cfg)
         if cfg.use_deck_context:
             add_context((batch, pack_history(histories, device), torch.tensor(history_rows[:size], device=device),
-                         torch.tensor(cursors[:size], device=device)), rows[:size])
+                         torch.tensor(cursors[:size], device=device)), rows[:size], public_history=cfg.public_history)
+            if cfg.public_history != "counts":
+                width = int(batch["ev_lengths"].max())
+                batch["ev_meta"] = batch["ev_meta"][:, :width].contiguous()
+                batch["ev_src"] = batch["ev_meta"].new_zeros((size, width))
+                batch["ev_tgt"] = torch.zeros_like(batch["ev_src"])
+                batch["ev_delta"] = batch["dense"].new_zeros((size, width, 6))
         elif cfg.history_mode != "none":
             batch.update(pack_history(rows[:size], device))
         return batch
@@ -193,7 +203,11 @@ def export(checkpoint, rollout, out, *, device="cuda", expect_student=None, mask
         info["mask_hand_age"] = True
     info.update(cfg.variants())
     version = cfg.eot_mask_version if cfg.mask_eot_dead_features else 0
-    tags = [version, "deck_v1" if cfg.use_deck_context else cfg.history_mode, len(vocab), cfg.ev_type_vocab,
+    mode = "deck_v1" if cfg.use_deck_context else cfg.history_mode
+    if cfg.public_history != "counts":
+        mode = "deck_v2"
+        info["history_mode"] = "public"  # 禁用只按当前状态缓存、会略过历史的旧客户端路径。
+    tags = [version, mode, len(vocab), cfg.ev_type_vocab,
             len(global_ids), *sorted(global_ids), len(eot_ids), *sorted(eot_ids)]
     torch.jit.save(trace, str(out / "policy.pt"), _extra_files={
         "vocab.json": json.dumps(info), "preprocess": " ".join(map(str, tags))})
@@ -208,6 +222,8 @@ if __name__ == "__main__":
     parser.add_argument("--expect-student", choices=("base", "multideck"), help="核对 B/C 学生类型后再导出")
     parser.add_argument("--expect-action-head", choices=ACTION_HEADS, help="核对训练检查点的动作头")
     parser.add_argument("--expect-resource-encoder", choices=RESOURCE_ENCODERS, help="核对剩余牌库编码方式")
+    parser.add_argument("--expect-public-history", choices=PUBLIC_HISTORIES, help="核对公开历史编码方式")
     args = parser.parse_args()
     export(args.checkpoint, args.rollout, args.out, expect_student=args.expect_student, mask_hand_age=args.mask_hand_age,
-           expect_action_head=args.expect_action_head, expect_resource_encoder=args.expect_resource_encoder)
+           expect_action_head=args.expect_action_head, expect_resource_encoder=args.expect_resource_encoder,
+           expect_public_history=args.expect_public_history)

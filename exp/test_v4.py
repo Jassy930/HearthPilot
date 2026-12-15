@@ -15,7 +15,8 @@ import train_distill as distill
 
 
 VARIANTS = [dict(action_head="flat"), dict(action_head="hierarchical"),
-            dict(resource_encoder="set"), dict(resource_encoder="cross")]
+            dict(resource_encoder="set"), dict(resource_encoder="cross"),
+            *(dict(public_history=mode) for mode in ("public_counts", "recent", "turns", "decay"))]
 DECKS = {"mine": ((1, 1, 0, 1), (2, 2, 0, 1))}
 
 
@@ -177,13 +178,14 @@ def test_evaluation_checks_requested_variant_before_loading_data(tmp_path, capsy
     checkpoint = tmp_path / "model.pt"
     auto.save_checkpoint(checkpoint, model, VOCAB)
     args = SimpleNamespace(collector=checkpoint, evaluate=checkpoint, device="cpu")
-    for key, other in (("action_head", "hierarchical"), ("resource_encoder", "mean")):
+    for key, other in (("action_head", "hierarchical"), ("resource_encoder", "mean"), ("public_history", "turns")):
         with pytest.raises(ValueError, match=key):
             distill.run(SimpleNamespace(**vars(args), **{key: other}))
     shard = tmp_path / "rollout-0.jsonl"
     shard.write_text(json.dumps(dict(game(), Seed=10)) + "\n")
     argv = ["train_distill.py", "--collector", str(checkpoint), "--evaluate", str(checkpoint),
-            "--offline-dirs", str(tmp_path), "--action-head", "flat", "--resource-encoder", "cross"]
+            "--offline-dirs", str(tmp_path), "--action-head", "flat", "--resource-encoder", "cross",
+            "--public-history", "counts"]
     with patch.object(sys, "argv", argv), patch("multideck.load_decks", return_value=DECKS):
         distill.main()
     metrics = json.loads(capsys.readouterr().out)
@@ -222,20 +224,34 @@ def test_training_resume_self_update_and_native_export(tmp_path, variant):
         export(final, shard, tmp_path, device="cpu", expect_action_head="v3" if "action_head" in variant else "flat")
     with pytest.raises(ValueError, match="resource encoder"):
         export(final, shard, tmp_path, device="cpu", expect_resource_encoder="mean" if "resource_encoder" in variant else "set")
+    with pytest.raises(ValueError, match="public history"):
+        export(final, shard, tmp_path, device="cpu", expect_public_history="counts" if "public_history" in variant else "recent")
     g = game()
     g["Steps"] *= 8
     shard.write_text(json.dumps(g) + "\n")
     with patch("export_native_policy.load_decks", return_value=DECKS):
         export(final, shard, tmp_path, device="cpu", expect_student="multideck",
-               expect_action_head=model.config.action_head, expect_resource_encoder=model.config.resource_encoder)
+               expect_action_head=model.config.action_head, expect_resource_encoder=model.config.resource_encoder,
+               expect_public_history=model.config.public_history)
     metadata = {"vocab.json": "", "preprocess": ""}
     trace = torch.jit.load(str(tmp_path / "policy.pt"), _extra_files=metadata)
-    assert variant.items() <= json.loads(metadata["vocab.json"]).items()
-    assert metadata["preprocess"].split()[1] == b"deck_v1"
+    info = json.loads(metadata["vocab.json"])
+    public = "public_history" in variant
+    assert variant.items() <= info.items()
+    assert info["history_mode"] == ("public" if public else "none")
+    assert metadata["preprocess"].split()[1] == (b"deck_v2" if public else b"deck_v1")
+    if public:
+        fixture = torch.load(tmp_path / "batch-8.pt", weights_only=True)
+        assert fixture["ev_meta"].shape == (8, 1, 5)
+        assert not fixture["ev_meta"][..., 2:4].any()
+        assert not any(fixture[k].count_nonzero() for k in ("ev_src", "ev_tgt", "ev_delta"))
     model.eval()
     for width, deck_width in ((0, 0), (1, 1), (6, 2), (79, 4)):
         g = action_game()
         step = g["Steps"][0]
+        if public:
+            step["EventCursor"] = {0: 0, 1: 1, 6: 3, 79: 450}[width]
+            g["EventsSeat1"] *= 150
         batch = inputs_for(g, model.config)[0]
         batch["deck"] = torch.arange(1, deck_width + 1).expand(2, -1)
         batch["deck_counts"] = torch.ones(2, deck_width)
@@ -243,6 +259,8 @@ def test_training_resume_self_update_and_native_export(tmp_path, variant):
             batch[key] = batch[key][:, torch.arange(width) % len(step["Actions"])]
         with torch.no_grad(), torch.autocast("cpu", dtype=torch.bfloat16, cache_enabled=False):
             expected = model(batch)
+        if public:
+            batch["ev_meta"] = batch["ev_meta"][:, :batch["ev_lengths"].max()]
         with torch.jit.optimized_execution(False):
             batch["start_memory"], batch["start_mask"] = trace.encode_decks(batch.pop("start_cards"))
             torch.testing.assert_close(trace(batch)[:, 1:], expected["policy_logits"], atol=0, rtol=0)
