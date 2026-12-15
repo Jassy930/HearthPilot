@@ -56,6 +56,9 @@ static void training(element game) {
             element state = sample["State"];
             require(state["Turn"].is_int64(), "Missing state turn");
             features(state["Dense128"], 128);
+            auto dense = state["Dense128"].get_array().value();
+            for (size_t k = 84; k < 89; ++k)
+                require(dense.at(k).get_double().value() == 0, "Unmasked opponent hand age");
             counts(state["OwnDeck"]);
             counts(state["OppPlayed"]);
             auto tokens = state["Tokens"].get_array().value();

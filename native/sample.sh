@@ -91,6 +91,10 @@ sample() {
             echo "分片 $prefix-$i 没有确认使用指定公开牌池，请检查客户端版本" >&2
             return 1
         fi
+        if ! grep -Fxq 'AutoStone opponent hand age: masked' "$run/$prefix-$i.log"; then
+            echo "分片 $prefix-$i 没有确认屏蔽对手手牌年龄，请重新构建客户端" >&2
+            return 1
+        fi
     done
 }
 

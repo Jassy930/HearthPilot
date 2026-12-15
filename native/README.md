@@ -63,6 +63,8 @@ bash native/sample.sh native/build/policy/policy.pt data/r12a-7010000 100 701000
 
 正式采样的 `--training` 还逐局检查双座位开局、回合末状态、事件和游标、状态向量、组件、动作、旧策略估计及两类私有辅助标签。它检查格式和引用范围，无法证明动作符合游戏规则。旧数据和无私有标签的冷启动轨迹省略该选项，仍校验配对、选择下标和搜索统计。
 
+AutoStone 的采样、对战、搜索与实况编码都将 `Dense128[84:89]` 置零。跟踪卡牌穿过隐藏牌库后的实体编号可能透露手牌身份，见[实况与轨迹对照](../docs/experiments/model.md)。保留向量维度、公开手牌张数、其余时间特征和训练标签。采样和对战脚本要求每个分片确认使用新编码，`--training` 还会拒绝这五列非零的样本。旧客户端需重新构建。以旧轨迹训练时，即使输入已屏蔽，搜索目标仍可能受原特征影响，不作严格公平实验。
+
 K16 指常规预算 `rollout_k=16`。原搜索器在可能当回合获胜时会把预算提高到 `lethal_k=64`。这一逻辑在 `lethal_ms=0` 时仍然生效。搜索也可能提前结束。`checked.json` 中的 `search_steps` 统计至少有一次搜索访问的多动作决策，`search_visits` 累加这些决策实际记录的访问次数。存在零访问的多动作决策时，另列 `zero_visit_steps`。
 
 分机部署时，采样目录只需保留 `native/sample.sh`、热门牌组 TSV、`native/build/{matchups,check_matchups,policy_server,cpp/Experiment}` 和 `exp/standard-decks-v3722.json`（预热用）。复制时跟随 `build/cpp` 符号链接。另备导出模型和动态库，包括 LibTorch、CUDA、simdjson、libgc、ICU 和 OpenSSL。用 `ldd` 检查目标机上的链接路径。

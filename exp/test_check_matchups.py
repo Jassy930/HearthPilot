@@ -53,6 +53,7 @@ class CheckMatchups(unittest.TestCase):
             for path, invalid in (("", None), ("Turn0Samples.0.Seat", 2), ("EotSamples", []),
                                   ("EventsSeat2.0.Delta6", []), ("Steps.0.EventCursor", 2),
                                   ("Steps.0.State.Dense128", [0] * 127), ("Steps.0.State.Tokens.0.Attrs", []),
+                                  ("Steps.1.State.Dense128", [0] * 88 + [1] + [0] * 39),
                                   ("Steps.0.State.Tokens.0.CompRoles", []), ("Steps.0.State.Tokens.0.CompIds", None),
                                   ("Steps.0.OppHandIds", None), ("Steps.0.OppDeckCounts", None),
                                   ("Steps.0.State.OwnDeck.0.Count", 0), ("Steps.0.State.OppPlayed", None),
@@ -183,6 +184,7 @@ class CheckMatchups(unittest.TestCase):
 out=${!#}
 if [[ $out != out=/dev/fd/3 ]]; then exit 0; fi
 echo diagnostics
+if [[ ${LEGACY:-0} == 0 ]]; then echo 'AutoStone opponent hand age: masked' >&2; fi
 cat games.jsonl > /dev/fd/3
 exit "$PRODUCER_EXIT"
 """)
@@ -198,17 +200,19 @@ exit "$PRODUCER_EXIT"
                 self.assertEqual(raw.read_text(), original)
                 if code:
                     self.assertGreater((run / "rollout-0.jsonl.zst.tmp").stat().st_size, 0)
-            for reason in ("unconfirmed", "incomplete"):
+            for reason in ("unconfirmed", "legacy", "incomplete"):
                 run = root / reason
                 if reason == "incomplete":
                     raw.write_text("\n".join(map(json.dumps, self.games[::2])))
                 flags = ["--population", root / "plan.json"] if reason == "unconfirmed" else []
                 proc = subprocess.run(["bash", script, *flags, "--zstd", root / "plan.json", run,
                                        "100", "42", "2", "1"], capture_output=True, timeout=10,
-                                      env=dict(os.environ, PRODUCER_EXIT="0"))
+                                      env=dict(os.environ, PRODUCER_EXIT="0", LEGACY=str(int(reason == "legacy"))))
                 self.assertNotEqual(proc.returncode, 0)
                 if flags:
                     self.assertIn("没有确认".encode(), proc.stderr)
+                if reason == "legacy":
+                    self.assertIn("手牌年龄".encode(), proc.stderr)
                 self.assertFalse((run / "checked.json").exists())
                 self.assertFalse((run / "rollout-0.jsonl.zst").exists())
 

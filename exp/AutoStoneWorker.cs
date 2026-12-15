@@ -483,8 +483,9 @@ internal static partial class TurnValueExperiment
         Span<double> rules = stackalloc double[20];
         MetaSearchNet.FillLiveGlobalRules20(own, enemy, rules);
         for (int i = 0; i < rules.Length; i++) dense[64 + i] = (float)rules[i];
+        // 实况请求也可能带旧版时间特征。跨隐藏区的手牌实体关联不可假定公开。
         if (!temporal.IsEmpty)
-            for (int i = 0; i < 12; i++) dense[84 + i] = (float)temporal[i];
+            for (int i = 5; i < 12; i++) dense[84 + i] = (float)temporal[i];
         MetaSearchNet.FillAura4(own, enemy, dense.Slice(96, 4));
         dense[100] = Math.Clamp(cardsPlayed, 0, 15) / 5f;
         dense[101] = Math.Clamp(controller.CurrentSpellPower, 0, 10) / 5f;
@@ -1302,8 +1303,6 @@ internal static partial class TurnValueExperiment
         private readonly OwnDeckLedger[] ledgers = new OwnDeckLedger[3];
         private readonly AutoStats[] previous = new AutoStats[3], turnStart = new AutoStats[3];
         private readonly int[] seenTurn = new int[3];
-        private readonly Dictionary<int, int> handEntered = [];
-        private readonly HashSet<int> mulliganKept = [];
         private readonly AutoEventLog.PendingEvent[] pending = new AutoEventLog.PendingEvent[3];
         private bool opened;
         private bool capturedStartOfGame;
@@ -1379,8 +1378,6 @@ internal static partial class TurnValueExperiment
             previous.CopyTo(copy.previous, 0);
             turnStart.CopyTo(copy.turnStart, 0);
             seenTurn.CopyTo(copy.seenTurn, 0);
-            foreach (var pair in handEntered) copy.handEntered.Add(pair.Key, pair.Value);
-            copy.mulliganKept.UnionWith(mulliganKept);
             return copy;
         }
 
@@ -1411,11 +1408,6 @@ internal static partial class TurnValueExperiment
             {
                 logs[seat].StartTurn(game);
                 var ctrl = Seat(game, seat);
-                foreach (var card in ctrl.HandZone)
-                {
-                    handEntered.TryAdd(card.Id, opened ? game.Turn : 0);
-                    if (!opened) mulliganKept.Add(card.Id);
-                }
                 // Update on every action boundary so future own samples include cards drawn and played between turns.
                 ledgers[seat] = OwnDeckLedger.Observe(game, ctrl, ledgers[seat]);
             }
@@ -1449,8 +1441,12 @@ internal static partial class TurnValueExperiment
                 ledgers[seat].Sample(game, ctrl, Salt(seed, seat, game.Turn)), hideOpponentHand: true);
         }
 
-        public double[] TemporalBase(Game game, Controller ctrl, string[] played) =>
-            ComputeTemporalBase(game, ctrl, ctrl.Opponent, handEntered, mulliganKept, played, brain);
+        public double[] TemporalBase(Game game, Controller ctrl, string[] played)
+        {
+            var temporal = new double[12];
+            FillPublicPlays(temporal, game, ctrl, played, brain);
+            return temporal;
+        }
 
         public double[] Temporal(Game game, Controller ctrl, FairFacts facts, string[] played,
             double[] liveBase = null, AutoEventLog liveLog = null, AutoTemporalHistory? history = null)
@@ -1464,9 +1460,9 @@ internal static partial class TurnValueExperiment
             double[] liveBase = null, AutoEventLog liveLog = null, AutoTemporalHistory? history = null)
         {
             var prior = seenTurn[ctrl.PlayerId] == 0 ? AutoStats.Read(ctrl) : previous[ctrl.PlayerId];
-            if (liveBase == null)
-                ComputeTemporalBase(temporal, game, ctrl, ctrl.Opponent, handEntered, mulliganKept, played, brain, history);
-            else liveBase.AsSpan(0, 12).CopyTo(temporal);
+            temporal[..5].Clear();
+            if (liveBase == null) FillPublicPlays(temporal, game, ctrl, played, brain, history);
+            else liveBase.AsSpan(9, 3).CopyTo(temporal[9..]);
             WithActionTemporal(temporal, facts, prior.OwnHp, prior.EnemyHp, prior.OwnAttack, prior.EnemyAttack);
             if (liveLog != null)
             {
@@ -2338,6 +2334,7 @@ internal static partial class TurnValueExperiment
             }
             InstallPool(population);
             if (source != null) Console.Error.WriteLine($"Public population installed: {population.Length}");
+            if (plan != null) Console.Error.WriteLine("AutoStone opponent hand age: masked");
         }
 
         public void Play(int groupK, Action<int, int, int, int, ImportedDeck, ImportedDeck> play) =>
