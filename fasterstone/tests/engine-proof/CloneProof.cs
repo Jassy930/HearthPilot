@@ -122,6 +122,46 @@ internal static class CloneProof
         }
     }
 
+    private static void KazakusPotions()
+    {
+        foreach (var (seed, size, oil, fire, bloom, damage, armor) in new[] {
+            (33, "11", "3", "2", "4", 3, 4), (16, "12", "17", "16", "18", 5, 7), (16, "13", "26", "25", "33", 8, 10) })
+        {
+            Card Part(string id) => Cards.FromId("CFM_621t" + id);
+            var recipe = Part(size);
+            var plain = Card.CreateKazakusPotion(recipe, Part(bloom), Part(oil), true);
+            var game = new Game(new GameConfig { RandomSeed = seed, StartPlayer = 1, SkipMulligan = true,
+                History = true, Logging = false, FormatType = FormatType.FT_WILD });
+            game.StartGame();
+            var player = game.Player1;
+            player.BaseMana = 10;
+            var kazakus = Entity.FromCard(player, Cards.FromId("CFM_621"), zone: player.HandZone);
+            Check(game.Process(PlayCardTask.Any(player, kazakus)), "play Kazakus");
+            foreach (string part in new[] { size, oil, fire })
+            {
+                int id = player.Choice.Choices.Single(i => game.IdEntityDic[i].Card.Id == Part(part).Id);
+                Check(game.Process(ChooseTask.Pick(player, id)), "choose " + part);
+            }
+            var potion = player.HandZone.Last();
+            var second = Card.CreateKazakusPotion(recipe, Part(bloom), Part(fire), true);
+            Check(potion.Card.MustHaveTargetToPlay && second.MustHaveTargetToPlay && !plain.RequiresTarget && !recipe.RequiresTarget,
+                "Heart of Fire must target in either position without changing sibling potions or the recipe");
+            player.UsedMana = 0;
+            Entity.FromCard(player, Cards.FromId("CS2_052"), zone: player.BoardZone);
+            game.DeathProcessingAndAuraUpdate();
+            var snapshot = game.SaveSnapshot();
+            foreach (var state in new[] { game.CloneExact(), Game.LoadSnapshot(snapshot), game })
+            {
+                var owner = state.Player1;
+                var hero = state.Player2.Hero;
+                int hp = hero.Health;
+                var play = Legal(state).Single(t => t.Source?.Id == potion.Id && t.Target == hero);
+                Check(state.Process(play) && owner.Hero.Armor == armor && hp - hero.Health == damage + 1,
+                    $"Kazakus {recipe.Cost}: both ingredients and Spell Damage must survive a clone and snapshot");
+            }
+        }
+    }
+
     private static void ExtraHeroAttacks()
     {
         foreach (bool history in new[] { true, false })
@@ -553,6 +593,7 @@ internal static class CloneProof
     {
         WholeGameProbes();
         TigerDefinitions();
+        KazakusPotions();
         ManaDisplayHistory();
         FinjaRecruitment();
         ExtraHeroAttacks();
