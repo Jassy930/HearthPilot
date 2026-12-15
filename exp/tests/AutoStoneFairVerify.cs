@@ -16,6 +16,7 @@ internal static partial class TurnValueExperiment
         FairImportedHistory();
         FairDeckChanges();
         FairCopySpells();
+        FairNabSource();
         FairSearchHistory();
         Console.WriteLine("PASS AutoStone fair view: mulligan, hidden deck, opponent plays and branch history");
         return 0;
@@ -291,6 +292,38 @@ internal static partial class TurnValueExperiment
             Require(EncodeOwnDeck(root.Facts.OwnDeckKnowledge, true).SequenceEqual(AutoCounts(initial)), $"{id}: root changed.");
             foreach (var view in new[] { branch, consume, SrbFair(game, 1, 53, trace.Ledger(1)) })
                 Require(EncodeOwnDeck(view.Facts.OwnDeckKnowledge, true).SequenceEqual(expected), $"{id}: fair spell ledger.");
+        }
+    }
+
+    private static void FairNabSource()
+    {
+        foreach (int earlier in new[] { 4, 3 })
+        {
+            var game = FairFixture(own: Enumerable.Repeat("CS2_182", 99).ToArray());
+            var p = game.CurrentPlayer;
+            p.BaseMana = 10;
+            var source = Add(p, "JAIL_225", Zone.HAND);
+            var target = Add(p.Opponent, "CS2_231", Zone.PLAY);
+            // 受伤触发先洗入匿名牌，击杀复制可能已无空位。
+            new SabberStoneCore.Triggers.Trigger(TriggerType.TAKE_DAMAGE) {
+                TriggerSource = TriggerSource.OP_MINIONS, FastExecution = true,
+                SingleTask = new SabberStoneCore.Tasks.SimpleTasks.CustomTask((g, c, s, t, stack) => {
+                    for (int i = 0; i < earlier; i++)
+                        SabberStoneCore.Actions.Generic.ShuffleIntoDeck(c, s, Entity.FromCard(c, Cards.FromId("CS2_029")));
+                })
+            }.Activate(Add(p, "CS2_182", Zone.PLAY));
+            var trace = FairTrace(game);
+            bool Select(PlayerTask task) => task.Source == source && task.ActionTarget == target;
+            var move = BotAction.From(Legal(game, 0).First(Select));
+            var branch = SrbFair(game, 1, 37, trace.Ledger(1)).ApplyLegal(move);
+            var consume = SrbFair(game, 1, 37, trace.Ledger(1)).ApplyConsumable(move, true);
+            FairMove(game, trace, Select);
+            var expected = AutoCounts(Enumerable.Repeat("CS2_182", 95).Concat(Enumerable.Repeat("CS2_231", 4 - earlier)));
+            Require(p.DeckZone.IsFull && p.DeckZone.Count(c => c.Card.Id == "CS2_029") == earlier &&
+                SrbEncode(game, trace, 1).State.OwnDeck.SequenceEqual(expected), $"JAIL_225: earlier shuffles {earlier}.");
+            foreach (var view in new[] { branch, consume })
+                Require(view.Facts.Own.DeckCount == 99 && EncodeOwnDeck(view.Facts.OwnDeckKnowledge, true).SequenceEqual(expected),
+                    $"JAIL_225: misattributed an earlier shuffle ({earlier}).");
         }
     }
 

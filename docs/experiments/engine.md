@@ -297,6 +297,12 @@ dotnet exp/bin/Release/net10.0/Experiment.dll mulligan-sampling-verify
 
 `autostone-fair-verify` 和 `autostone-beam-ev-verify` 36 项均通过，标准错误为空，进程组峰值 591,749,120 字节。尚未重采原始留出，未量化对搜索选择、胜率和速度的影响。
 
+### 受伤触发抢先洗入时的击杀归因
+
+15:57:48–15:59:14，dt，`d7e59b9` 普通版 Release，单核 nice 18、限 2 GiB，无模型。Wild 法师镜像、种子 37、先手不洗牌，初始 99 张 `CS2_182`。用公开触发器接口在敌方随从受伤时先洗入 4 或 3 张匿名牌，随后 `JAIL_225` 尝试复制击杀的 `CS2_231`。四张时牌库已满，旧实局账本正确，搜索仍把首张匿名牌记成受害者，报 `misattributed an earlier shuffle (4)`，退出 134。
+
+现在仅接收由本次施法者公开展示、己方入库且仍在库的副本。四张时实局和两种搜索路径都只认原有 95 张，三张时再认 1 张击杀副本。`autostone-fair-verify` 和原 `autostone-beam-ev-verify` 36 项通过，峰值 587,960,320 字节。受伤触发是接口构造的时序反例，未证明现有牌组出现过此组合。
+
 ## 2026-12-15 · 新种子、跨版本重放与克隆续打
 
 本节两版都是修复前的 `69465e8`，分别为 .NET 10 Release 和独立 C++20 包，在同一台 dt 上以 nice 15 运行，最多两个逻辑核。使用 HsSim 随机策略，无神经网络或对战日志输入。牌池为内置 `offline-standard/2`，匹配随机池 `match-random/1`。结果独立于原有 2,250 局与 339 组验收。
