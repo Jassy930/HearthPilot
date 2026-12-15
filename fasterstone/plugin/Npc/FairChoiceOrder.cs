@@ -39,7 +39,14 @@ internal static class FairChoiceOrder
             .ThenBy(c => c.Cost)
             .ThenBy(c => (c as Character)?.Health ?? c.Card.Health)
             .ThenBy(Keywords)
+            .ThenBy(c => c.Card.Id == DiscoverRealRules.WatfinAnswer ? 0 : Part(c, GameTag.MODULAR_ENTITY_PART_1))
+            .ThenBy(c => Part(c, GameTag.MODULAR_ENTITY_PART_2))
+            .ThenBy(c => Part(c, AssembleRules.FirstHalf))
+            .ThenBy(c => Part(c, AssembleRules.SecondHalf))
             .Select(c => c.Id).ToList();
+
+    // 与 Zone 8 的组件栏一致。这里只使用已展示的部件定义，不跟随代理或脚本里的实体引用。
+    private static int Part(IPlayable c, GameTag tag) => c.Card[tag] != 0 ? c.Card[tag] : c[tag];
 
     private static readonly GameTag[] DisplayedKeywords = {
         GameTag.TAUNT, GameTag.DIVINE_SHIELD, GameTag.DEATHRATTLE, GameTag.RUSH, GameTag.CHARGE,
