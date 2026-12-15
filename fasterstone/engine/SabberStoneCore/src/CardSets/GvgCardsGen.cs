@@ -1059,9 +1059,8 @@ namespace SabberStoneCore.CardSets
 			{
 				PowerTask = ComplexTask.DestroyRandomTargets(1, EntityType.OP_MINIONS),
 				ComboTask = ComplexTask.Create(
-					new RandomTask(1, EntityType.OP_MINIONS),
-					new IncludeTask(EntityType.OP_WEAPON, null, true),
-					new DestroyTask(EntityType.STACK))
+					ComplexTask.DestroyRandomTargets(1, EntityType.OP_MINIONS),
+					new DestroyTask(EntityType.OP_WEAPON))
 			}));
 
 			// ----------------------------------------- WEAPON - ROGUE

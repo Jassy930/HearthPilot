@@ -1,8 +1,48 @@
+using SabberStoneCore.Enums;
 using SabberStoneCore.Model;
 using static Core2026Proof;
 
 internal static class LegacySpellProof
 {
+    [GroupProof("sabotage")]
+    internal static void Sabotage()
+    {
+        foreach (bool second in new[] { false, true })
+        foreach (bool combo in new[] { true, false })
+        foreach (bool equipped in new[] { true, false })
+        foreach (int count in new[] { 0, 1, 3 })
+        {
+            var g = CorpseProof.NewGame(CardClass.ROGUE, enabled: false);
+            if (second) End(g);
+            var p = g.CurrentPlayer;
+            Play(g, p, "CS2_080");
+            End(g);
+            if (equipped) Play(g, p.Opponent, "CS2_080");
+            End(g);
+            Summon(p, "CS2_231");
+            for (int i = 0; i < count; i++) Summon(p.Opponent, "CS2_182");
+            if (combo) Play(g, p, "GAME_005");
+            PoolPilotProof.Resume(g, branch =>
+            {
+                var owner = branch.CurrentPlayer;
+                var enemy = owner.Opponent;
+                var rng = branch.Random.Clone();
+                var victim = count == 0 ? null : enemy.BoardZone[count == 1 ? 0 : rng.Next(count)];
+                var weapon = enemy.Hero.Weapon;
+                var spell = Play(branch, owner, "GVG_047");
+                string label = $"Sabotage P{owner.PlayerId} combo={combo} equipped={equipped} minions={count}";
+                Core2026Proof.Check(enemy.Hero.Weapon == (combo ? null : weapon) &&
+                    (!combo || !equipped || weapon.Zone == enemy.GraveyardZone) &&
+                    owner.Hero.Weapon != null && owner.BoardZone.Count == 1, label + " independent Combo");
+                Core2026Proof.Check(enemy.BoardZone.Count == Math.Max(0, count - 1) &&
+                    (victim == null || victim.Zone == enemy.GraveyardZone) && branch.Random.CaptureState().Equals(rng.CaptureState()) &&
+                    branch.HistoryFacts.Query.Combos().Count(f => f.CardEntityId == spell.Id) == (combo ? 1 : 0),
+                    label + " random target and Combo fact");
+            });
+        }
+        Console.WriteLine("PASS Sabotage: both seats, Combo and ordinary cast, zero, one and three candidates");
+    }
+
     [GroupProof("legacy-spell-targets")]
     internal static void BoardTargets()
     {
