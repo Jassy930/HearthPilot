@@ -17,6 +17,7 @@ internal static partial class TurnValueExperiment
     {
         foreach (int seat in new[] { 1, 2 })
         {
+            VerifyInspectedName(seat);
             Require(Branch(seat, true, 2).SequenceEqual(Branch(seat, true, 3)), "Augur copied a private resurrection target.");
             Require(Branch(seat, false, 5).SequenceEqual(Branch(seat, false, 10)), "Augur retained a hidden hand position.");
             foreach (var source in new[] { "JAIL_303", "JAIL_851" })
@@ -191,6 +192,43 @@ internal static partial class TurnValueExperiment
                 }
             }
             return rows;
+        }
+    }
+
+    private static void VerifyInspectedName(int seat)
+    {
+        var (game, trace, variant) = WatfinPrefix(3 - seat, "CS2_231");
+        var enemy = game.CurrentPlayer;
+        while (enemy.HandZone.Count > 1) enemy.SetasideZone.Add(enemy.HandZone.Remove(0));
+        int plain = Add(enemy, "CORE_EX1_082", Zone.HAND).Id;
+        FairMove(game, trace, t => t is EndTurnTask);
+        var owner = game.CurrentPlayer;
+        owner.BaseMana = 10;
+        var inspector = Add(owner, "JAIL_851", Zone.HAND);
+        FairMove(game, trace, t => t.Source == inspector);
+        var state = FairChoiceTemplate(Game.LoadSnapshot(game.SaveSnapshot()), seat, trace).Instantiate(3);
+        var tasks = AutoSearchTasks(state).OfType<ChooseTask>().ToArray();
+        Require(tasks.Length == 2, "Inspector lost the original or the renamed offer.");
+        foreach (var task in tasks)
+        {
+            int pick = task.Choices.Single();
+            string name = game.IdEntityDic[pick].Card.Name;
+            var projected = state.ApplyLegal(BotAction.From(task)).FingerprintGame.CurrentPlayer;
+            var watch = projected.AppliedEnchantments.Single(e => e.Card.Id == "JAIL_851e");
+            Require(Cards.FromAssetId(watch[DiscoverRealRules.WatchedDefinition]).Name == name,
+                "The projected investigation watched a different name.");
+            foreach (int played in new[] { plain, variant })
+            {
+                var actual = game.CloneExact();
+                Apply(actual, ChooseTask.Pick(actual.CurrentPlayer, pick));
+                actual = Game.LoadSnapshot(actual.SaveSnapshot());
+                var player = actual.CurrentPlayer;
+                int before = player.HandZone.Count(c => c.Card.Id == "GAME_005");
+                Apply(actual, EndTurnTask.Any(player));
+                Apply(actual, actual.CurrentPlayer.Options().First(t => t.Source?.Id == played));
+                Require(player.HandZone.Count(c => c.Card.Id == "GAME_005") == before +
+                    (game.IdEntityDic[played].Card.Name == name ? 3 : 0), "The investigation must pay by displayed name.");
+            }
         }
     }
 }

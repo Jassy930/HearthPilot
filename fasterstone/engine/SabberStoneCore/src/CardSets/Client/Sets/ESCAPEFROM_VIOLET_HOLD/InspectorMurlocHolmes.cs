@@ -22,7 +22,9 @@ namespace SabberStoneCore.CardSets.Client.Sets
                     var chosen = stack.Playables?.LastOrDefault();
                     if (chosen == null) return;
                     var actor = Enchantment.GetInstance(c, (IPlayable)s, c, Cards.FromId("JAIL_851e"));
-                    actor[DiscoverRealRules.WatchedDefinition] = chosen.Card.AssetId;
+                    // Watfin 的生成牌共用占位卡号，调查追踪的是展示名称。
+                    int name = chosen.Card[GameTag.OVERRIDECARDNAME];
+                    actor[DiscoverRealRules.WatchedDefinition] = name != 0 ? name : chosen.Card.AssetId;
                     actor[DiscoverRealRules.WatchedController] = c.Opponent.Id;
                     actor[DiscoverRealRules.WatchedTurn] = g.HistoryFacts.Query.TurnsTaken(c.Opponent.Id) + 1;
                     actor.Power.Trigger.Activate(actor);
