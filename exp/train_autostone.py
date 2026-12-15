@@ -3194,6 +3194,20 @@ def train_delta_ft(args):
     save_checkpoint(args.out / "final.pt", model, vocab, epoch=args.epochs)
 
 
+def offline_resume_settings(args, pairs):
+    from distill_data import data_files, file_stamp
+    _, files = data_files([directory for directory, _ in pairs])
+    for path in (args.init, args.anchor, args.expand_vocab_embeddings, args.data_index, args.holdout_seeds,
+                 *(prior for _, prior in pairs)):
+        if path is not None:
+            files.append(file_stamp(path))
+    if args.bc_aux_weight:
+        for path in args.bc_aux_dirs:
+            files.extend(file_stamp(p) for p in (game_directory_files(path) if path.is_dir() else [path]))
+    options = {k: v for k, v in vars(args).items() if k not in ("out", "resume", "save_every")}
+    return json.dumps(dict(options=options, files=files), default=str, sort_keys=True)
+
+
 def train_exit_offline(args):
     pairs = args.offline_pairs or [(directory, None) for directory in args.offline_dirs]
     history_override = getattr(args, "history_mode", None)
@@ -3271,25 +3285,52 @@ def train_exit_offline(args):
     ids = list(range(len(train_index)))
     epoch_args = SimpleNamespace(**vars(args))
     epoch_args.update_epochs = 1
-    pre = validate_own_games(model, init_policy, val_index, vocab, args, prior_models=prior_models)
-    best = math.inf
+    resume = args.out / "resume.pt"
+    save_every = args.save_every
+    cuda = torch.device(args.device).type == "cuda"
+    if save_every or args.resume:
+        settings = offline_resume_settings(args, pairs)
+    first, updates, history, best = 1, [], [], math.inf
+    if args.resume:
+        saved = torch.load(resume, map_location="cpu", weights_only=True)
+        if saved.get("settings") != settings or saved["vocab"] != vocab:
+            raise ValueError("Resume requires the same training options, data, initial policy and references")
+        save_every = save_every or saved["save_every"]
+        model.load_state_dict(saved["state_dict"])
+        optimizer.load_state_dict(saved["optimizer"])
+        first, ids, updates = saved["epoch"], saved["ids"], saved["updates"]
+        pre, best, history = saved["pre"], saved["best"], saved["history"]
+        rng.setstate(saved["shuffle_rng"])
+        torch.set_rng_state(saved["rng"])
+        if cuda:
+            torch.cuda.set_rng_state(saved["cuda_rng"], args.device)
+        del saved
+    else:
+        pre = validate_own_games(model, init_policy, val_index, vocab, args, prior_models=prior_models)
     with (args.out / "exit-log.jsonl").open("w", encoding="utf-8") as log:
-        for epoch in range(1, args.update_epochs + 1):
-            rng.shuffle(ids)
+        log.writelines(history)
+        for epoch in range(first, args.update_epochs + 1):
+            if not updates:
+                rng.shuffle(ids)
             fraction = (epoch - 1) / max(1, args.update_epochs - 1)
             lr = schedule(args.lr, args.lr * args.lr_min_frac, fraction)
             for group in optimizer.param_groups:
                 group["lr"] = lr
             kl_weight = bc_anchor_weight(args, epoch, fraction)
             bc_weight = schedule(args.bc_aux_weight, 0, fraction)
-            updates = []
-            for indices in batches(ids, args.batch_games):
+            # epoch_args 每批只更新一次，保留本轮顺序，避免恢复后重抽专家样本或重复梯度。
+            for indices in batches(ids[len(updates) * args.batch_games:], args.batch_games):
                 entries = [train_index[i] for i in indices]
                 updates.extend(online_update(model, anchor, init_policy, optimizer,
                                              load_indexed_games(entries), vocab, epoch_args, None,
                                              kl_weight, bc_weight, rng.choice(expert) if bc_weight else None,
                                              prior_keys=[entry.prior_key for entry in entries],
                                              prior_models=prior_models))
+                if save_every and (len(updates) % save_every == 0 or len(updates) * args.batch_games >= len(ids)):
+                    save_checkpoint(resume, model, vocab, settings=settings, save_every=save_every,
+                                    optimizer=optimizer.state_dict(), epoch=epoch, ids=ids, updates=updates,
+                                    pre=pre, best=best, history=history, shuffle_rng=rng.getstate(),
+                                    rng=torch.get_rng_state(), cuda_rng=torch.cuda.get_rng_state(args.device) if cuda else None)
             if not sum(u["policy_steps"] for u in updates):
                 raise RuntimeError("No eligible offline policy steps in this epoch")
             post = validate_own_games(model, init_policy, val_index, vocab, args, prior_models=prior_models)
@@ -3324,6 +3365,8 @@ def train_exit_offline(args):
             line = json.dumps(metrics, allow_nan=False)
             log.write(line + "\n")
             log.flush()
+            history.append(line + "\n")
+            updates = []
             print(line, flush=True)
             save_checkpoint(args.out / f"epoch-{epoch:04d}.pt", model, vocab, epoch=epoch)
             score = offline_exit_score(post, getattr(args, "best_metric", "policy_kl"))
@@ -3658,6 +3701,8 @@ def main():
                                  help="Train jointly from saved rollout shards and their collector checkpoints.")
             online.add_argument("--holdout-seeds", type=Path, help="JSON seed list excluded from updates and model selection.")
             online.add_argument("--data-index", type=Path, help="Use an existing distill_data.py index with --offline-dirs.")
+            online.add_argument("--save-every", type=int, default=0, help="离线 ExIt 每 N 批保存恢复点，默认关闭")
+            online.add_argument("--resume", action="store_true", help="从输出目录的离线 ExIt 恢复点接续训练")
             online.add_argument("--dry-run-target-kl", action="store_true",
                                 help="Measure offline target KL without training.")
             online.add_argument("--best-metric", choices=("policy_kl", "eot_vf", "combo"), default="policy_kl",
@@ -3732,6 +3777,14 @@ def main():
         if args.rollout_procs < 1:
             parser.error("--rollout-procs must be positive")
         if args.mode == "exit":
+            if args.save_every < 0:
+                parser.error("--save-every must be nonnegative")
+            if (args.resume or args.save_every) and (args.dry_run_target_kl or not (args.offline_dirs or args.offline_pairs)):
+                parser.error("--resume and --save-every require offline ExIt training")
+            if args.resume and not (args.out / "resume.pt").is_file():
+                parser.error("--resume requires an existing resume.pt")
+            if args.save_every and not args.resume and (args.out / "resume.pt").exists():
+                parser.error("Existing offline checkpoint, use --resume or a different --out")
             if args.data_index and (not args.offline_dirs or not args.data_index.is_file()):
                 parser.error("--data-index requires an existing index and --offline-dirs")
             if args.holdout_seeds and not (args.offline_dirs or args.offline_pairs):

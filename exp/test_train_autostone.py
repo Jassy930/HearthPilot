@@ -700,6 +700,46 @@ class VocabExpansionTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "collector checkpoints must share their vocabulary"):
                     trainer.train_exit_offline(args)
 
+    def test_offline_exit_resume_keeps_batches_optimizer_and_validation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            init = root / "init.pt"
+            trainer.save_checkpoint(init, self.model(), self.vocab)
+            games = [DeltaFineTuningTest.game(i, trajectory=True) for i in (1, 2, 3, 4, 5, 10)]
+            for g in games:
+                g["Steps"][0].update(SearchQ=[g["Seed"] / 10, 0.3], SearchVisits=[4, 2], RootValueLogit=0.)
+            write_games(root / "rollout-0.jsonl", games)
+
+            def run(name, *extra):
+                argv = ["train_autostone.py", "exit", "--device", "cpu", "--out", str(root / name),
+                        "--init", str(init), "--offline-dirs", str(root), "--update-epochs", "2",
+                        "--batch-games", "2", "--no-omniscient-critic", *extra]
+                with patch.object(sys, "argv", argv), contextlib.redirect_stdout(io.StringIO()):
+                    trainer.main()
+
+            run("full")
+            update = trainer.online_update
+            batches = []
+
+            def interrupt(*args, **kwargs):
+                batches.append([g["Seed"] for g in args[4]])
+                if len(batches) == 5:
+                    raise InterruptedError
+                return update(*args, **kwargs)
+
+            with patch.object(trainer, "online_update", side_effect=interrupt), self.assertRaises(InterruptedError):
+                run("split", "--save-every", "1")
+            with self.assertRaisesRegex(ValueError, "Resume"):
+                run("split", "--resume", "--lr", "0.01")
+            with patch.object(trainer, "online_update", side_effect=interrupt):
+                run("split", "--resume")
+            self.assertEqual(len(batches), 7)
+            self.assertEqual(batches[4], batches[5])
+            self.assertEqual((root / "full/exit-log.jsonl").read_bytes(), (root / "split/exit-log.jsonl").read_bytes())
+            for name in ("best.pt", "final.pt"):
+                a, b = (trainer.load_checkpoint(root / part / name, "cpu")[0] for part in ("full", "split"))
+                torch.testing.assert_close(a.state_dict(), b.state_dict(), atol=0, rtol=0)
+
     def test_offline_cli_trains_with_older_prefix_collector_and_anchor(self):
         learner, base_vocab = trainer.expand_model_vocab(self.model(), self.vocab, self.new_embeddings)
         with tempfile.TemporaryDirectory() as directory:
