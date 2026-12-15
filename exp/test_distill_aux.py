@@ -139,6 +139,47 @@ def test_calibration_ignores_missing_and_accumulates_without_batch_bias():
     assert result["ece10"] == pytest.approx(.25)
 
 
+def test_horizon_turns_and_censored_results_never_affect_decisions():
+    model = tiny(5, 42, True, aux_task="horizon").eval()
+    g = game()
+    step = g["Steps"][0]
+    g["EventsSeat2"] = g["EventsSeat1"]
+    g["Steps"] = [dict(step, Turn=t, Seat=s, State=dict(step["State"], Turn=t))
+                  for t, s in ((1, 1), (2, 2), (3, 1), (3, 2))]
+    g["EotSamples"] = [dict(Seat=1, EventCursor=2, State=dict(step["State"], Turn=2))]
+    g["Turn0Samples"] = [dict(Seat=1, State=dict(step["State"], Turn=0))]
+    args = options("horizon")
+    inputs, targets = pack(g, model, args)
+    assert targets["aux_labels"].tolist() == [
+        [0, 0, 1, 1, 1, 1], [0, 0, 0, 1, 0, 0], [1] * 6, [0] * 6, [0, 1, 1, 1, 1, 1], [0, 0, 1, 1, 1, 1]]
+    changed, censored = pack(dict(g, Winner=0), model, args)
+    assert censored["aux_labels"].tolist()[:3] == [
+        [0, 0, -1, 1, 1, -1], [0, -1, -1, 1, -1, -1], [-1] * 6]
+    assert censored["aux_rows"] == 4
+    torch.testing.assert_close(inputs, changed, rtol=0, atol=0)
+    later, extended = pack(dict(g, Winner=2, Turns=8), model, args)
+    assert extended["aux_labels"].tolist() == [[0, 0, 0, 1, 1, 1]] * 6
+    torch.testing.assert_close(model.forward_game_trajectory(*inputs), model.forward_game_trajectory(*later),
+                               rtol=0, atol=0)
+    with pytest.raises(ValueError, match="later than"):
+        pack(dict(g, Turns=2), model, args)
+
+
+def test_horizon_odds_are_consistent_and_gradients_ignore_censored_windows():
+    scores = torch.tensor([[0.] * 7, [1e3, -2., 0., -4., 10., -1e3, 3.]], requires_grad=True)
+    logits = aux.horizon_logits(scores)
+    assert torch.isfinite(logits).all()
+    p = logits.sigmoid()
+    torch.testing.assert_close(p[0], torch.tensor([1, 2, 3, 6, 5, 4]) / 7)
+    assert (p[:, :2] <= p[:, 1:3]).all() and (p[:, 3:5] >= p[:, 4:]).all()
+    assert (p[:, :3] <= p[:, 3:]).all()
+    labels = torch.tensor([[0, -1, -1, 1, -1, -1], [-1] * 6])
+    loss = aux.loss(logits, labels, "horizon")
+    torch.testing.assert_close(loss, -torch.tensor(6 / 7).log())
+    loss.backward()
+    assert scores.grad[0].abs().sum() > 0 and not scores.grad[1].any()
+
+
 @pytest.mark.parametrize("task", aux.TASKS)
 def test_training_identity_and_isolated_inference(tmp_path, monkeypatch, capsys, task):
     monkeypatch.setattr(aux, "card_columns", lambda _: COLUMNS)
@@ -215,6 +256,11 @@ def test_training_identity_and_isolated_inference(tmp_path, monkeypatch, capsys,
         calibration.main()
     report = json.loads(capsys.readouterr().out)
     assert report["games"] == 1 and report["states"] == 3 and report["labeled"] == metrics["aux_rows"] // 2
+    if task == "horizon":
+        assert report["win_3"]["positives"] == report["survival_1"]["count"] == 3
+        assert report["win_1"]["positives"] == 0
+    else:
+        assert report["top_card"]["count"] == report["labeled"]
     with patch.object(sys, "argv", argv + ["--split", "holdout"]):
         calibration.main()
         held.write_text("[1,2]")

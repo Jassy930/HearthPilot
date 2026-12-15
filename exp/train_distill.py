@@ -53,7 +53,7 @@ def update(model, collector, optimizer, inputs, targets, args):
     vf = F.binary_cross_entropy_with_logits(output["value_logit"], targets["outcome"], reduction="none")
     loss = auto.weighted_mean(vf + 0.1 * auto.auxiliary_loss(output, targets), targets["weights"])
     if supervised:
-        loss = loss + model.config.aux_weight * distill_aux.loss(prediction, targets["aux_labels"])
+        loss = loss + model.config.aux_weight * distill_aux.loss(prediction, targets["aux_labels"], model.config.aux_task)
     kl = 0.
     if len(rows):
         target = auto.search_policy_target(prior, inputs[0], targets, select, args)
