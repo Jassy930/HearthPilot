@@ -1153,3 +1153,20 @@ done
 1. 13:55:54 用 Clang 18.1.3 对同一份 C++ 探针分别链接原归档与新适配器，均链接系统 zlib。用初值 41、递推式 `x = x * 1664525 + 1013904223` 的无符号 32 位高字节生成 32,769 字节。窗口位数取 −15、15、31，级别取 0、1、6、9，按 79 字节输入、97 字节输出分块。逐项检查缓冲区指针，覆盖两轮解压、重置、破坏 gzip CRC 和非法窗口位数 7。各 20,711 次调用，返回码、剩余长度、错误信息、压缩及解压内容共 1,929,867 字节，`cmp` 一致。
 2. 13:55:54 普通版 `EngineProof --runtime-only` 退出 0，标准错误为空。新增检查以 `Random(41)` 生成 32,769 字节，分三个 gzip 成员连续写入，以 1,024 字节缓冲区读取并与原文核对。翻转末成员 CRC 的一位后要求抛出 `InvalidDataException`。
 3. 13:56:34–13:58:12，从固定上游重新导出转译器并应用补丁，四个已有警告、零错误。仅提取上述压缩测试和断言作为最小入口，2 个类型、6 个闭合 IL 方法、1 个泛型特化。使用新生成的 CMake、仅四个归档的 `pal` 目录、Clang 18、gold、`-O0` 和 Unity 批大小 28 构建。普通版与独立 C++ 均输出 `PASS gzip`，原生标准错误为空。整包转译与正式验收另行调度。
+
+## 2026-12-16 · 原生单调时钟和随机字节
+
+从 `51d89ba` 的 Linux x86-64 生成器出发，保留 .NET 10.0.13 的 POSIX、全球化和 OpenSSL 三个静态库及许可。按上游 [pal_time.c](https://github.com/dotnet/runtime/blob/v10.0.13/src/native/libs/System.Native/pal_time.c)、[pal_random.c](https://github.com/dotnet/runtime/blob/v10.0.13/src/native/libs/System.Native/pal_random.c) 实际调用，改由 [minipal_linux.cc](../../native/il2cxx/minipal_linux.cc) 提供 `libaotminipal.a` 的四个入口。高精度计时取 `CLOCK_MONOTONIC` 纳秒，低精度取 `CLOCK_MONOTONIC_COARSE` 毫秒。安全随机读取 `/dev/urandom`，读取失败会返回错误。普通随机按固定运行时的 Linux 实现额外混入 `lrand48`，使用独立、串行访问的状态。未改游戏种子、规则、协议和 .NET 对照。
+
+用原始包中同时含 `libSystem.Native.a` 和 `libaotminipal.a` 的目录复验。探针调用两个版本共用的 `SystemNative_*` 入口，只有该测试通过 gold 替换系统调用。
+
+```sh
+CXX=clang++-18 bash native/il2cxx/check_minipal.sh "$OLD_PAL"
+```
+
+07:24–07:26，dt 单核 22、nice 18、Clang 18.1.3、gold，无模型、GPU 或外部轨迹。以下两项分开验证。
+
+1. 限 512 MiB。用固定时间 41 和每次至多 7 字节的递增序列，核对高低精度时间、0 至 257 字节的九种长度、缓冲区边界、设备缺失、文件描述符耗尽后重试、打开和读取中断及读取错误。安全接口逐字节断言，普通接口含故障分支共 324 字节，两版 `cmp` 相同。对固定 IL2CXX 提交 `26198063` 应用生成器入口补丁，取新 Unix 链接段构建微型工程，仅带三个归档和两个适配源文件。原版和新工程各用真实系统时间夹读两种时钟各 4,096 次，两种随机源分别读取 32 次，每次 257 字节，确认相邻结果不同。未检验随机分布。
+2. 限 1,900 MiB。复用 `69465e8` 独立包的 HsSim、Experiment、EngineProof 各 288、361、473 个目标，按旧 Ninja 命令仅替换 `libaotminipal.a`，原压缩链接保持不变。后两程序加 `--no-keep-files-mapped` 控制链接内存。gold 跟踪四个符号均由新对象提供，三程序直接动态依赖不变。清空环境后与原生旧版比较，`classic` 随机策略种子 0 共 64 局，480,890 字节 JSONL 和 286,973 字节 RNG 完全相同。`client-wire-verify`、`autostone-beam-ev-verify` 的 36 项检查和 `--runtime-only` 通过。两侧目录含标准错误逐文件一致，保留协议缓存统计及故意传错参数的原诊断，无反射元数据缺失。内存峰值达到上限，交换为 0。
+
+独立包少携带一个 150,914 字节的静态归档。C# 仍是整库转译输入。未测吞吐，未在本次窗口重编整库，新包仍需执行 `bash native/check_offline.sh native/build/cpp`。变更 .NET 版本或目标平台时应重新核对间接符号和随机源约定。
