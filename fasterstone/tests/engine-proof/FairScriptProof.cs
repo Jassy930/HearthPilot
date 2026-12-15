@@ -1,3 +1,4 @@
+using SabberStoneCore.Actions;
 using SabberStoneCore.Enums;
 using SabberStoneCore.Model;
 using SabberStoneCore.Model.Entities;
@@ -13,7 +14,61 @@ internal static class FairScriptProof
         foreach (bool history in new[] { false, true })
         foreach (int seat in new[] { 1, 2 })
             HandBinding(seat, history);
+        Payloads();
         Console.WriteLine("PASS fair script data");
+    }
+
+    private static void Payloads()
+    {
+        const GameTag reference = GameTag.TAG_SCRIPT_DATA_NUM_1;
+        var g = LocationProofs.Game(41);
+        var p = g.Player1;
+        Add(p, "CS2_005");
+        Play(g, p, "EDR_259");
+        var aura = p.SecretZone.Auras.Single();
+        int stored = PayloadRules.Entries(aura, 1).Single().Id;
+        var own = Root(g, p);
+        var enemy = Root(g, p.Opponent);
+        var direct = new FairFacts(g, p.Opponent, 0, null, hideOpponentHand: true);
+        foreach (var shown in new[] { direct.Opponent.Auras.Single(), own.Facts.Own.Auras.Single(), enemy.Facts.Opponent.Auras.Single() })
+            Core2026Proof.Check(shown.ScriptData1 == 0 && !shown.Tags.ContainsKey(reference) && shown.ScriptData2 == 3,
+                "Ursol shows duration but not the stored spell entity");
+        Core2026Proof.Check(aura[reference] == stored && own.FingerprintGame.Player1.SecretZone.Auras.Single()[reference] == stored,
+            "the owner's executable world retains Ursol's spell");
+        var reply = Reply(own);
+        foreach (var other in new[] { enemy, reply })
+        {
+            var projection = other.FingerprintGame.Player1.SecretZone.Auras.Single();
+            Core2026Proof.Check(projection[reference] == 0 && PayloadRules.Entries(projection, 1).Length == 0,
+                "neither opponent root nor reply can follow the private spell");
+        }
+        Core2026Proof.Check(reply.Facts.Opponent.Hero.Armor == 2 && reply.Facts.Opponent.Auras.Single().ScriptData2 == 2,
+            "Ursol casts the known spell before flipping the viewer");
+        End(g);
+        Core2026Proof.Check(p.Hero.Armor == 2 && aura[reference] == stored, "real Ursol still casts Claw");
+
+        foreach (string id in new[] { "MEND_046t", "TIME_704t", "BE_055t" })
+        {
+            g = LocationProofs.Game(41);
+            p = g.Player1;
+            var host = Add(p, id);
+            int key = id == "BE_055t" ? PayloadRules.WeaponSpell : 1;
+            var payload = PayloadRules.StoreCard(host, key, Cards.FromId("CS2_005"), PayloadPolicy.Copy | PayloadPolicy.ShowOwner);
+            host[reference] = payload.Id;
+            var card = Root(g, p).Facts.Own.Hand.Single(c => c.CardId == id);
+            Core2026Proof.Check(card.ScriptData1 == 0 && !card.Tags.ContainsKey(reference) && FastFinish.CarriesCard(card) &&
+                host[reference] == payload.Id, id + " preserves carried-card detection without numeric identity");
+        }
+        g = LocationProofs.Game(41);
+        p = g.Player1;
+        var dragon = Summon(p, "EX1_043");
+        LocationProofs.Use(LocationProofs.Play(p, "EDR_454"), dragon);
+        var egg = p.BoardZone.Single(m => m.Card.Id == "EDR_454t");
+        var visible = new FairFacts(g, p.Opponent, 0, null, hideOpponentHand: true).Opponent.Board.Single(c => c.CardId == egg.Card.Id);
+        Core2026Proof.Check(visible.ScriptData1 == 0 && !visible.Tags.ContainsKey(reference) && egg[reference] != 0,
+            "the copied Dragon is public, its entity number is not a stat");
+        Kill(g, egg);
+        Core2026Proof.Check(p.BoardZone.Count(m => m.Card.Id == dragon.Card.Id) == 2, "real egg still summons a copy");
     }
 
     private static FairBotState Root(Game g, Controller p) =>
