@@ -19,11 +19,14 @@ import train_autostone as auto
 
 def random_model(vocab_size, seed, multideck=False, *, action_head="v3", resource_encoder="mean",
                  public_history="counts", aux_task=None, aux_weight=.1, match_c_init=False, combat_bias=False,
-                 bound_attacks=False):
+                 bound_attacks=False, v4_size=None):
+    if v4_size is not None and (not multideck or v4_size not in auto.V4_SIZES):
+        raise ValueError("Expected a supported V4 size and a multideck student")
+    shape = auto.V4_SIZES[v4_size] if v4_size else dict(history_layers=1 if multideck else 3)
     torch.manual_seed(seed)
     config = auto.AutoConfig(history_mode="none", mask_eot_dead_features=True, eot_mask_version=3,
                              use_omniscient_critic=False, use_deck_context=multideck,
-                             history_layers=1 if multideck else 3, action_head=action_head,
+                             **shape, action_head=action_head,
                              resource_encoder=resource_encoder, public_history=public_history,
                              aux_task=aux_task, aux_weight=aux_weight, match_c_init=match_c_init, combat_bias=combat_bias,
                              bound_attacks=bound_attacks)
@@ -83,6 +86,7 @@ def run(args):
     variants = ("action_head", "resource_encoder", "public_history", "aux_task", "aux_weight",
                 "match_c_init", "combat_bias", "bound_attacks")
     options = {k: getattr(args, k) for k in variants if getattr(args, k, None) is not None}
+    size = getattr(args, "v4_size", None)
     collector, vocab = auto.load_checkpoint(args.collector, args.device)
     if args.evaluate:
         model, saved_vocab = auto.load_checkpoint(args.evaluate, args.device)
@@ -104,6 +108,8 @@ def run(args):
         torch.manual_seed(args.seed)
         model = deepcopy(collector)
     else:
+        if size:
+            options["v4_size"] = size
         model = random_model(len(vocab) + 1, args.seed, args.student == "multideck", **options)
         if args.card_init:
             from card_semantics import initialize_cards
@@ -123,6 +129,8 @@ def run(args):
         collector.config = replace(collector.config, mask_hand_age=True)
         auto.warn_legacy_search()
     collector.eval().requires_grad_(False)
+    if size and model.config.v4_size != size:
+        raise ValueError(f"Expected v4_size={size}, got {model.config.v4_size}")
     if auto.eot_mask_settings(collector.config) != auto.eot_mask_settings(model.config):
         raise ValueError("Student and collector must use identical EOT masking")
     if collector.config.use_deck_context and not model.config.use_deck_context:
@@ -276,6 +284,8 @@ def main():
     parser.add_argument("--from-collector", action="store_true", help="C 自博弈从本轮采样参数和归一化统计接续更新")
     parser.add_argument("--token-init", choices=("attributes", "positions", "both"),
                         help="仅随机学生初始化。属性投影权重乘 4、位置向量乘 0.25，或两者同时使用。默认保持原样。")
+    parser.add_argument("--v4-size", choices=auto.V4_SIZES,
+                        help="只改变多牌组学生主干规模，默认 s。评估或自更新时只核对检查点")
     parser.add_argument("--action-head", choices=auto.ACTION_HEADS, help="学生动作头，默认 v3，评估时仅核对")
     parser.add_argument("--combat-bias", action="store_true", default=None,
                         help="扁平动作头学习公开攻血差的线性偏置，评估时仅核对")
@@ -306,6 +316,8 @@ def main():
     args = parser.parse_args()
     if args.student and args.out is None:
         parser.error("--student requires --out")
+    if args.v4_size and (args.student == "base" or (getattr(args, "init_v3", None) and args.v4_size != "s")):
+        parser.error("--v4-size requires a multideck student and cannot resize a V3 transfer")
     if args.combat_bias and not args.evaluate and (args.student != "multideck" or args.action_head != "flat"
                                                    or args.from_collector or getattr(args, "init_v3", None)):
         parser.error("--combat-bias requires a random multideck student with --action-head flat")

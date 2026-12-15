@@ -14,7 +14,7 @@ from check_matchups import read_shard
 from distill_aux import TASKS
 from multideck import add_context, check_public_turns, load_decks, public_kind
 from train_autostone import (
-    ACTION_HEADS, CARD_INITS, PUBLIC_HISTORIES, RESOURCE_ENCODERS, add_hand_age_option, clock_metrics_from_logits,
+    ACTION_HEADS, CARD_INITS, PUBLIC_HISTORIES, RESOURCE_ENCODERS, V4_SIZES, add_hand_age_option, clock_metrics_from_logits,
     encode_events, encode_state, eot_mask_tag_ids, load_checkpoint, pack_history, pack_states,
 )
 
@@ -108,7 +108,7 @@ def prepared_inputs(batch, mode):
 @torch.no_grad()
 def export(checkpoint, rollout, out, *, device="cuda", expect_student=None, mask_hand_age=False,
            expect_action_head=None, expect_resource_encoder=None, expect_public_history=None, expect_aux_task=None,
-           expect_card_init=None, expect_combat_bias=None, expect_bound_attacks=None, prepared=False):
+           expect_card_init=None, expect_combat_bias=None, expect_bound_attacks=None, expect_v4_size=None, prepared=False):
     model, vocab = load_checkpoint(checkpoint, device, mask_hand_age=mask_hand_age)
     model.eval().requires_grad_(False)
     cfg = model.config
@@ -121,6 +121,8 @@ def export(checkpoint, rollout, out, *, device="cuda", expect_student=None, mask
         raise ValueError(f"Expected combat bias {expect_combat_bias}, got {cfg.combat_bias}")
     if expect_bound_attacks is not None and cfg.bound_attacks != expect_bound_attacks:
         raise ValueError(f"Expected bound_attacks={expect_bound_attacks}, got {cfg.bound_attacks}")
+    if expect_v4_size is not None and cfg.v4_size != expect_v4_size:
+        raise ValueError(f"Expected v4_size={expect_v4_size}, got {cfg.v4_size}")
     if expect_resource_encoder is not None and cfg.resource_encoder != expect_resource_encoder:
         raise ValueError(f"Expected resource encoder {expect_resource_encoder}, got {cfg.resource_encoder}")
     if expect_public_history is not None and cfg.public_history != expect_public_history:
@@ -284,6 +286,7 @@ if __name__ == "__main__":
     parser.add_argument("out", type=Path)
     parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda", help="与目标服务设备一致")
     parser.add_argument("--expect-student", choices=("base", "multideck"), help="核对 B/C 学生类型后再导出")
+    parser.add_argument("--expect-v4-size", choices=V4_SIZES, help="核对多牌组主干规模")
     parser.add_argument("--expect-action-head", choices=ACTION_HEADS, help="核对训练检查点的动作头")
     parser.add_argument("--expect-combat-bias", action=argparse.BooleanOptionalAction, help="核对是否启用攻血差偏置")
     parser.add_argument("--expect-bound-attacks", action=argparse.BooleanOptionalAction, help="核对归一化前的攻击限幅")
@@ -294,7 +297,7 @@ if __name__ == "__main__":
     parser.add_argument("--prepared", action="store_true", help="为兼容的扁平动作头附加原生预处理方法")
     args = parser.parse_args()
     export(args.checkpoint, args.rollout, args.out, device=args.device, expect_student=args.expect_student,
-           mask_hand_age=args.mask_hand_age,
+           mask_hand_age=args.mask_hand_age, expect_v4_size=args.expect_v4_size,
            expect_action_head=args.expect_action_head, expect_resource_encoder=args.expect_resource_encoder,
            expect_public_history=args.expect_public_history, expect_aux_task=args.expect_aux_task,
            expect_card_init=args.expect_card_init, expect_combat_bias=args.expect_combat_bias,

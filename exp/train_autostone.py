@@ -48,6 +48,11 @@ ACTION_HEADS = ("v3", "flat", "hierarchical")
 RESOURCE_ENCODERS = ("mean", "set", "cross", "difference")
 PUBLIC_HISTORIES = ("counts", "public_counts", "recent", "turns", "decay")
 CARD_INITS = ("stats", "lexical")
+V4_SIZES = {
+    "s": dict(d_model=256, n_heads=8, state_layers=3, history_layers=1, ffn_dim=1024),
+    "m": dict(d_model=256, n_heads=8, state_layers=6, history_layers=2, ffn_dim=1024),
+    "l": dict(d_model=384, n_heads=12, state_layers=8, history_layers=3, ffn_dim=1536),
+}
 GLOBAL_DEAD_COUNTER_TAGS = ("TAG_394", "TAG_418")
 GLOBAL_DEAD_COUNTER_TAGS_V3 = (*GLOBAL_DEAD_COUNTER_TAGS, "GLOBAL_SPELLS_PLAYED", "GLOBAL_SPELL_SCHOOLS")
 EOT_DEAD_TURN_TAGS = ("TAG_406", "TAG_417", "TAG_368", "TAG_398", "TAG_821")
@@ -139,8 +144,20 @@ class AutoConfig:
         if (self.dense_dim, self.tok_attr_dim, self.max_comp, self.event_delta_dim, self.ev_type_vocab) != widths:
             raise ValueError(f"Feature widths must match AutoStone architecture {self.arch_version}")
 
+    @property
+    def v4_size(self):
+        # 尺寸已随检查点保存，按实际主干识别，兼容旧包和非标准小模型。
+        if self.use_deck_context:
+            for name, shape in V4_SIZES.items():
+                if all(getattr(self, key) == value for key, value in shape.items()):
+                    return name
+        return None
+
     def variants(self):
         fields = {}
+        size = self.v4_size
+        if size in ("m", "l"):
+            fields["v4_size"] = size
         if self.action_head != "v3":
             fields["action_head"] = self.action_head
         if self.combat_bias:
@@ -753,11 +770,20 @@ class AutoStoneNet(nn.Module):
 def random_student(vocab_size, config):
     # B 比 C 多两个未使用的历史层。独立构造 B 后，从同一个随机起点重建 C，
     # 使共享参数、下方固定随机码和随后训练的随机流都与 C 一致。
-    with torch.random.fork_rng(devices=[], enabled=config.match_c_init):
+    larger = config.v4_size in ("m", "l")
+    with torch.random.fork_rng(devices=[], enabled=config.match_c_init or larger):
+        if larger:
+            torch.random.default_generator.manual_seed(torch.initial_seed() ^ 0x54)
         model = AutoStoneNet(vocab_size, config)
     if config.match_c_init:
         source = replace(config, match_c_init=False, use_deck_context=True, history_layers=1)
         model.load_state_dict(AutoStoneNet(vocab_size, source).state_dict(), strict=False)
+    if larger:
+        # 只对新增层和变宽张量使用独立初值。固定语义表及后续随机流与同配方 S 对齐。
+        base = AutoStoneNet(vocab_size, replace(config, **V4_SIZES["s"])).state_dict()
+        for name, tensor in model.state_dict().items():
+            if name in base and base[name].shape == tensor.shape:
+                tensor.copy_(base[name])
     model.sem_emb[1:].normal_(std=config.sem_dim ** -0.5)
     return model
 
