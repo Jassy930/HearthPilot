@@ -130,6 +130,18 @@ internal static class RuntimeProof
         var fields = typeof(Order).GetFields(BindingFlags.Public | BindingFlags.Static);
         Core2026Proof.Check(fields.Select(f => f.Name).SequenceEqual(new[] { "Last", "Negative", "First" }),
             "reflection preserves declaration order");
+        const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+        Core2026Proof.Check(ReferenceEquals(typeof(string).GetField(nameof(string.Empty))?.GetValue(null), string.Empty) &&
+            typeof(string).GetField("_stringLength", hidden)?.GetValue(literal) is int length && length == literal.Length &&
+            typeof((int, int, int, int)).GetField("Item4")?.GetValue((1, 2, 3, 4)) is 4,
+            "string and tuple field metadata");
+        var dict = new Dictionary<int, int> { [23] = 47 };
+        var entries = (Array)typeof(Dictionary<int, int>).GetField("_entries", hidden)?.GetValue(dict);
+        var entry = entries?.GetValue(0);
+        Core2026Proof.Check(entry?.GetType().GetField("value")?.GetValue(entry) is 47 &&
+            ReferenceEquals(typeof(Dictionary<int, int>.KeyCollection).GetField("_dictionary", hidden)?.GetValue(dict.Keys), dict) &&
+            ReferenceEquals(typeof(Dictionary<int, int>.ValueCollection).GetField("_dictionary", hidden)?.GetValue(dict.Values), dict),
+            "dictionary entry and view fields");
         Core2026Proof.Check(Enum.GetNames<Order>().SequenceEqual(new[] { "First", "Last", "Negative" }) &&
             Enum.GetValues<Order>().SequenceEqual(new[] { Order.First, Order.Last, Order.Negative }) &&
             !Enum.TryParse<Order>("value__", out _),

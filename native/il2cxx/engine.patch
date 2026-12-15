@@ -2005,21 +2005,25 @@ diff --git a/IL2CXX/Transpiler.cs b/IL2CXX/Transpiler.cs
 +        public bool IsFloating => VariableType is "float" or "double";
          public string AsSigned => IsPointer ? $"reinterpret_cast<intptr_t>({Variable})" : Variable;
          public string AsUnsigned => VariableType switch
-@@ -152,5 +154,31 @@
+@@ -152,5 +154,35 @@
      public IEnumerable<MethodInfo> BundleMethods = Enumerable.Empty<MethodInfo>();
      public Func<Type, bool> GenerateReflection = _ => false;
 -    private bool ShouldGenerateReflection(Type type) => type.IsSubclassOf(typeofAttribute) || GenerateReflection(type);
 +    // The snapshot and JSON codecs construct these closed framework types at runtime.
 +    private static bool FrameworkReflection(Type type) =>
 +        type.FullName is "System.Boolean" or "System.Byte" or "System.Int32" or "System.Int64" or "System.UInt64" or
-+            "System.Single" or "System.Double" or "System.DateTime" or "System.TimeSpan" or "System.ValueType" or "System.Enum" ||
++            "System.Single" or "System.Double" or "System.DateTime" or "System.TimeSpan" or "System.ValueType" or
++            "System.Enum" or "System.String" ||
 +        type.IsGenericType &&
 +        type.GetGenericTypeDefinition().FullName is
 +            "System.Collections.Generic.List`1" or "System.Collections.Generic.Dictionary`2" or
++            "System.Collections.Generic.Dictionary`2+Entry" or "System.Collections.Generic.Dictionary`2+KeyCollection" or
++            "System.Collections.Generic.Dictionary`2+ValueCollection" or
 +            "System.Collections.Generic.Queue`1" or "System.Collections.Generic.Stack`1" or
 +            "System.Collections.Generic.HashSet`1" or "System.Collections.ObjectModel.ReadOnlyCollection`1" or
-+            "System.Collections.ObjectModel.ReadOnlyDictionary`2" or "System.ValueTuple`2" or
-+            "System.ValueTuple`3" or "System.Nullable`1" or
++            "System.Collections.ObjectModel.ReadOnlyDictionary`2" or "System.ValueTuple`1" or
++            "System.ValueTuple`2" or "System.ValueTuple`3" or "System.ValueTuple`4" or "System.ValueTuple`5" or
++            "System.ValueTuple`6" or "System.ValueTuple`7" or "System.ValueTuple`8" or "System.Nullable`1" or
 +            "System.Text.Json.Serialization.Metadata.JsonPropertyInfo`1" or
 +            "System.Text.Json.Serialization.Converters.ObjectDefaultConverter`1" or
 +            "System.Text.Json.Serialization.Converters.EnumConverter`1" or
@@ -2038,7 +2042,7 @@ diff --git a/IL2CXX/Transpiler.cs b/IL2CXX/Transpiler.cs
 +    private bool ShouldGenerateReflection(Type type) => type.IsEnum || type.IsSubclassOf(typeofAttribute) || GenerateReflection(type) || FrameworkReflection(type);
      private readonly Func<Type, Type> getType;
      public Type TypeOf<T>() => getType(typeof(T));
-@@ -593,8 +621,12 @@
+@@ -593,8 +625,12 @@
      }
      private static bool IsComposite(Type x) => !(x.IsByRef || x.IsPointer || x.IsPrimitive || x.IsEnum || x.IsFunctionPointer);
 +    private readonly Dictionary<string, int> nextIdentifier = new();
@@ -2053,7 +2057,7 @@ diff --git a/IL2CXX/Transpiler.cs b/IL2CXX/Transpiler.cs
 +        nextIdentifier[name]=i;
          return x;
      }
-@@ -602,5 +634,6 @@
+@@ -602,5 +638,6 @@
      {
          if (typeToIdentifier.TryGetValue(type, out var name)) return name;
 -        name = Identifier($"t_{Escape(type.ToString())}");
@@ -2061,7 +2065,7 @@ diff --git a/IL2CXX/Transpiler.cs b/IL2CXX/Transpiler.cs
 +        name = Identifier(raw.Length > 75 ? $"t_{Escape(type.Name.Split('\u0060')[0])}__{typeToIdentifier.Count}" : $"t_{Escape(raw)}");
          typeToIdentifier.Add(type, name);
          return name;
-@@ -708,9 +741,11 @@
+@@ -708,9 +745,11 @@
          writer.WriteLine($"\t{(GetReturnType(method) == typeofVoid ? string.Empty : $"{after.Variable} = ")}{call};");
      }
 +    // Define attaches future implementations. Only the first call needs to walk existing types.
@@ -2074,7 +2078,7 @@ diff --git a/IL2CXX/Transpiler.cs b/IL2CXX/Transpiler.cs
 +        if (dispatched.Add(ToKey(method))) foreach (var ms in concretes) Enqueue(ms[i]);
          return i;
      }
-@@ -725,6 +760,6 @@
+@@ -725,6 +764,6 @@
              j = t2i.Count;
              t2i.Add(ga, j);
 -        }
@@ -2083,7 +2087,7 @@ diff --git a/IL2CXX/Transpiler.cs b/IL2CXX/Transpiler.cs
 +        }
          return (i, j);
      }
-@@ -749,4 +784,9 @@
+@@ -749,4 +788,9 @@
          }
      }
 +    // SZ arrays permit reference covariance even for invariant collection interfaces.
@@ -2093,21 +2097,21 @@ diff --git a/IL2CXX/Transpiler.cs b/IL2CXX/Transpiler.cs
 +        requested.GetGenericArguments()[0].IsAssignableFrom(element);
      private string GetInterfaceFunction(MethodBase method, Func<string, string> normal, Func<string, string> generic)
      {
-@@ -756,5 +796,5 @@
+@@ -756,5 +800,5 @@
          {
              var gtd = type.GetGenericTypeDefinition();
 -            concretes = runtimeDefinitions.OfType<TypeDefinition>().SelectMany(x => x.InterfaceToMethods.Where(y => y.Key.IsGenericType && y.Key.GetGenericTypeDefinition() == gtd && type.IsAssignableFrom(y.Key)).Select(y => y.Value));
 +            concretes = runtimeDefinitions.OfType<TypeDefinition>().SelectMany(x => x.InterfaceToMethods.Where(y => y.Key.IsGenericType && y.Key.GetGenericTypeDefinition() == gtd && ImplementsInterface(x.Type, y.Key, type)).Select(y => y.Value));
          }
          else
-@@ -778,5 +818,5 @@
+@@ -778,5 +822,5 @@
              Enqueue(method);
              var types = string.Join(", ", method.GetParameters().Select(x => x.ParameterType).Prepend(GetReturnType(method)).Select(EscapeForStacked));
 -            return $@"{'\t'}{{static auto site = &{GetInterfaceFunction(method,
 +            return $@"{'\t'}{{static thread_local auto site = &{GetInterfaceFunction(method,
                  x => $"f__invoke<{x}, {types}>",
                  x => $"f__generic_invoke<{x}, {types}>"
-@@ -917,9 +957,9 @@
+@@ -917,9 +961,9 @@
          }
      }
 -    public string GenerateThrow(string name)
@@ -2119,7 +2123,7 @@ diff --git a/IL2CXX/Transpiler.cs b/IL2CXX/Transpiler.cs
 +        return $"{Escape(m)}({arguments})";
      }
      private static readonly IReadOnlyDictionary<char, string> escapes = new Dictionary<char, string>
-@@ -951,7 +991,9 @@
+@@ -951,7 +995,9 @@
          writer.Write('"');
      }
 -    private static void WriteNewString(TextWriter writer, string value)
@@ -2132,14 +2136,14 @@ diff --git a/IL2CXX/Transpiler.cs b/IL2CXX/Transpiler.cs
 +        writer.Write($"f__literal({slot}, ");
          WriteLiteral(writer, value);
          writer.Write("sv)");
-@@ -1075,5 +1117,5 @@
+@@ -1075,5 +1121,5 @@
      {
          using var writer = new StringWriter();
 -        writer.WriteLine("[](t__object* RECYCLONE__SPILL a_this, t__object* RECYCLONE__SPILL a_parameters) -> t__object*\n{");
 +        writer.WriteLine("[](t__object* RECYCLONE__SPILL a_this, t__object* RECYCLONE__SPILL a_parameters, int32_t* a_entered) -> t__object*\n{");
          var @return = GetReturnType(method);
          var parameters = method.GetParameters();
-@@ -1091,4 +1133,9 @@
+@@ -1091,4 +1137,9 @@
          }
          writer.Write(GenerateCheckParameterCount(method));
 +        if (method is ConstructorInfo && method.IsStatic)
@@ -2149,14 +2153,14 @@ diff --git a/IL2CXX/Transpiler.cs b/IL2CXX/Transpiler.cs
 +        }
          var arguments = new List<string>();
          if (!method.IsStatic)
-@@ -1099,4 +1146,6 @@
+@@ -1099,4 +1150,6 @@
          using var post = new StringWriter();
          arguments.AddRange(parameters.Select((x, i) => GenerateParameter(method, x.ParameterType, i, writer, post)));
 +        // Only exceptions from the target are wrapped. Binding and argument errors stay unwrapped.
 +        writer.WriteLine("    *a_entered = 1;");
          GenerateInvokeFunction(method, arguments, post.ToString(), writer);
          writer.Write('}');
-@@ -1105,8 +1154,9 @@
+@@ -1105,8 +1158,9 @@
      private string GenerateCreateFunction(ConstructorInfo method)
      {
 +        if (method.IsStatic) return $"[](t__runtime_constructor_info*, t__object*, int32_t*) -> t__object* {{ {GenerateThrow("MemberAccess")}; return nullptr; }}";
@@ -2167,7 +2171,7 @@ diff --git a/IL2CXX/Transpiler.cs b/IL2CXX/Transpiler.cs
 +        writer.WriteLine("[](t__runtime_constructor_info*, t__object* RECYCLONE__SPILL a_parameters, int32_t* a_entered) -> t__object*\n{");
          var parameters = method.GetParameters();
          if (type.IsByRefLike || parameters.Select(x => x.ParameterType).Any(x => x.IsPointer || x.IsByRefLike))
-@@ -1122,4 +1172,5 @@
+@@ -1122,4 +1176,5 @@
  }{(parameters.Length > 0 ? "\n\t" : string.Empty)});
  ";
 +        writer.WriteLine("    *a_entered = 1;");
