@@ -10,6 +10,7 @@ internal static partial class TurnValueExperiment
 {
     private static void GumbelBranchVerify()
     {
+        DepthLimit();
         foreach (int seat in new[] { 1, 2 })
         {
             var baseline = Search(seat);
@@ -24,6 +25,34 @@ internal static partial class TurnValueExperiment
             Require(played.All(row => !row.Contains(WatfinAnswer)) && played.SequenceEqual(Watfin(seat, true)),
                 "Watfin's internal answer changed a Gumbel input or result after play.");
             Console.WriteLine($"PASS Gumbel Watfin seat {seat}: {played.Count} input and search records");
+        }
+        static void DepthLimit()
+        {
+            var game = FairFixture(CardClass.DRUID, seed: 41);
+            var player = game.CurrentPlayer;
+            // 每次拼装包含打出和两轮选择。第 16 步后仍在本回合，且有待处理的选择。
+            for (int i = 0; i < 6; i++)
+                Add(player, "BE_851", Zone.HAND).Cost = 0;
+            var trace = FairTrace(game);
+            var evaluator = new BeamVerifyEvaluator
+            {
+                Prior = (_, _, a) => a.SourceCardId == "BE_851" ? 9 : 0,
+                Value = (_, _) => 0.625f
+            };
+            var options = AutoSearch(new() { ["search_mode"] = "gumbel", ["rollout_k"] = "16",
+                ["rollout_temp"] = "0", ["q_agg"] = "world2max" });
+            var policy = new AutoStoneSeatPolicy(evaluator, 37, 1, null, 0, 0, options, trace, 0, 1);
+            GumbelSearchSnapshot snapshot = null;
+            policy.ObserveGumbel = run => snapshot = run;
+            var tasks = LegalTasks(game);
+            int play = Array.FindIndex(tasks, t => t.Source?.Card.Id == "BE_851");
+            Require(play >= 0, "Expected a playable Assemble card.");
+            var result = policy.ChooseGumbelSearch(game, tasks, 0, new float[tasks.Length], false, true, requiredRoot: play);
+            Require(result.Visits[play] == 16 && snapshot.AllRollouts.Count == 16 && evaluator.ValueBatches.Count > 0 &&
+                snapshot.AllRollouts.All(r => r.Lane.Path.Count == 16 && r.Lane.State.HasPendingChoice &&
+                    r.Lane.State.CurrentPlayerId == 1 && r.Lane.RecordedScore == 0.625),
+                "A depth-limited branch must record its own value without forcing a turn end.");
+            Console.WriteLine("PASS Gumbel depth limit: all 16 live paths evaluated at the pending choice");
         }
         static List<string> Watfin(int seat, bool redact)
         {

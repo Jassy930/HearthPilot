@@ -1166,6 +1166,8 @@ internal static partial class TurnValueExperiment
                     running = next;
                 }
 
+                // 走满深度的路径仍有可评估的局面。沿用实际历史，不补结束回合动作。
+                if (running.Count != 0) completed.AddRange(running);
                 if (search.TrailingHp) AddTrailingHeroPowerSiblings(completed);
                 var keys = completed.Select(lane =>
                 {
