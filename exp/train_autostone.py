@@ -3335,8 +3335,23 @@ def offline_resume_settings(args, pairs):
     return json.dumps(dict(options=options, files=files), default=str, sort_keys=True)
 
 
+def check_collector(directory, prior, *, self_update=False):
+    if self_update:
+        recorded = directory / "collector.pt"
+        if not recorded.is_file() or not recorded.samefile(prior):
+            raise ValueError("Self-update must use the collector saved with this round")
+        return
+    # 旧 V3 冷启动将本轮采集器保存为 random.pt。没有随批权重时沿用显式声明。
+    for name in ("collector.pt", "random.pt"):
+        recorded = directory / name
+        if recorded.is_file() and not recorded.samefile(prior) and not filecmp.cmp(recorded, prior, shallow=False):
+            raise ValueError(f"Collector differs from {recorded}. Use the original collector for this round")
+
+
 def train_exit_offline(args):
     pairs = args.offline_pairs or [(directory, None) for directory in args.offline_dirs]
+    for directory, prior in pairs:
+        check_collector(directory, prior or args.init)
     history_override = getattr(args, "history_mode", None)
     eot_mask_version = getattr(args, "eot_mask_version", None)
     mask_override = True if eot_mask_version in (2, 3) or getattr(args, "mask_eot_dead_features", False) else None
@@ -3929,11 +3944,6 @@ def main():
                 parser.error("Existing offline checkpoint, use --resume or a different --out")
             if args.data_index and (not (args.offline_dirs or args.offline_pairs) or not args.data_index.is_file()):
                 parser.error("--data-index requires an existing index and --offline-dirs or --offline-pairs")
-            for directory, prior in args.offline_pairs or [(d, args.init) for d in args.offline_dirs]:
-                recorded = directory / "collector.pt"
-                if (recorded.is_file() and not recorded.samefile(prior)
-                        and not filecmp.cmp(recorded, prior, shallow=False)):
-                    raise ValueError(f"Collector differs from {recorded}. Use --offline-pairs {directory}={recorded}")
             if args.holdout_seeds and not (args.offline_dirs or args.offline_pairs):
                 parser.error("--holdout-seeds requires --offline-dirs or --offline-pairs")
             if getattr(args, "defer_holdout", False) and not args.holdout_seeds:

@@ -294,6 +294,29 @@ def test_offline_exit_keeps_each_recorded_collector_with_a_shared_index(tmp_path
                     auto.main()
 
 
+@pytest.mark.parametrize("record", ["collector.pt", "random.pt"])
+def test_training_and_probes_refuse_another_rounds_prior(tmp_path, record):
+    import decision_probe
+
+    prior = tmp_path / "other.pt"
+    prior.write_bytes(b"first-round")
+    (tmp_path / record).write_bytes(b"other-round")
+    common = ["--collector", str(prior), "--offline-dirs", str(tmp_path)]
+    for mode in (["--student", "base", "--out", str(tmp_path / "fit")], ["--evaluate", str(prior)]):
+        with (patch.object(sys, "argv", ["distill", *common, *mode]),
+              patch.object(auto, "load_checkpoint", side_effect=AssertionError("loaded mismatched prior")),
+              pytest.raises(ValueError, match=record)):
+            distill.main()
+    args = SimpleNamespace(offline_dirs=[tmp_path], collector=prior, holdout_seeds=None, per_dir=1, model=[])
+    with pytest.raises(ValueError, match=record):
+        decision_probe.run(args)
+    copy = tmp_path / "copy.pt"
+    copy.write_bytes((tmp_path / record).read_bytes())
+    auto.check_collector(tmp_path, copy)
+    with pytest.raises(ValueError, match="this round"):
+        auto.check_collector(tmp_path, copy, self_update=True)
+
+
 @pytest.mark.parametrize("role", ["learner", "collector", "anchor", "self"])
 def test_offline_exit_multideck_roles(tmp_path, role):
     folder = write_games(tmp_path / "games", .8).parent

@@ -353,6 +353,8 @@ def run(args, probe_type=None):
         raise ValueError("--defer-holdout requires --holdout-seeds")
     decks, plans, seeds = {}, {}, set()
     for path in args.offline_dirs:
+        if getattr(args, "collector", None) is not None:
+            auto.check_collector(path, args.collector)
         plan = read_plan(path / "plan.json", decks)
         if seeds.intersection(plan):
             raise ValueError("Overlapping seed ranges")

@@ -277,7 +277,8 @@ def test_evaluation_checks_requested_variant_before_loading_data(tmp_path, capsy
     model = tiny(5, 42, True, action_head="flat", resource_encoder="cross")
     checkpoint = tmp_path / "model.pt"
     auto.save_checkpoint(checkpoint, model, VOCAB)
-    args = SimpleNamespace(collector=checkpoint, evaluate=checkpoint, device="cpu")
+    args = SimpleNamespace(collector=checkpoint, evaluate=checkpoint, device="cpu",
+                           offline_dirs=[tmp_path], from_collector=False)
     for key, other in (("action_head", "hierarchical"), ("resource_encoder", "mean"), ("public_history", "turns"),
                        ("combat_bias", True)):
         with pytest.raises(ValueError, match=key):

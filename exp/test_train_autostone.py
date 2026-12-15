@@ -718,14 +718,16 @@ class VocabExpansionTest(unittest.TestCase):
         prior = self.model()
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory)
-            init, collector = out / "init.pt", out / "collector.pt"
+            first = out / "first"
+            first.mkdir()
+            init, collector = first / "collector.pt", out / "collector.pt"
             trainer.save_checkpoint(init, model, self.vocab)
             trainer.save_checkpoint(collector, prior, self.vocab)
             embeddings = out / "embeddings.json"
             embeddings.write_text(json.dumps({"embeddings": self.new_embeddings}), encoding="utf-8")
             args = SimpleNamespace(init=init, device="cpu", delta_arch=None, delta_w_adv=0.0, seed=1,
                                    expand_vocab_embeddings=embeddings, dry_run_target_kl=True,
-                                   offline_pairs=[(out, init), (out, collector)])
+                                   offline_pairs=[(first, init), (out, collector)])
             with (patch.object(trainer, "index_offline_games", return_value=([], [object()])),
                   patch.object(trainer, "sample_offline_games", return_value=[]),
                   patch.object(trainer, "dry_run_target_kl", return_value={}) as dry_run):

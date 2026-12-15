@@ -97,6 +97,8 @@ def single_win_target(target, targets, select, rows, odds):
 
 def run(args):
     started = time.perf_counter()
+    for directory in args.offline_dirs:
+        auto.check_collector(directory, args.collector, self_update=args.from_collector)
     variants = ("action_head", "resource_encoder", "public_history", "aux_task", "aux_weight",
                 "match_c_init", "combat_bias", "bound_attacks")
     options = {k: getattr(args, k) for k in variants if getattr(args, k, None) is not None}
@@ -121,10 +123,6 @@ def run(args):
     elif args.from_collector:
         if not collector.config.use_deck_context or collector.priv_critic is not None:
             raise ValueError("Self-update requires a public multi-deck collector")
-        for directory in args.offline_dirs:
-            recorded = directory / "collector.pt"
-            if not recorded.is_file() or not recorded.samefile(args.collector):
-                raise ValueError("Self-update must use the collector saved with this round")
         torch.manual_seed(args.seed)
         model = deepcopy(collector)
     else:
