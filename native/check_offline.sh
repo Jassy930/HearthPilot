@@ -121,10 +121,15 @@ isolated "$bin/EngineProof" --il-calls "$proof"
 # 两端独立写出，再交换读取并续打，避免只验证各自的编解码自洽。
 dotnet "$proof" --snapshot-export "$run/ref/exchange"
 isolated "$bin/EngineProof" --snapshot-export "$run/native/exchange"
+for side in ref native; do
+    test -s "$run/$side/exchange/observed.snapshot"
+    test -s "$run/$side/exchange/observed.snapshot.known"
+done
 isolated "$bin/EngineProof" --snapshot-child "$run/ref/exchange"
 dotnet "$proof" --snapshot-child "$run/native/exchange"
 diff -qr "$run/ref/exchange" "$run/native/exchange"
-for suite in runtime shared-fixtures clone mulligan-replacements events hero-shield poisonous targeting achievement-history offline-pool-decisions snapshot-schema-ids rewind cross-class standard-sets; do
+for suite in runtime shared-fixtures clone mulligan-replacements events hero-shield poisonous targeting achievement-history offline-pool-decisions snapshot-schema-ids rewind cross-class standard-sets \
+    opening-returns board-returns shatter-burns; do
     isolated "$bin/EngineProof" "--$suite-only"
 done
 isolated "$bin/EngineProof" --decisions-only --full
