@@ -28,6 +28,7 @@ def estimate(folder, train_games, val_games, save_every, *, lr, batch_games=4):
     if interval < 1 or full <= 128 or [r["step"] for r in rows] != [*range(0, total, interval), total]:
         raise ValueError("Expected a complete single epoch, regular probes and more than 128 validation games")
     scale = start.get("branch_lr_scale", 1.)
+    workers = start.get("validation_workers", 0)
     for i, r in enumerate(rows):
         step = r["step"]
         if (r["epoch"] != int(step != 0) or any(r[k] != start[k] for k in ("train_games", "val_games", "holdout_games"))
@@ -39,32 +40,45 @@ def estimate(folder, train_games, val_games, save_every, *, lr, batch_games=4):
             raise ValueError(f"Unexpected learning rate at step {step}")
         if not math.isfinite(r["seconds"]) or (i and r["seconds"] <= rows[i - 1]["seconds"]):
             raise ValueError("Expected increasing elapsed seconds")
+        if r.get("validation_workers", 0) != workers or (workers and not
+                0 < r.get("evaluation_seconds", 0) <= r["seconds"] - (rows[i - 1]["seconds"] if i else 0)):
+            raise ValueError("Expected consistent validation workers and measured evaluation times")
 
-    # 跳过预读启动，用中间等长抽查和末段全量验证分离两项成本。
-    middle = (last["seconds"] - first["seconds"]) / (len(rows) - 3)
-    tail = end["seconds"] - last["seconds"]
-    remaining = total - last["step"]
-    step_s = (middle * full - tail * 128) / (interval * full - remaining * 128)
-    game_s = (tail - remaining * step_s) / full
+    if workers:
+        # 全量验证可并行，128 局抽查仍串行。分别取计时，不再假定两者每局等价。
+        elapsed_after_first = end["seconds"] - first["seconds"]
+        step_s = (elapsed_after_first - sum(r["evaluation_seconds"] for r in rows[2:])) / (total - interval)
+        pre_game_s = start["evaluation_seconds"] / full
+        game_s = end["evaluation_seconds"] / full
+        probe_s = sum(r["evaluation_seconds"] for r in rows[1:-1]) / (len(rows) - 2) / 128
+        first_s = interval * step_s + first["evaluation_seconds"]
+    else:
+        # 旧记录没有单独计时，用中间等长抽查和末段全量验证分离两项成本。
+        first_s = (last["seconds"] - first["seconds"]) / (len(rows) - 3)
+        tail = end["seconds"] - last["seconds"]
+        remaining = total - last["step"]
+        step_s = (first_s * full - tail * 128) / (interval * full - remaining * 128)
+        pre_game_s = probe_s = game_s = (tail - remaining * step_s) / full
     if min(step_s, game_s) <= 0:
         raise ValueError("Cannot separate training and validation from these timings")
     steps = math.ceil(train_games / batch_games)
     probes = (steps - 1) // save_every
     probe_games = probes * min(128, val_games)
-    extra_eval = 2 * (val_games - full) + probe_games - (len(rows) - 2) * 128
-    elapsed = end["seconds"] + (steps - total) * step_s + extra_eval * game_s
-    initial = start["seconds"] + (val_games - full) * game_s
+    extra_s = (val_games - full) * (pre_game_s + game_s) + (probe_games - (len(rows) - 2) * 128) * probe_s
+    elapsed = end["seconds"] + (steps - total) * step_s + extra_s
+    initial = start["seconds"] + (val_games - full) * pre_game_s
     if min(initial, elapsed) <= 0:
         raise ValueError("Timings cannot be extrapolated to this split")
     # 末批先全量验证再替换断点，中断可能需要重做整个末次验证。
-    startup = max(0., first["seconds"] - start["seconds"] - middle)
+    startup = max(0., first["seconds"] - start["seconds"] - first_s)
     tail_gap = (steps - probes * save_every) * step_s + val_games * game_s
-    first_gap = save_every * step_s + min(128, val_games) * game_s if probes else tail_gap
+    first_gap = save_every * step_s + min(128, val_games) * probe_s if probes else tail_gap
     return dict(train_games=train_games, val_games=val_games, steps=steps, warmup=max(1, steps // 20),
                 peak_lr=lr, branch_peak_lr=lr * scale, final_lr=rate(steps, steps, lr),
                 lr_sum=math.fsum(rate(i, steps, lr) for i in range(1, steps + 1)),
                 save_every=save_every, probe_games=probe_games, resume_writes=probes + 2,
                 update_ms_est=1000 * step_s, validation_game_ms_est=1000 * game_s,
+                validation_workers=workers, probe_game_ms_est=1000 * probe_s,
                 first_checkpoint_s_est=initial, to_final_report_s_est=elapsed,
                 longest_checkpoint_gap_s_est=max(first_gap + startup, tail_gap),
                 # 第 0 步未建立 AdamW 动量，用终权重大小近似。临时文件写完再替换旧恢复点。

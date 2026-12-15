@@ -198,6 +198,11 @@ def add_hand_age_option(parser):
                         help="在归一化前清零对手手牌年龄五列。已启用的检查点始终保留此设置。")
 
 
+def add_validation_workers(parser):
+    parser.add_argument("--validation-workers", type=int, default=0,
+                        help="单一采集器可共用输入时预读离线全量验证批次的进程数，默认串行")
+
+
 def add_holdout_options(parser):
     parser.add_argument("--holdout-seeds", type=Path, help="留出种子 JSON 数组，两座位均排除在更新和选模之外")
     # 未开启时不改变既有离线 ExIt 断点的参数集合。
@@ -2230,8 +2235,24 @@ def collector_rollout_outputs(group, prior_keys, prior_models, inputs, targets, 
     return {"value_logit": values, "policy_logits": policy}
 
 
+def validation_batches(games, vocab, args, config, prior_models, workers):
+    groups = batches(games, args.batch_games)
+    if (workers and prior_models and len(prior_models) == 1
+            and can_reuse_trajectory(next(iter(prior_models.values())).config, config)):
+        from distill_data import training_batches
+        reader = SimpleNamespace(**vars(args))
+        reader.workers = workers
+        # 单采集器直接消费同一批公开张量，无需把原始对局再传回主进程。
+        for items, packed in zip(groups, training_batches(games, reader, vocab, config), strict=True):
+            yield items, None, packed
+        return
+    for items in groups:
+        group = items if prior_models is None else load_indexed_games(items)
+        yield items, group, trajectory_batch(group, vocab, args.device, args, config=config)
+
+
 @torch.no_grad()
-def validate_own_games(model, rollout_policy, games, vocab, args, *, prior_models=None, init_policy=None):
+def validate_own_games(model, rollout_policy, games, vocab, args, *, prior_models=None, init_policy=None, probe=False):
     if games:
         model.eval()
     if init_policy is None:
@@ -2249,9 +2270,8 @@ def validate_own_games(model, rollout_policy, games, vocab, args, *, prior_model
     list_sum = list_weight_sum = top1 = pair_hits = pairs = group_count = 0
     aux_list_sum = aux_weight_sum = aux_hits = aux_pairs = 0
     anchor_sum = anchor_count = 0
-    for items in batches(games, args.batch_games):
-        group = items if prior_models is None else load_indexed_games(items)
-        inputs, targets = trajectory_batch(group, vocab, args.device, args, config=model.config)
+    workers = 0 if probe or measure_anchor or aux_teacher else getattr(args, "validation_workers", 0)
+    for items, group, (inputs, targets) in validation_batches(games, vocab, args, model.config, prior_models, workers):
         with autocast(args):
             output = model.forward_game_trajectory(*inputs)
         is_eot = targets["kind"] == 1
@@ -3387,7 +3407,7 @@ def offline_resume_settings(args, pairs):
                  *(prior for _, prior in pairs)):
         if path is not None:
             files.append(file_stamp(path))
-    options = {k: v for k, v in vars(args).items() if k not in ("out", "resume", "save_every")}
+    options = {k: v for k, v in vars(args).items() if k not in ("out", "resume", "save_every", "validation_workers")}
     if args.bc_aux_weight:
         options["exclude_eval_from_bc"] = 10
         for path in args.bc_aux_dirs:
@@ -3917,6 +3937,7 @@ def main():
                                  help="Train jointly from saved rollout shards and their collector checkpoints.")
             add_holdout_options(online)
             online.add_argument("--data-index", type=Path, help="Reuse a distill_data.py index with --offline-dirs or --offline-pairs.")
+            add_validation_workers(online)
             online.add_argument("--save-every", type=int, default=0, help="离线 ExIt 每 N 批保存恢复点，默认关闭")
             online.add_argument("--resume", action="store_true", help="从输出目录的离线 ExIt 恢复点接续训练")
             online.add_argument("--dry-run-target-kl", action="store_true",
@@ -3993,6 +4014,9 @@ def main():
         if args.rollout_procs < 1:
             parser.error("--rollout-procs must be positive")
         if args.mode == "exit":
+            if args.validation_workers < 0 or (args.validation_workers and
+                    (args.dry_run_target_kl or not (args.offline_dirs or args.offline_pairs))):
+                parser.error("--validation-workers requires offline ExIt training and a nonnegative count")
             if args.save_every < 0:
                 parser.error("--save-every must be nonnegative")
             if (args.resume or args.save_every) and (args.dry_run_target_kl or not (args.offline_dirs or args.offline_pairs)):

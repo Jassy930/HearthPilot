@@ -2409,3 +2409,66 @@ for root in map(Path, sys.argv[1:]):
     print(root.name, history[-1]["search_policy_steps"])
 PY
 ```
+
+### 2026-12-16 · 全量验证的压缩分片预读
+
+静态基于 `904e633`，对照 `native-sampling@63d86ed`。主线已验收两轮压缩合成及[两组各 8 局实际自采与恢复](v4.md#两条自采路线的实际中断恢复)，均未启用本节预读。以下为独立候选，保留默认串行验证路径。
+
+- 蒸馏已有 `--workers` 可并行解压、编码训练批。完整普通验证从 8,192 局的两次各 820 局，扩大到 5 万和 10 万局的两次各 5,000、10,000 局。第六批 readquery、lexquery、t-flat 的初次报告约 16–17 秒，包含启动。此前验证仍逐批在主进程解压 JSON、编码状态并等待前向。
+- `train_distill.py` 和 `train_autostone.py exit` 增加 `--validation-workers N`，默认 0。只在单采集器可共用整批公开输入时调用现有训练预读器。按索引原序、原批量保留不满一批的尾部，使用独立读取随机数，事件计数在目标设备上取 log1p。128 局抽查、在线对局、多采集器、两种计数口径不兼容或仍须用原局的额外损失走串行。延期留出不交给工作进程。
+- 在同一第六批普通验证、同一权重和同一 CUDA BF16 设备上做 0 / 2 / 2 / 0 次序复核。`dirs=("$a" "$b")`、`idx=$idx8`、`collector=$r12a`、`student=$readquery/final.pt` 分别对应已核准的两片、全池索引、采集器和末步。也可用上文 512 局自采的 `dirs=("$run")`、`idx=$run/data.pt`、`collector=$run/collector.pt`、`student=$run/update/final.pt`。52 局主要检查一致性，启动开销可能主导。计时包括进程启动和退出。全量训练结束时可能仍有训练预读进程，须同时预留两组内存。
+
+```bash
+set -euo pipefail
+export OMP_NUM_THREADS=1
+out=$(mktemp -d "${runs:?请设置新输出的父目录}/prefetch.XXXXXX")
+python -m pytest -q -rs exp/test_distill_budget.py exp/test_distill_scale.py exp/test_distill_aux.py \
+    -k 'budget or prefetch or validation_workers or probe_and_reference'
+for trial in 0a 2a 2b 0b; do
+    /usr/bin/time -v -o "$out/$trial.time" python exp/train_distill.py \
+        --offline-dirs "${dirs[@]}" --data-index "$idx" --mask-hand-age --collector "$collector" \
+        --evaluate "$student" --seed 42 --device cuda --bf16 --batch-games 4 \
+        --validation-workers "${trial:0:1}" > "$out/$trial.json"
+done
+python - "$out" <<'PY'
+import json, sys
+from pathlib import Path
+def metrics(t):
+    row = json.loads((Path(sys.argv[1]) / (t + ".json")).read_text())
+    assert not row["holdout_games"] and (row["train_games"], row["val_games"]) in ((7372, 820), (460, 52))
+    return {k: v for k, v in row.items() if k not in ("seconds", "evaluation_seconds", "validation_workers", "peak_cuda_bytes")}
+assert metrics("0a") == metrics("2a") == metrics("2b") == metrics("0b")
+PY
+```
+
+逐项相等且两次并行的完整 820 局墙钟均改善后再采纳。允许同一断点改变验证预读数。启用时蒸馏日志增加请求数 `validation_workers` 和 `evaluation_seconds`，扩量预算分别计入初验、末验和串行抽查，拒用中途改过并发的曲线估时。两次全验各自按局数线性外推，包含启动成本，提速待测。
+
+四卡 16 维夹具用种子 1–4 及 10–40 的整十数各两座，4、40 模拟留出，6 训 6 验 4 留。跨分片每批 4 局，尾批 2 局。工作进程返回实际批索引，主进程核对分片、偏移、顺序及局数。检查验证前后的随机态、同种子 42 的首步及恢复后第二轮的参数、优化器和训练集统计，A′ 保留原权重统计。未在本线运行训练或读取实际产物。
+
+再用同一份 512 局公开自采比较首步。两次都从本轮采集器开始，训练预读数固定为 2，只改变验证预读。先跑一步以尽早识别首次验证引起的漂移，通过后再各加 `--resume` 完成剩余 114 步并复用检查。若出现差异，保留现场并继续采用串行验证。
+
+```bash
+check_update() {
+    for n in 0 2; do
+        python exp/train_distill.py --collector "$run/collector.pt" --offline-dirs "$run" --data-index "$run/data.pt" \
+            --student multideck --from-collector --device cuda --bf16 --mask-hand-age --seed 42 --epochs 1 \
+            --batch-games 4 --workers 2 --validation-workers "$n" --save-every 50 --lr 3e-4 --out "$out/u$n" "$@"
+    done
+    python - "$out" "$run" <<'PY'
+import sys, torch
+from pathlib import Path
+def load(path):
+    return torch.load(path, map_location="cpu", weights_only=True, mmap=True)
+a, b = (load(Path(sys.argv[1]) / name / "resume.pt") for name in ("u0", "u2"))
+assert a["settings"] == b["settings"] and a["train_totals"] == b["train_totals"]
+assert a["history"][-1]["step"] == b["history"][-1]["step"] in (1, 115)
+for key in ("state_dict", "optimizer", "rng", "cuda_rng"):
+    torch.testing.assert_close(a[key], b[key], rtol=0, atol=0)
+prior = load(Path(sys.argv[2]) / "collector.pt")
+for key in ("dense_mean", "dense_std"):
+    assert torch.equal(a["state_dict"][key], prior["state_dict"][key])
+PY
+}
+check_update --max-updates 1
+check_update --resume
+```

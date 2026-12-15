@@ -151,7 +151,7 @@ def test_prefetch_pack_keeps_label_order_and_out_of_model_inputs(task):
     group = [record_for(task), dict(game(), Seed=2, Turn0Samples=[])]
     expected = auto.trajectory_batch(group, VOCAB, "cpu", args, config=model.config)
     with patch.object(auto, "load_indexed_games", return_value=group):
-        inputs, targets = distill_data._pack_cpu([], args=args, vocab=VOCAB, config=model.config)
+        _, (inputs, targets) = distill_data._pack_cpu([], args=args, vocab=VOCAB, config=model.config)
     inputs[0]["event_counts"] = inputs[0]["event_counts"].log1p()
     torch.testing.assert_close((inputs, targets), expected, atol=0, rtol=0)
     assert targets["aux_labels"].dtype == torch.int8

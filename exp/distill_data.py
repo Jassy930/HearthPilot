@@ -24,7 +24,7 @@ def file_stamp(path):
 def _pack_cpu(entries, *, args, vocab, config):
     games = auto.load_indexed_games(entries)
     encoded = (auto.encode_trajectory(g, vocab, args, config=config) for g in games)
-    return auto.pack_trajectories(encoded, "cpu", config=config, defer_event_log=True)
+    return entries, auto.pack_trajectories(encoded, "cpu", config=config, defer_event_log=True)
 
 
 def training_batches(entries, args, vocab, config):
@@ -44,7 +44,11 @@ def training_batches(entries, args, vocab, config):
     def move(t):
         return t.to(args.device, non_blocking=True) if torch.is_tensor(t) else t
 
-    for (states, history, indices, cursors), targets in loader:
+    for expected, (actual, packed) in zip(auto.batches(entries, args.batch_games), loader, strict=True):
+        (states, history, indices, cursors), targets = packed
+        # 同种子两座次不能靠种子区分。逐批对齐分片和帧偏移，包括不足一批的尾部。
+        if actual != expected or len(targets["row_offsets"]) != len(expected) + 1:
+            raise ValueError("Prefetched games differ from the requested batch or order")
         for fields in (states, history, targets):
             for key, value in fields.items():
                 fields[key] = move(value)
