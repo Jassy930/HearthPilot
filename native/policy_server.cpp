@@ -96,8 +96,20 @@ struct ExactWorker {
         });
     }
 
-    void submit(Job job) {
+    void submit(Job job, Engine& engine) {
         lock_guard lock(guard);
+        // deck_v1 全部走原尺寸前向。只合并仍在排队的请求，不延迟空闲 GPU 或改动 R12a 重算。
+        if (engine.masks.deck_context && !pending.empty() && job.batches.size() == 1) {
+            auto& tail = pending.back();
+            auto& rows = tail.batches.back();
+            const auto& next = job.batches.front();
+            if (rows.size() + next.size() <= 256) {
+                rows.insert(rows.end(), next.begin(), next.end());
+                tail.clients.insert(tail.clients.end(), job.clients.begin(), job.clients.end());
+                --engine.batches;
+                return;
+            }
+        }
         pending.push_back(std::move(job));
         work.notify_one();
     }
@@ -238,7 +250,7 @@ int main(int argc, char** argv) try {
                 job.clients.push_back(fd);
             } else send_frame(fd, request.response());
         }
-        if (!job.batches.empty()) exact.submit(std::move(job));
+        if (!job.batches.empty()) exact.submit(std::move(job), engine);
     }
 } catch (const exception& e) {
     cerr << e.what() << endl;

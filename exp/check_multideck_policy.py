@@ -1,6 +1,7 @@
 """从真实对局生成 deck_v1 请求和期望响应，对照训练前向、TorchScript 及可选的原生服务。"""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from itertools import islice
 import json
 from pathlib import Path
@@ -80,6 +81,44 @@ def response(op, expected, sizes):
     return bytes(data)
 
 
+def check_concurrent(port, payload):
+    # 固定同一副牌和张量宽度，只改变公开血量。批大小会影响 BF16 舍入。
+    def connect():
+        return socket.create_connection(("127.0.0.1", port), timeout=60)
+
+    def rpc(sock, stream, data):
+        sock.sendall(frame(data))
+        reply = read_frame(stream)
+        assert reply and reply[0] == 0, reply
+        return reply[1:]
+
+    clients = 8
+    cases = []
+    with connect() as sock, sock.makefile("rb") as stream:
+        row = bytearray(payload[REQUEST_HEADER.size:])
+        dense = 4 + 16 * struct.unpack_from("<i", row)[0] + 32 * 4
+        for hp in (0.2, 2.9):
+            struct.pack_into("<f", row, dense + 3 * 4, hp)
+            request = payload[:REQUEST_HEADER.size] + row
+            expected = set()
+            for n in range(1, clients + 1):
+                result = rpc(sock, stream, REQUEST_HEADER.pack(0x83, 0, n) + row * n)
+                assert struct.unpack_from("<i", result)[0] == n and (len(result) - 4) % n == 0
+                size = (len(result) - 4) // n
+                expected.update(result[i:i + size] for i in range(4, len(result), size))
+            cases.append((request, expected))
+
+    def repeat(i):
+        with connect() as sock, sock.makefile("rb") as stream:
+            for j in range(24):
+                request, expected = cases[(i + j) % len(cases)]
+                assert rpc(sock, stream, request) in expected, (i, j)
+
+    with ThreadPoolExecutor(clients) as pool:
+        list(pool.map(repeat, range(clients)))
+    print(f"concurrent clients={clients} rows={24 * clients} OK")
+
+
 @torch.no_grad()
 def check(checkpoint, policy, rollout, out, device, port):
     model, vocab = auto.load_checkpoint(checkpoint, device)
@@ -131,6 +170,8 @@ def check(checkpoint, policy, rollout, out, device, port):
                         first = next((i for i, (a, b) in enumerate(zip(actual, reply)) if a != b),
                                      min(len(actual), len(reply)))
                         raise AssertionError(f"{name} attempt {attempt + 1} first different payload byte {first}")
+            if op == 1:
+                check_concurrent(port, payload)
         print(f"{name} rows={len(expected)} decks={len(encoded[0])} bytes={len(payload)} OK")
 
 
