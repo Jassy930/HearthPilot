@@ -141,7 +141,8 @@ namespace SabberStoneCore.Actions
         // #165 merge rule: "When you draw this" minions without Summoned When Drawn (tag 3128; #165's staysInHand,
         // e.g. Flame Leviathan, Sea Reaver) stay in hand, so that rule must live in this function, never beside it.
         internal static bool LeavesHandWhenDrawn(Controller controller, IPlayable playable) =>
-            playable.Power?.TopdeckTask != null && (playable.Card.Id != "EDR_260t" || !controller.BoardZone.IsFull);
+            playable.Power?.TopdeckTask != null && (playable is not Minion || playable.Card[(GameTag)3128] != 0)
+                && (playable.Card.Id != "EDR_260t" || !controller.BoardZone.IsFull);
 
         private static bool PreDrawPhase(Controller controller, bool emptySource = false)
         {
