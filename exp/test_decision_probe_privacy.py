@@ -39,10 +39,10 @@ def fixture():
     return g
 
 
-def run(g):
+def run(g, *, frozen_plays=False):
     decks = {k: Deck(2, "MAGE", Counter({c: 2}), Counter(), Counter()) for k, c in (("one", "a"), ("two", "b"))}
     report = dict(coverage=Counter(), violations=Counter(), review=Counter(), first={}, max_prior_error=0.)
-    probe.inspect_game(g, decks, probe.peak_prior(decks.values()), report)
+    probe.inspect_game(g, decks, probe.peak_prior(decks.values()), report, frozen_plays=frozen_plays)
     return report
 
 
@@ -152,3 +152,50 @@ def test_saved_population_must_match_explicit_reference(tmp_path, monkeypatch):
     saved.write_text(json.dumps({"A": "two"}))
     with pytest.raises(ValueError, match="Unexpected public population"):
         probe.population(tmp_path, {"B": "two"}, expected)
+
+
+def test_frozen_plays_count_replays_and_recompute_prior_without_actual_deck_or_hidden_labels():
+    g = fixture()
+    for i in (1, 2):
+        for seat in (1, 2):
+            g[f"EventsSeat{seat}"][i].update(EventType=1, SourceCardId="a", TargetSide=0, TargetCardId="")
+        g["Steps"][i - 1]["Actions"][0].update(ActionType=0, SourceCardId="a", TargetCardId="")
+    # 两次打出同名牌，即便对手起始牌表里没有它，也必须全部计入。
+    state = g["Steps"][3]["State"]
+    state["OppPlayed"] = [dict(Id="a", Count=2)]
+    state["Dense128"][95] = 1.9 / 1.91
+    report = run(g, frozen_plays=True)
+    assert not report["violations"] and report["coverage"]["frozen_rows"] == 7
+    g["Steps"][3].update(OppHandIds=["a"], OppDeckCounts=[dict(Id="a", Count=1)])
+    assert run(g, frozen_plays=True) == report
+    state["OppPlayed"] = [dict(Id="a", Count=1), dict(Id="other", Count=1)]
+    state["Dense128"][95] = .95
+    assert not run(g)["violations"]
+    report = run(g, frozen_plays=True)
+    assert report["violations"] == {"frozen_plays": 1, "prior": 1}
+    assert report["first"]["frozen_plays"] == dict(seed=2, primary=1, seat=1, cursor=5, field="Steps",
+                                                   index=3, missing={"a": 1}, extra={"other": 1})
+
+
+@pytest.mark.parametrize("hidden", ["", "UNKNOWN_SECRET", "JAIL_EVENT_100t"])
+def test_frozen_plays_ignore_hidden_plays_and_never_take_the_other_seats_source(hidden):
+    g = fixture()
+    g["EventsSeat1"][1].update(EventType=1, SourceCardId=hidden)
+    g["EventsSeat2"][1].update(EventType=1, SourceCardId="actual")
+    g["Steps"][0]["Actions"][0].update(ActionType=0, SourceCardId="actual")
+    assert "frozen_plays" not in run(g, frozen_plays=True)["violations"]
+    g["Steps"][3]["State"]["OppPlayed"] = [dict(Id="actual", Count=1)]
+    assert run(g, frozen_plays=True)["first"]["frozen_plays"]["extra"] == {"actual": 1}
+
+
+@pytest.mark.parametrize("key", ["Turn0Samples", "Steps", "EotSamples"])
+def test_frozen_plays_are_checked_at_each_raw_cursor(key):
+    g = fixture()
+    for seat in (1, 2):
+        g[f"EventsSeat{seat}"][5].update(EventType=1, SourceCardId="future")
+    g["Steps"][3]["Actions"][0].update(ActionType=0, SourceCardId="future")
+    assert not run(g, frozen_plays=True)["violations"]
+    g[key][0]["State"]["OppPlayed"] = [dict(Id="future", Count=1)]
+    report = run(g, frozen_plays=True)
+    assert report["first"]["frozen_plays"]["field"] == key
+    assert report["first"]["frozen_plays"]["extra"] == {"future": 1}

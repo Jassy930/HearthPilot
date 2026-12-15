@@ -12,7 +12,7 @@ from decision_probe import read_selected
 from decision_probe_bindings import inspect_game as bindings
 from decision_probe_own_deck import amounts, paired_decks
 from decision_probe_visibility import peak_prior
-from decision_probe_watfin import inspect_game as watfin
+from decision_probe_watfin import ANSWER, inspect_game as watfin
 from deck_pool import decode_deck, read_plan
 from opponent_posterior import HEROES
 
@@ -38,7 +38,7 @@ def population(directory, decks, expected):
     return ("saved" if saved.exists() else "supplied"), [decode_deck(code) for code in codes.values()]
 
 
-def inspect_game(game, decks, prior, report):
+def inspect_game(game, decks, prior, report, *, frozen_plays=False):
     counts, errors, review = report["coverage"], report["violations"], report["review"]
     counts["games"] += 1
 
@@ -113,6 +113,7 @@ def inspect_game(game, decks, prior, report):
                 for j, s in enumerate(game[key]) if s["Seat"] == seat]
         rows.sort(key=lambda r: r[0])
         seen, retracted, last = set(), set(), Counter()
+        public = Counter()
         cursor = 0
         for end, key, j, row in rows:
             counts[key] += 1
@@ -146,7 +147,19 @@ def inspect_game(game, decks, prior, report):
                     if any(a[8:11]) or 2 in roles:
                         note(review, "private_effect_data", key, j, card=card)
 
-            plays = tuple((c["Id"], c["Count"]) for c in state["OppPlayed"])
+            delta = [e["SourceCardId"] for e in events[cursor:end] if e["EventType"] == 1 and not e["IsOwn"]]
+            cursor = end
+            if frozen_plays:
+                # 只读本座公开前缀。同一张牌回手再打也计两次，不回查当前区域或起始牌表。
+                public.update(card for card in delta if card and card not in ("UNKNOWN_SECRET", ANSWER))
+                counts["frozen_rows"] += 1
+                observed = amounts(state["OppPlayed"])
+                if dict(observed) != public:
+                    note(errors, "frozen_plays", key, j, seat=seat, cursor=end,
+                         missing=public - observed, extra=observed - public)
+                plays = tuple(public.items())
+            else:
+                plays = tuple((c["Id"], c["Count"]) for c in state["OppPlayed"])
             opening = key == "Turn0Samples"
             expected = 0. if opening else prior(heroes[seat], plays)
             error = abs(expected - dense[95])
@@ -167,7 +180,8 @@ def inspect_game(game, decks, prior, report):
                 if (not math.isclose(enemy[13], sum(t["Count"] for t in row["OppDeckCounts"]) / 30, abs_tol=1e-6)
                         or not math.isclose(enemy[14], len(row["OppHandIds"]) / 10, abs_tol=1e-6)):
                     note(errors, "opponent_size", key, j)
-            delta = [e["SourceCardId"] for e in events[cursor:end] if e["EventType"] == 1 and not e["IsOwn"]]
+            if frozen_plays:
+                continue
             if dict(plays) != last:
                 new = Counter(dict(plays))
                 for card in new - last - Counter(delta):
@@ -184,10 +198,9 @@ def inspect_game(game, decks, prior, report):
                     note(review, "retracted_play", key, j, cards=dict(last - new), cursor=end)
                 last = new
             seen.update(delta)
-            cursor = end
 
 
-def audit(directories, seeds=None, expected=None):
+def audit(directories, seeds=None, expected=None, *, frozen_plays=False):
     report = dict(coverage=Counter(), violations=Counter(), review=Counter(), first={}, pools=[], max_prior_error=0.)
     used = set()
     for directory in directories:
@@ -201,7 +214,7 @@ def audit(directories, seeds=None, expected=None):
         prior = peak_prior(candidates)
         selected = set(sorted(plan)[:seeds])
         for game in read_selected(directory, plan, selected, partial=seeds is not None):
-            inspect_game(game, decks, prior, report)
+            inspect_game(game, decks, prior, report, frozen_plays=frozen_plays)
     return report
 
 
@@ -210,10 +223,11 @@ if __name__ == "__main__":
     parser.add_argument("--offline-dirs", type=Path, nargs="+", required=True, help="先通过原生完整性校验的双边训练轨迹")
     parser.add_argument("--seeds", type=int, help="每目录前 N 个种子，默认全片")
     parser.add_argument("--population", type=Path, help="独立给定的公开候选牌码，若轨迹附带候选则须一致")
+    parser.add_argument("--frozen-plays", action="store_true", help="按本座公开前缀逐次核对对手出牌并独立重算先验")
     args = parser.parse_args()
     if args.seeds is not None and args.seeds < 1:
         parser.error("Expected positive --seeds")
-    result = audit(args.offline_dirs, args.seeds, args.population)
+    result = audit(args.offline_dirs, args.seeds, args.population, frozen_plays=args.frozen_plays)
     print(json.dumps(result, allow_nan=False, ensure_ascii=False, indent=2))
     if result["violations"]:
         raise SystemExit("Public input check failed")
