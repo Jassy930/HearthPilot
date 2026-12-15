@@ -420,6 +420,43 @@ def test_validation_workers_can_change_at_resume(tmp_path, compressed_tail, monk
     compare()
 
 
+def test_exit_skip_epoch_copies_preserves_tail_recovery_and_evaluation(tmp_path, compressed_tail):
+    args, _ = compressed_tail
+    prior = tmp_path / "init.pt"
+    auto.save_checkpoint(prior, tiny(5, 18, mask_hand_age=True), VOCAB)
+
+    def run(name, *flags):
+        argv = ["auto", "exit", "--init", str(prior), "--no-omniscient-critic", "--device", "cpu",
+                "--update-epochs", "1", "--batch-games", "4", "--seed", "42", "--offline-dirs", str(tmp_path),
+                "--data-index", str(args.data_index), "--holdout-seeds", str(args.holdout_seeds),
+                "--defer-holdout", "--out", str(tmp_path / name), *flags]
+        with patch.object(sys, "argv", argv):
+            auto.main()
+
+    skip = "--skip-epoch-copies"
+    for extra in ([], ["--save-every", "3", "--update-epochs", "2"]):
+        with pytest.raises(SystemExit):
+            run("invalid", skip, *extra)
+    run("full", "--save-every", "3")
+    run("light", "--save-every", "3", skip)
+    full, light = tmp_path / "full", tmp_path / "light"
+    assert {p.name for p in full.glob("*.pt")} == {"epoch-0001.pt", "best.pt", "final.pt", "resume.pt"}
+    with pytest.raises(SystemExit):
+        run("full", skip, "--resume")
+    with patch.object(auto, "online_update", side_effect=AssertionError("repeated tail batch")):
+        run("light", skip, "--resume")
+    assert {p.name for p in light.glob("*.pt")} == {"final.pt", "resume.pt"}
+    assert (full / "exit-log.jsonl").read_bytes() == (light / "exit-log.jsonl").read_bytes()
+    a, b = (torch.load(path / "resume.pt", weights_only=True) for path in (full, light))
+    assert len(b["updates"]) == 2 and len(b["ids"]) == 6
+    for key in ("state_dict", "optimizer", "rng", "updates", "ids"):
+        torch.testing.assert_close(a[key], b[key], rtol=0, atol=0)
+    for path in [*full.glob("*.pt"), light / "final.pt"]:
+        saved = torch.load(path, weights_only=True)
+        assert saved["epoch"] == 1 and saved["vocab"] == VOCAB
+        torch.testing.assert_close(b["state_dict"], saved["state_dict"], rtol=0, atol=0)
+
+
 def test_cold_start_checks_raw_states_before_network_masking():
     g = sample(0.)
     for row in g["Steps"]:

@@ -3603,6 +3603,9 @@ def train_exit_offline(args):
             history.append(line + "\n")
             updates = []
             print(line, flush=True)
+            if getattr(args, "skip_epoch_copies", False):
+                # 单轮时 epoch-0001、best 和 final 保存相同的模型与轮次。
+                continue
             save_checkpoint(args.out / f"epoch-{epoch:04d}.pt", model, vocab, epoch=epoch)
             score = offline_exit_score(post, getattr(args, "best_metric", "policy_kl"))
             if epoch == 1 or (score is not None and score < best):
@@ -3939,6 +3942,8 @@ def main():
             online.add_argument("--data-index", type=Path, help="Reuse a distill_data.py index with --offline-dirs or --offline-pairs.")
             add_validation_workers(online)
             online.add_argument("--save-every", type=int, default=0, help="离线 ExIt 每 N 批保存恢复点，默认关闭")
+            online.add_argument("--skip-epoch-copies", action="store_true", default=argparse.SUPPRESS,
+                                help="单轮离线 ExIt 保留 resume.pt 和 final.pt，跳过相同权重的 epoch 和 best 副本")
             online.add_argument("--resume", action="store_true", help="从输出目录的离线 ExIt 恢复点接续训练")
             online.add_argument("--dry-run-target-kl", action="store_true",
                                 help="Measure offline target KL without training.")
@@ -4021,6 +4026,11 @@ def main():
                 parser.error("--save-every must be nonnegative")
             if (args.resume or args.save_every) and (args.dry_run_target_kl or not (args.offline_dirs or args.offline_pairs)):
                 parser.error("--resume and --save-every require offline ExIt training")
+            if getattr(args, "skip_epoch_copies", False):
+                if args.update_epochs != 1 or not (args.save_every or args.resume):
+                    parser.error("--skip-epoch-copies requires --update-epochs 1 and --save-every or --resume")
+                if (args.out / "best.pt").exists() or any(args.out.glob("epoch-*.pt")):
+                    parser.error("--skip-epoch-copies requires a directory without older best or epoch files")
             if args.resume and not (args.out / "resume.pt").is_file():
                 parser.error("--resume requires an existing resume.pt")
             if ((args.offline_dirs or args.offline_pairs) and not args.dry_run_target_kl

@@ -2472,3 +2472,9 @@ PY
 check_update --max-updates 1
 check_update --resume
 ```
+
+### 2026-12-16 · A′ 单轮只保留恢复和评测权重
+
+基于 `a3122b1`。离线 ExIt 单轮结束时，原版依次保存 `epoch-0001.pt`、`best.pt`、`final.pt`，三次的模型、词表与轮次都一样。用新目录，给现有 A′ 命令追加 `--update-epochs 1 --save-every 1000 --skip-epoch-copies`，仅写 `resume.pt`、`final.pt` 及 `exit-log.jsonl`。按前文每份约 52 MiB，少写并少留约 104 MiB。需要读取 best 或轮次文件的作业仍用原默认设置。
+
+恢复时保留 `--skip-epoch-copies` 并追加 `--resume`。末批先原子替换恢复点，再验证和保存成品，若中间停机会重跑末验。拒绝多轮、无恢复点的精简设置及含旧 best 或轮次文件的目录，不清理历史数据。待主线运行 `python -m pytest -q -rs exp/test_distill_scale.py exp/test_train_autostone.py -k 'skip_epoch_copies or offline_exit_resume'`。沿用前节压缩夹具、种子 42、批量 4，间隔设 3 大于实际的 2 步，用最后 2 局验证尾批落盘、恢复不再更新、日志和权重一致。未实测容量与耗时。
