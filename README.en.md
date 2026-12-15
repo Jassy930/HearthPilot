@@ -12,11 +12,13 @@ HearthPilot studies Hearthstone 37.2.2 Standard decisions in an offline simulato
 
 ~~~mermaid
 flowchart LR
-    W[".NET 10 search worker<br/>SabberStoneCore + HsSim"] <-->|"Binary TCP: states, policy, value"| G["Python inference server<br/>PyTorch BF16 + CUDA Graph"]
+    P["HSGuru decks<br/>Independent draws and swapped seats"] --> W["C++20 simulation and search<br/>Experiment"]
+    W <-->|"Binary TCP for states, policy and value"| G["C++ inference server<br/>LibTorch BF16 + CUDA Graph"]
     W --> R["Self-play rollout shards"]
-    R --> T["ExIt trainer<br/>AutoStoneNet entity/history Transformer<br/>eot_mask_version=3"]
+    R --> V["C++ matchup and trajectory checks"]
+    V --> T["Python ExIt trainer<br/>AutoStoneNet"]
     T --> C["Model checkpoints"]
-    C --> G
+    C -->|Export policy| G
 ~~~
 
 The worker enumerates legal moves, samples hidden information, and simulates candidate continuations. Gumbel Sequential Halving (`search_mode=gumbel`) allocates the search budget across promising root actions. EV Rerank (`ev_rerank_top=N`) can re-score the top candidates by expected value. The server evaluates batched states and actions. ExIt trains against search-improved policy targets and simulated outcomes. The offline JSON decision API accepts externally provided game-state snapshots and can be exercised with a mock binary server.
@@ -29,7 +31,9 @@ Through lossless offline simulation optimizations—including copy-on-write clon
 
 ## Setup and verification
 
-Install a .NET 10 SDK at version 10.0.402 or newer, Python 3.10 or later, and Node.js for the protocol smoke. The engine SDK configuration is in [global.json](fasterstone/global.json). Run the commands from the checkout root.
+For Linux x86-64 sampling, start with the [native build guide](native/README.md). The transpiler takes the C# sources of all four projects as input. With the [standalone C++ source bundle](native/il2cxx/README.md) and exported weights, rebuilding and sampling require neither .NET nor Python. See the [test results](native/RESULTS.md) for coverage and throughput.
+
+For the reference checks below, install a .NET 10 SDK at version 10.0.402 or newer, Python 3.10 or later, and Node.js for the protocol smoke. The engine SDK configuration is in [global.json](fasterstone/global.json). Run the commands from the checkout root.
 
 ~~~sh
 python -m pip install -r requirements.txt
@@ -116,7 +120,8 @@ In a focused single-deck Egg Warrior evaluation, `v6 vs v5` reached **81.25%** (
 | Path | Contents |
 | --- | --- |
 | `fasterstone/` | Offline simulator, search dependencies, card facts, and engine proofs |
-| `exp/` | .NET search, JSON decisions, inference server, trainer, evaluation, and protocol tests |
+| `native/` | Whole-project transpilation, C++ sampling, trajectory checks, CUDA inference, and reference comparisons |
+| `exp/` | Search and JSON decision sources, reference inference server, trainer, evaluation, and protocol tests |
 | `client/` | Official log reader, read-only recommendation overlay, and unit tests |
 | `exp/decks/` | Archived deck subsets |
 | `tests/r11-speed-client/` | Binary inference client wire fixture |

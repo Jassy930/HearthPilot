@@ -12,11 +12,13 @@ HearthPilot 是面向《炉石传说》37.2.2 标准模式的离线决策研究�
 
 ~~~mermaid
 flowchart LR
-    W[".NET 10 模拟与搜索进程<br/>SabberStoneCore + HsSim"] <-->|"二进制 TCP：状态、策略、估值"| G["Python 推理服务<br/>PyTorch BF16 + CUDA Graph"]
+    P["HSGuru 热门牌组<br/>双方独立抽取并交换先手"] --> W["C++20 模拟与搜索<br/>Experiment"]
+    W <-->|"二进制 TCP 传输状态、策略和估值"| G["C++ 推理服务<br/>LibTorch BF16 + CUDA Graph"]
     W --> R["自博弈轨迹分片"]
-    R --> T["ExIt 训练器<br/>AutoStoneNet 实体与历史 Transformer<br/>eot_mask_version=3"]
+    R --> V["C++ 排表与轨迹校验"]
+    V --> T["Python ExIt 训练器<br/>AutoStoneNet"]
     T --> C["模型检查点"]
-    C --> G
+    C -->|导出策略| G
 ~~~
 
 搜索进程枚举合法动作，采样不可见信息，并在模拟器中推演候选路线。Gumbel Sequential Halving（`search_mode=gumbel`）将搜索预算逐步集中到较有潜力的根动作。EV Rerank（`ev_rerank_top=N`）可按期望价值为排名靠前的候选动作重新评分。推理服务批量计算策略和估值。ExIt 从搜索改进后的策略分布和模拟结果学习。离线 JSON 决策 API 接受外部提供的游戏状态快照，可用模拟推理服务验证。
@@ -29,7 +31,9 @@ FasterStone 基于 KeyStarr/SoloStone `8f58654`（37.0.0 补丁），源自采�
 
 ## 安装与验证
 
-安装 10.0.402 或更新版本的 .NET 10 SDK、Python 3.10 或更新版本，以及协议冒烟测试所需的 Node.js。引擎的 SDK 配置见 [global.json](fasterstone/global.json)。请从仓库根目录执行以下命令。
+Linux x86-64 采样请从[原生构建和运行说明](native/README.md)开始。四个项目的 C# 源码用于整库转译。已有[独立 C++ 源码包](native/il2cxx/README.md)和导出权重时，重新编译及采样均无需 .NET 或 Python。性能和回归范围见[实验记录](native/RESULTS.md)。
+
+运行以下对照测试需要 10.0.402 或更新版本的 .NET 10 SDK、Python 3.10 或更新版本，以及协议冒烟测试所需的 Node.js。引擎的 SDK 配置见 [global.json](fasterstone/global.json)。请从仓库根目录执行以下命令。
 
 ~~~sh
 python -m pip install -r requirements.txt
@@ -116,7 +120,8 @@ python exp/eval_autostone.py --analyze-only data/paired.jsonl
 | 路径 | 内容 |
 | --- | --- |
 | `fasterstone/` | 离线模拟器、搜索依赖、卡牌事实与引擎验证 |
-| `exp/` | .NET 搜索、JSON 决策、推理服务、训练、评测和协议测试 |
+| `native/` | 整库转译、C++ 采样与轨迹校验、CUDA 推理和对照测试 |
+| `exp/` | 搜索与 JSON 决策源码、参考推理服务、训练、评测和协议测试 |
 | `client/` | 官方日志读取、只读建议浮窗及单元测试 |
 | `exp/decks/` | 归档的牌组子集 |
 | `tests/r11-speed-client/` | 二进制推理客户端的协议夹具 |
