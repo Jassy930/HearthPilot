@@ -12,6 +12,10 @@ internal static class FairAugurProof
     internal static void Run()
     {
         foreach (int seat in new[] { 1, 2 })
+        foreach (int size in new[] { 0, 1, 2, 3, 5 })
+            BeforePlay(seat, size);
+
+        foreach (int seat in new[] { 1, 2 })
         foreach (bool priorEntry in new[] { false, true })
         {
             var game = HistoryFactsProof.Fixture();
@@ -25,9 +29,7 @@ internal static class FairAugurProof
             }
             var source = Play(game, owner, "JAIL_303");
             var pending = game.SaveSnapshot();
-            var root = FairBotState.CreateTemplate(game, seat, DeckStyle.Control,
-                new FairOptions { TrackOwnDeck = true, RemoveOpponentSecrets = true, MaterializeOwnDeckTriggers = true,
-                    ShowOwnCarriedCards = true, ShowPublicCaptures = true }).Instantiate(37);
+            var root = Root(game, seat);
             var world = root.FingerprintGame;
             var offers = Offers(world);
             var ids = offers.Select(Bound).ToHashSet();
@@ -56,7 +58,35 @@ internal static class FairAugurProof
             Assert(Offers(world).Length == 3 && game.SaveSnapshot().SequenceEqual(pending),
                 "A simulated answer mutated its parent or the live choice.");
         }
-        Console.WriteLine("PASS fair Augur: both seats, private history, all offers, hand re-entry, bounce and snapshots");
+        Console.WriteLine("PASS fair Augur: both seats, anonymous previews, private history, all offers, hand re-entry, bounce and snapshots");
+    }
+
+    private static FairBotState Root(Game game, int seat) =>
+        FairBotState.CreateTemplate(game, seat, DeckStyle.Control,
+            new FairOptions { TrackOwnDeck = true, RemoveOpponentSecrets = true, MaterializeOwnDeckTriggers = true,
+                ShowOwnCarriedCards = true, ShowPublicCaptures = true }).Instantiate(37);
+
+    private static void BeforePlay(int seat, int size)
+    {
+        var game = HistoryFactsProof.Fixture();
+        if (seat == 2) End(game);
+        var player = game.CurrentPlayer;
+        var augur = Add(player, "JAIL_303");
+        for (int i = 0; i < size; i++) Add(player.Opponent, i % 2 == 0 ? "CS2_182" : "CS2_029");
+        var root = Root(game, seat);
+        Assert(root.Facts.Opponent.Hand.All(c => c.Unknown), "Augur preview must start without enemy hand identities.");
+        var move = root.Actions.First(a => a.Source == augur.Id);
+        var preview = root.ApplyLegal(move);
+        var world = preview.FingerprintGame;
+        var offers = Offers(world);
+        Assert(offers.Length == Math.Min(size, 3) && offers.Select(Bound).Distinct().Count() == offers.Length &&
+            offers.All(c => c is Unknown && world.CurrentPlayer.Opponent.HandZone.Any(h => h.Id == Bound(c) && h is Unknown)),
+            "Augur must create distinct anonymous offers without inspecting the live hand.");
+        Assert(size == 0 ? preview.CanExpand : !preview.CanExpand && preview.Actions.Length == 0,
+            "Search must stop on an unknown choice and continue on an empty hand.");
+        PlayEntity(game, player, augur);
+        Assert(Offers(game).Length == offers.Length && Offers(game).All(c => c is not Unknown),
+            "The live choice must still expose its sampled offers.");
     }
 
     private static void Return(Controller owner, IPlayable card)
