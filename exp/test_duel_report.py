@@ -126,6 +126,33 @@ class DuelReportTests(unittest.TestCase):
         self.assertNotIn("archetype_matrix", report)
         self.assertIn("class_matrix", report)
 
+    def test_mulligan_trial_uses_candidate_hand_in_both_directions(self):
+        for swapped, rows in enumerate((self.primary, self.swapped)):
+            for row in rows:
+                seat = row["Seat"]
+                row["MulliganTrial"] = dict(Seat=3-seat if swapped else seat, Cards=["a", "a"], Kept=[True, False])
+        current, hands = {}, {}
+        result = analyze(self.plan, self.train, self.decks, self.primary, self.swapped, by_seed=current, openings=hands)
+        self.assertEqual(result["mulligan_only"], dict(games=8, offered=16, kept=8))
+        with tempfile.TemporaryDirectory() as tmp, patch("duel_report.read_plan", return_value=self.plan):
+            for name, rows in (("primary", self.primary), ("opponent", self.swapped)):
+                (Path(tmp) / f"{name}-0.jsonl").write_text("\n".join(map(json.dumps, rows)))
+            with self.assertRaisesRegex(ValueError, "full and mulligan"):
+                compare_run(Path(tmp), self.plan, self.train, self.decks, current, None)
+            trial = self.swapped[-1]["MulliganTrial"]
+            trial["Kept"].reverse()
+            delta = compare_run(Path(tmp), self.plan, self.train, self.decks, current, None, openings=hands)
+            self.assertEqual(delta["changed_hands"], 1)
+            trial["Cards"][0] = "b"
+            with self.assertRaisesRegex(ValueError, "Different mulligan offers"):
+                compare_run(Path(tmp), self.plan, self.train, self.decks, current, None, openings=hands)
+            trial["Seat"] = self.swapped[-1]["Seat"]
+            with self.assertRaisesRegex(ValueError, "Invalid mulligan"):
+                self.run_report()
+            del self.swapped[-1]["MulliganTrial"]
+            with self.assertRaisesRegex(ValueError, "Mixed full"):
+                self.run_report()
+
     def test_new_deck_side_follows_holder_across_rounds(self):
         self.train = {5: ("B #2", "B #2")}
         report = self.run_report()

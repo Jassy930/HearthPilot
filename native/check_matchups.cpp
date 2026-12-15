@@ -104,6 +104,7 @@ struct Check {
     set<string_view> primary, opponent;
     size_t games = 0, mirrors = 0, steps = 0, searched = 0, zero = 0;
     uint64_t search_visits = 0;
+    size_t mulligan_trials = 0;
 
     Check(element plan, int64_t k) : first(plan["First"].get_int64()), groups(k) {
         vector<string_view> labels;
@@ -144,6 +145,16 @@ struct Check {
         ++games;
         if (round >= 0) {
             require(g["Turns"].get_uint64().value() > 0 && g["Steps"].is_uint64(), "Invalid duel summary");
+            if (auto trial = g["MulliganTrial"]; trial.error() != simdjson::NO_SUCH_FIELD) {
+                require(trial["Seat"].get_int64().value() == (round == 0 ? seat : 3 - seat),
+                        "Wrong mulligan candidate seat");
+                auto cards = trial["Cards"].get_array().value(), kept = trial["Kept"].get_array().value();
+                require(cards.size() && cards.size() == kept.size(), "Invalid mulligan hand");
+                for (element c : cards) require(!c.get_string().value().empty() && c.get_string().value() != "GAME_005",
+                                                "Invalid mulligan card");
+                for (element b : kept) require(b.is_bool(), "Invalid mulligan choice");
+                ++mulligan_trials;
+            }
             return;
         }
         primary.insert(a);
@@ -219,7 +230,10 @@ struct Check {
         if (games != winners.size()) throw invalid_argument("Expected " + to_string(winners.size()) +
                                                        " games, got " + to_string(games));
         if (duel) {
-            cout << setprecision(17) << "{\"paired_seeds\":" << pairs.size() << ",\"primary\":";
+            require(!mulligan_trials || mulligan_trials == games, "Mixed full and mulligan-only duels");
+            cout << setprecision(17) << "{\"paired_seeds\":" << pairs.size();
+            if (mulligan_trials) cout << ",\"mulligan_only\":true";
+            cout << ",\"primary\":";
             report_rounds(0, 1);
             cout << ",\"opponent\":";
             report_rounds(1, 2);

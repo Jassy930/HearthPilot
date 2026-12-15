@@ -181,6 +181,14 @@ class CheckMatchups(unittest.TestCase):
                 check(self.plan, chain(read_shard(a), read_shard(b)), 2)
 
     @unittest.skipUnless(sys.platform == "linux", "Linux 采样管道")
+    def test_mulligan_only_requires_fixed_duel(self):
+        script = Path(__file__).resolve().parents[1] / "native/sample.sh"
+        for flags in (["--zstd"], ["--turn-budget-ms", "500", "--duel"]):
+            proc = subprocess.run(["bash", script, "--mulligan-only", *flags], capture_output=True)
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn(b"--duel", proc.stderr)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux 采样管道")
     def test_sample_zstd(self):
         native = Path(__file__).resolve().parents[1] / "native"
         binary = native / "build/check_matchups_zstd"
@@ -292,6 +300,18 @@ exit "$PRODUCER_EXIT"
             plan.write_text(json.dumps(dict(self.plan, Pairs=self.plan["Pairs"][:1])))
             write(c, opponent[:2])
             self.assertEqual(json.loads(run(a, "--swap", c).stdout)["combined"]["seed_wr_ci95"], [None, None])
+            for swap, (path, rows) in enumerate(((a, primary[:2]), (c, opponent[:2]))):
+                for row in rows:
+                    seat = row["Seat"]
+                    row["MulliganTrial"] = dict(Seat=3-seat if swap else seat, Cards=["x", "x"], Kept=[True, False])
+                write(path, rows)
+                if not swap:
+                    self.assertNotEqual(run(a, "--swap", c).returncode, 0)
+            self.assertTrue(json.loads(run(a, "--swap", c).stdout)["mulligan_only"])
+            for invalid in [dict(Kept=[False]), dict(Seat=opponent[0]["Seat"]), dict(Cards=["x", "GAME_005"])]:
+                bad = dict(opponent[0], MulliganTrial=dict(opponent[0]["MulliganTrial"], **invalid))
+                write(c, [bad, opponent[1]])
+                self.assertNotEqual(run(a, "--swap", c).returncode, 0)
 
     def test_native(self):
         binary = Path(__file__).resolve().parents[1] / "native/build/check_matchups"

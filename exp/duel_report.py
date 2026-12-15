@@ -105,7 +105,7 @@ def paired_rates(current, reference):
     return dict(seeds=n, reference_winrate=sum(reference.values()) / (4 * n), delta=mean, ci95=ci)
 
 
-def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_seed=None):
+def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_seed=None, openings=None):
     if turn_budget_ms is not None and (turn_budget_ms <= 0 or not math.isfinite(turn_budget_ms)):
         raise ValueError("Expected a positive turn budget")
     groups = similar_groups(decks)
@@ -123,6 +123,7 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_se
         counts[name] = dict(training_decks=len(known[name]), training_pairs=pairs, pool=len(set(keys.values())))
 
     total, cells, costs = Cell(), defaultdict(Cell), {}
+    hands = {}
     scheduled = None
     timed, timeouts, turns, decisions = Cell(), Counter(), defaultdict(list), defaultdict(Counter)
     timed_cells = defaultdict(Cell)
@@ -155,6 +156,15 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_se
             candidate = seat
             if swapped:
                 a, b, candidate = b, a, 3 - seat
+            if "MulliganTrial" in record:
+                trial = record["MulliganTrial"]
+                cards, kept = trial["Cards"], trial["Kept"]
+                if (limit or type(trial["Seat"]) is not int or trial["Seat"] != candidate
+                        or not isinstance(cards, list) or not cards or not isinstance(kept, list)
+                        or not all(isinstance(c, str) and c and c != "GAME_005" for c in cards)
+                        or len(kept) != len(cards) or not all(type(k) is bool for k in kept)):
+                    raise ValueError("Invalid mulligan trial")
+                hands[seed, seat, swapped] = (cards, kept)
             result = seed, winner, candidate
             total.add(*result)
             if turn_budget_ms is not None:
@@ -186,6 +196,13 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_se
         costs[role] = dict(decisions=steps, avg_decision_ms=ms / steps if steps else None)
 
     tables = {}
+    if hands:
+        if len(hands) != total.games:
+            raise ValueError("Mixed full and mulligan-only duels")
+        tables["mulligan_only"] = dict(games=len(hands), offered=sum(len(c) for c, _ in hands.values()),
+                                       kept=sum(sum(k) for _, k in hands.values()))
+        if openings is not None:
+            openings.update(hands)
     for (name, key, *other), cell in sorted(cells.items()):
         table = tables.setdefault(name, {})
         if other:
@@ -218,17 +235,24 @@ def records(paths):
                 yield json.loads(line)
 
 
-def compare_run(directory, plan, train, decks, current, budget, *, mode=None):
+def compare_run(directory, plan, train, decks, current, budget, *, mode=None, openings=None):
     if read_plan(directory / "plan.json", decks.copy()) != plan:
         raise ValueError("Different evaluation pairs")
-    reference = {}
+    reference, hands = {}, {}
     report = analyze(plan, train, decks, records(directory.glob("primary-*.jsonl")),
-                     records(directory.glob("opponent-*.jsonl")), budget, by_seed=reference)
+                     records(directory.glob("opponent-*.jsonl")), budget, by_seed=reference, openings=hands)
     if mode is None and budget is not None:
         mode = "posthoc"
     if mode != report.get("turn_budget", {}).get("mode"):
         raise ValueError("Different search time controls")
-    return {key: paired_rates(wins, reference[key]) for key, wins in current.items()}
+    if hands.keys() != (openings or {}).keys():
+        raise ValueError("Cannot compare full and mulligan-only duels")
+    paired = {key: paired_rates(wins, reference[key]) for key, wins in current.items()}
+    if hands:
+        if any(cards != openings[key][0] for key, (cards, _) in hands.items()):
+            raise ValueError("Different mulligan offers")
+        paired["changed_hands"] = sum(kept != openings[key][1] for key, (_, kept) in hands.items())
+    return paired
 
 
 def main():
@@ -247,13 +271,14 @@ def main():
     decks = {}
     plan = read_plan(args.plan, decks)
     train = training_pairs(args.training, decks, plan, read_holdout(args.holdout_seeds))
-    current = {}
+    current, openings = {}, {}
     report = analyze(plan, train, decks, records(args.primary), records(args.opponent), args.turn_budget_ms,
-                     by_seed=current)
+                     by_seed=current, openings=openings)
     if args.compare_run:
         report["paired_vs"] = args.compare_run.name
         clock = report.get("turn_budget", {})
-        report["paired"] = compare_run(args.compare_run, plan, train, decks, current, clock.get("ms"), mode=clock.get("mode"))
+        report["paired"] = compare_run(args.compare_run, plan, train, decks, current, clock.get("ms"),
+                                       mode=clock.get("mode"), openings=openings)
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
 

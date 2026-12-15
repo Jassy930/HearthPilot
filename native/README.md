@@ -279,6 +279,19 @@ run=data/compare-8740000
 native/build/check_matchups "$run/plan.json" --duel "$run"/primary-*.jsonl --swap "$run"/opponent-*.jsonl
 ```
 
+### 单独评测换牌
+
+用同一排表跑两次，第一次让基线做双方换牌，第二次只替换候选所在一方的换牌。换牌后双方均由基线控制，沿用四局配对与固定搜索预算。
+
+```sh
+bash native/sample.sh --mulligan-only --duel r12a.pt r12a.pt data/keep-ref 100 8762000 512 12 4
+bash native/sample.sh --mulligan-only --duel candidate.pt r12a.pt data/keep-test 100 8762000 512 12 4
+uv run --active python exp/duel_report.py data/keep-test/plan.json --training "$batch1/plan.json" "$batch2/plan.json" \
+  --primary data/keep-test/primary-*.jsonl --opponent data/keep-test/opponent-*.jsonl --compare-run data/keep-ref
+```
+
+`MulliganTrial` 按候选实际座次记录起手卡及各槽保留与否，排除硬币。报告会逐手核对两次发牌和座次，`paired.changed_hands` 统计至少一个槽选择不同的局数。胜率差用于衡量更换起手策略的影响。成本按座次汇总，包含换牌后的基线决策。专项不能与全程对战或限时搜索混用。
+
 ### 相同回合时限
 
 在同一批种子上另开目录，使用 `--turn-budget-ms` 让双方按剩余时间调度，确认每片日志都有相同的时限。保留 Gumbel K16 / K64 作为上限，计时覆盖两方各自的推理、等待与搜索。同座位同回合共享时限，换牌单列为回合 0。根策略得到分数后若已没时间就直接选择，后续每轮用上一阶段耗时预估下一阶段，时间不足时仅用已完成的阶段。已发出的推理和已经开始的阶段不会被中止，仍可能超时。限时模式只用于双模型对战。

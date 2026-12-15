@@ -1672,6 +1672,8 @@ internal static partial class TurnValueExperiment
         public long MaxTurnTicks { get; private set; }
         public int TimedTurns { get; private set; }
         public int DuelTurnMs { get; init; }
+        public AutoStoneGpuClient MulliganModel { get; init; }
+        public AutoMulliganTrial MulliganTrial { get; private set; }
         public bool StoppedForTime { get; private set; }
         private int timedTurn = -1;
         private long turnTicks;
@@ -1687,7 +1689,7 @@ internal static partial class TurnValueExperiment
             var ctrl = legal[0].Controller;
             if (game.Step == Step.BEGIN_MULLIGAN)
             {
-                if (legal.Count == 1) return legal[0];
+                if (legal.Count == 1 && MulliganModel == null) return legal[0];
                 var offered = ctrl.Choice.Choices.Select(id =>
                 {
                     var card = game.IdEntityDic[id].Card;
@@ -1695,11 +1697,19 @@ internal static partial class TurnValueExperiment
                 }).ToArray();
                 var ids = deck.Main.Select(c => c.Id).ToArray();
                 int drawSeed = unchecked(seed * 131 + actor);
-                var keep = (startingCards == null
-                    ? model.ChooseMulligan(offered, game.FirstPlayer != ctrl, ids, ctrl.BaseClass, ctrl.Opponent.BaseClass,
+                var opening = MulliganModel ?? model;
+                var cards = MulliganModel == null ? startingCards : MulliganModel.StartingCards(deck);
+                var keep = legal.Count == 1 ? ((ChooseTask)legal[0]).Choices.ToArray() : (cards == null
+                    ? opening.ChooseMulligan(offered, game.FirstPlayer != ctrl, ids, ctrl.BaseClass, ctrl.Opponent.BaseClass,
                         drawSeed, mullDraws)
-                    : ((AutoStoneGpuClient)model).ChooseMulligan(offered, game.FirstPlayer != ctrl, ids, ctrl.BaseClass,
-                        ctrl.Opponent.BaseClass, drawSeed, mullDraws, startingCards)).Order().ToArray();
+                    : ((AutoStoneGpuClient)opening).ChooseMulligan(offered, game.FirstPlayer != ctrl, ids, ctrl.BaseClass,
+                        ctrl.Opponent.BaseClass, drawSeed, mullDraws, cards)).Order().ToArray();
+                if (MulliganModel != null)
+                {
+                    var hand = offered.Where(c => c.CardId != "GAME_005").ToArray();
+                    MulliganTrial = new(actor, hand.Select(c => c.CardId).ToArray(),
+                        hand.Select(c => keep.Contains(c.EntityId)).ToArray());
+                }
                 return legal.OfType<ChooseTask>().Single(task => task.Choices.SequenceEqual(keep));
             }
 
@@ -2812,6 +2822,7 @@ internal static partial class TurnValueExperiment
 
     private readonly record struct AutoDecisionTime(int Seat, int Turn, double Ms,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool StoppedForTime);
+    private sealed record AutoMulliganTrial(int Seat, string[] Cards, bool[] Kept);
     private sealed record AutoDuelGame(int Seed, int Seat, string Primary, string Opponent, int Winner, int Turns,
         int Steps, double? AvgDecisionMs, int LethalHits, int PlanReuseHits, int PlanReuseMisses, int LethalBoostHits,
         [property: JsonIgnore] long DecisionTicks, double? MaxDecisionMs = null, double? MaxTurnMs = null,
@@ -2819,7 +2830,8 @@ internal static partial class TurnValueExperiment
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string Error = null,
         int TurnsSeat1 = 0, int TurnsSeat2 = 0, int MissedFreeDamageSeat1 = 0, int MissedFreeDamageSeat2 = 0,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<AutoDecisionTime> DecisionTimes = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int ScheduledTurnMs = 0);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int ScheduledTurnMs = 0,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AutoMulliganTrial MulliganTrial = null);
 
     public static int AutoStoneDuel(string[] args) => AutoStoneDuelCore(args, mineHpProbe: false);
 
@@ -2865,6 +2877,13 @@ internal static partial class TurnValueExperiment
             search.SearchMode != "gumbel" || search.RolloutK < 2 || lethalMs != 0)))
             throw new ArgumentException("duel_turn_ms requires a two-model Gumbel duel with lethal_ms=0.");
         if (duelTurnMs > 0) Console.Error.WriteLine($"AutoStone scheduled turn budget: {duelTurnMs} ms");
+        string trial = options.GetValueOrDefault("mulligan_only");
+        if (trial != null)
+        {
+            if (trial is not ("primary" or "opponent") || mineHpProbe || heuristicOpponent || duelTurnMs != 0)
+                throw new ArgumentException("mulligan_only requires primary or opponent in a fixed-search two-model duel.");
+            Console.Error.WriteLine($"AutoStone mulligan only: {trial}");
+        }
         using var opponentModel = heuristicOpponent ? null : new AutoStoneGpuClient(opponentSpec);
         var settings = heuristicOpponent ? AutoOpponentSettings(options, run.Brain, v5: true) : null;
         var opponentSearch = search with
@@ -2884,20 +2903,27 @@ internal static partial class TurnValueExperiment
         {
             var (deck1, deck2) = seat == 1 ? (primary, opponent) : (opponent, primary);
             var trace = new AutoMatchTrace(seed, deck1, deck2, run.Brain, captureOpening: false, privileged: false);
-            var learner = new AutoStoneSeatPolicy(model, seed, seat, primary, 0, lethalMs, search, trace, group: 0, mullDraws,
-                v63, truncOpp: truncOpp) { DuelTurnMs = duelTurnMs };
+            // 换牌专项中，候选只负责一方起手。此后的双方都按基线决策。
+            var learner = new AutoStoneSeatPolicy(trial == "primary" ? opponentModel : model, seed, seat, primary, 0,
+                lethalMs, search, trace, group: 0, mullDraws, v63, truncOpp: truncOpp)
+                { DuelTurnMs = duelTurnMs, MulliganModel = trial == "primary" ? model : null };
             var autopsy = turnOutput == null ? null : new AutoAutopsyTracker(seed, seat, primary.Label, opponent.Label,
                 trace, learner, lethalCap, defenseCap);
             List<AutoDecisionTime> times = opponentModel == null || mineHpProbe ? null : [];
+            AutoMulliganTrial opening = null;
             int winner = -1, turns = 0;
             string errorMessage = null;
             try
             {
                 var adversary = opponentModel == null ? null : new AutoStoneSeatPolicy(
-                    opponentModel, seed, 3 - seat, opponent, 0, lethalMs, opponentSearch, trace,
-                    group: 0, mullDraws, v63, truncOpp: truncOpp) { DuelTurnMs = duelTurnMs };
+                    trial == "opponent" ? model : opponentModel, seed, 3 - seat, opponent, 0, lethalMs, opponentSearch,
+                    trace, group: 0, mullDraws, v63, truncOpp: truncOpp)
+                    { DuelTurnMs = duelTurnMs, MulliganModel = trial == "opponent" ? opponentModel : null };
                 (winner, turns) = AutoPlayMatch(run, seed, seat, primary, opponent, trace, learner, adversary, settings,
                     record: false, autopsy: autopsy, stopBeforeDecision: mineHpProbe ? CaptureProbe : null, times: times);
+                if (trial != null)
+                    opening = (trial == "primary" ? learner : adversary).MulliganTrial
+                        ?? throw new InvalidDataException("Mulligan decision was not recorded.");
             }
             catch (Exception error) when (error is not OutOfMemoryException)
             {
@@ -2912,7 +2938,8 @@ internal static partial class TurnValueExperiment
                 AutoLatency(learner.DecisionTicks, learner.TimedTurns), learner.TimedTurns, errorMessage,
                 trace.TurnsSeat1, trace.TurnsSeat2, trace.MissedFreeDamageSeat1, trace.MissedFreeDamageSeat2);
             results[index] = result;
-            if (!mineHpProbe) AutoWrite(output, result with { DecisionTimes = times, ScheduledTurnMs = duelTurnMs });
+            if (!mineHpProbe) AutoWrite(output, result with
+                { DecisionTimes = times, ScheduledTurnMs = duelTurnMs, MulliganTrial = opening });
             if (winner >= 0 && autopsy != null)
                 foreach (var turnRecord in autopsy.OnGameFinished(winner, turns))
                     AutoWrite(turnOutput, turnRecord);
