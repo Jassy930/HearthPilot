@@ -1467,12 +1467,14 @@ public sealed class FairBotState
                     foreach (int id in new[] { effect.ScriptTag2, effect[GameTag.TAG_SCRIPT_DATA_ENT_1] })
                         if (id != 0 && copy.IdEntityDic.TryGetValue(id, out var offer) && offer.Zone == copyChooser.SetasideZone &&
                             offer[GameTag.DISPLAYED_CREATOR] == effect.Creator.Id) visibleOffboard.Add(id);
-                if (exact || effect.Card.Id != "TLC_515e") continue;
+                if (exact || effect.Card.Id is not ("TLC_515e" or "TLC_464e")) continue;
                 foreach (int id in new[] { effect[DiscoverRealRules.RetainedFirst], effect[DiscoverRealRules.RetainedSecond] })
                 {
                     if (id == 0 || !copy.IdEntityDic.TryGetValue(id, out var offer) || offer.Zone != copyChooser.SetasideZone
                         || offer[GameTag.DISPLAYED_CREATOR] != effect.Creator.Id) continue;
                     visibleOffboard.Add(id);
+                    // 山岳地图的候选是生成的随从，只有教徒地图需要重绑模拟牌库。
+                    if (effect.Card.Id == "TLC_464e") continue;
                     offer.NativeTags.Remove(DiscoverRealRules.BoundEntity);
                     offer.NativeTags.Remove(DiscoverRealRules.Residence);
                     offer.NativeTags.Remove(DiscoverRealRules.WatchedDefinition);
