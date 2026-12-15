@@ -12,6 +12,7 @@ internal static partial class TurnValueExperiment
         FairMulligan();
         FairStartOfGame();
         FairHiddenShuffle();
+        FairHandBinding();
         FairOpponentPlays();
         FairImportedHistory();
         FairDeckChanges();
@@ -147,6 +148,44 @@ internal static partial class TurnValueExperiment
         var b = Sample(53);
         Require(!a.Hidden.Order().SequenceEqual(b.Hidden.Order()) && a.Input == b.Input,
             "A hidden shuffle changed the policy input.");
+    }
+
+    private static void FairHandBinding()
+    {
+        const string binding = "BE_EVENT_103e";
+        var game = FairFixture(CardClass.WARLOCK);
+        var owner = game.CurrentPlayer;
+        owner.BaseMana = 10;
+        var fiend = Add(owner, "BE_EVENT_103", Zone.HAND);
+        var trace = FairTrace(game, privileged: true);
+        var before = owner.HandZone.Count - 1;
+        FairMove(game, trace, t => t.Source == fiend);
+        var effect = owner.AppliedEnchantments.Single(e => e.Card.Id == binding);
+        int a = effect[GameTag.TAG_SCRIPT_DATA_NUM_1], b = effect[GameTag.TAG_SCRIPT_DATA_NUM_2];
+        Require(owner.HandZone.Count == before + 2 && a == owner.HandZone[before].Id &&
+            b == owner.HandZone[before + 1].Id, "Treasure Fiend must still bind the actual draws.");
+
+        static void Check(Game game, AutoMatchTrace trace, int first, int second)
+        {
+            var opponent = SrbEncode(game, trace, 2).State;
+            Require(opponent.Tokens.All(t => t.CardId != binding), "Opponent received private hand binding.");
+            var own = SrbEncode(game, trace, 1).State.Tokens.Single(t => t.CardId == binding);
+            Require(own.Zone == 6 && own.Attrs[8] == AutoSignedLog(first) && own.Attrs[9] == AutoSignedLog(second),
+                "Owner must only receive current hand slots for the bound pair.");
+        }
+        Check(game, trace, before + 1, before + 2);
+        var copy = game.CloneExact();
+        var player = copy.Player1;
+        SabberStoneCore.Actions.Generic.DiscardBlock(player, player.HandZone[0]);
+        Check(copy, FairTrace(copy), before, before + 1);
+        SabberStoneCore.Actions.Generic.DiscardBlock(player, player.HandZone.Single(c => c.Id == b));
+        Check(copy, FairTrace(copy), 0, before);
+        Check(game, trace, before + 1, before + 2);
+        FairMove(game, trace, t => t.PlayerTaskType == PlayerTaskType.END_TURN);
+        FairMove(game, trace, t => t.PlayerTaskType == PlayerTaskType.END_TURN);
+        var recorded = trace.Steps.Last();
+        Require(recorded.OppHandIds.Length == before + 2 && recorded.State.Tokens.All(t => t.CardId != binding),
+            "Opponent hand labels must stay separate from policy inputs.");
     }
 
     private static void FairOpponentPlays()
