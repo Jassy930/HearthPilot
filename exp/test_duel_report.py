@@ -1,4 +1,6 @@
 from collections import Counter
+from contextlib import redirect_stdout
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -7,7 +9,7 @@ from unittest.mock import patch
 
 from deck_holdout import held_seeds, independent_pool, public_population
 from deck_pool import Deck, read_holdout, read_plan, similar_groups
-from duel_report import analyze, compare_run, exposure, paired_rates, training_pairs
+from duel_report import analyze, compare_run, exposure, main, paired_rates, training_pairs
 from duel_table import groups, matrix, summary
 
 
@@ -164,6 +166,90 @@ class DuelReportTests(unittest.TestCase):
         self.assertIsNone(paired_rates({1: 3}, {1: 2})["ci95"])
         with self.assertRaisesRegex(ValueError, "seeds"):
             paired_rates({1: 3}, {2: 3})
+
+    def test_compare_cli_checks_first_player_and_keeps_legacy_reports(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("deck_pool.decode_deck", side_effect=deck):
+            root = Path(tmp)
+            current, reference = root / "student", root / "ref"
+            plan = dict(First=1, Decks=[dict(Label=k, Code=c) for k, c in zip(self.decks, ("aaa", "bbb"))],
+                        Pairs=[[0, 1], [0, 1]])
+            (root / "train.json").write_text(json.dumps(dict(plan, First=5)))
+            for folder in (current, reference):
+                folder.mkdir()
+                (folder / "plan.json").write_text(json.dumps(plan))
+            cli = ["duel_report", str(current / "plan.json"), "--training", str(root / "train.json"),
+                   "--primary", str(current / "primary-0.jsonl"), "--opponent", str(current / "opponent-0.jsonl")]
+
+            def write(folder, first):
+                for name, batch in (("primary", self.primary), ("opponent", self.swapped)):
+                    lines = [json.dumps(dict(r, FirstSeat=first) if first else r) for r in batch]
+                    (folder / f"{name}-0.jsonl").write_text("\n".join(lines if folder == current else reversed(lines)))
+
+            def report(compare=True):
+                argv = cli + (["--compare-run", str(reference)] if compare else [])
+                with patch("sys.argv", argv), redirect_stdout(io.StringIO()) as stream:
+                    main()
+                    return json.loads(stream.getvalue())
+
+            for a, b in ((1, 2), (None, 1), (2, None), (None, None), (2, 2)):
+                with self.subTest(current=a, reference=b):
+                    write(current, a)
+                    write(reference, b)
+                    single = report(compare=False)
+                    self.assertEqual("initiative" in single, a is not None)
+                    if a != b:
+                        with self.assertRaisesRegex(ValueError, "initiative"):
+                            report()
+                    else:
+                        paired = report()
+                        self.assertEqual(paired["total"], single["total"])
+                        self.assertEqual(paired["paired"], {"total": dict(seeds=2, reference_winrate=.5,
+                                                                         delta=0., ci95=[0., 0.])})
+
+    def test_compare_cli_checks_pool_unused_decks_and_both_round_directories(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("deck_pool.decode_deck", side_effect=deck):
+            root = Path(tmp)
+            current, second, reference = root / "student", root / "swap", root / "ref"
+            plan = dict(First=1, Decks=[dict(Label=k, Code=c) for k, c in zip(self.decks, ("aaa", "bbb"))],
+                        Pairs=[[0, 1], [0, 1]])
+            (root / "train.json").write_text(json.dumps(dict(plan, First=5)))
+            for folder in (current, second, reference):
+                folder.mkdir()
+                (folder / "plan.json").write_text(json.dumps(plan))
+                (folder / "population.json").write_text('{"A #1":"aaa","B #2":"bbb"}')
+            for prefix, batch, source in (("primary", self.primary, current), ("opponent", self.swapped, second)):
+                for folder in (source, reference):
+                    (folder / f"{prefix}-0.jsonl").write_text("\n".join(map(json.dumps, batch)))
+            argv = ["duel_report", str(current / "plan.json"), "--training", str(root / "train.json"),
+                    "--primary", str(current / "primary-0.jsonl"), "--opponent", str(second / "opponent-0.jsonl"),
+                    "--compare-run", str(reference)]
+
+            def report():
+                with patch("sys.argv", argv), redirect_stdout(io.StringIO()) as stream:
+                    main()
+                    return json.loads(stream.getvalue())
+
+            self.assertEqual(report()["paired"]["total"]["delta"], 0.)
+            for folder in (current, second, reference):
+                pool = folder / "population.json"
+                for changed in ('{"A #1":"aaa","B #2":"ccc"}', None):
+                    with self.subTest(folder=folder.name, pool=changed):
+                        if changed is None:
+                            pool.unlink()
+                        else:
+                            pool.write_text(changed)
+                        with self.assertRaisesRegex(ValueError, "public population"):
+                            report()
+                    pool.write_text('{"B #2":"bbb","A #1":"aaa"}')
+                schedule = folder / "plan.json"
+                for change in (dict(First=2), dict(Pairs=[[1, 0], [0, 1]]),
+                               dict(Decks=plan["Decks"] + [dict(Label="C #3", Code="ccc")])):
+                    with self.subTest(folder=folder.name, change=change):
+                        schedule.write_text(json.dumps(dict(plan, **change)))
+                        with self.assertRaisesRegex(ValueError, "evaluation plan|evaluation pairs|Invalid or duplicate duel"):
+                            report()
+                    schedule.write_text(json.dumps(plan))
+            self.assertEqual(report()["paired"]["total"]["delta"], 0.)
 
     def test_unclassified_external_pool_does_not_claim_new_archetypes(self):
         self.decks["unclassified #1"] = deck("uvwxyz")

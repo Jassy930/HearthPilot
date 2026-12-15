@@ -245,6 +245,8 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_se
                 **{f"p{p}_ms": times[math.ceil(len(times) * p / 100) - 1] for p in (50, 95, 99)})
     if by_seed is not None:
         by_seed["total"] = total.seeds
+        if has_first:
+            by_seed["initiative"] = {s: (first_seats[s, 1], first_seats[s, 2]) for s in plan}
         if turn_budget_ms is not None:
             by_seed["turn_budget"] = timed.seeds
     return dict(total=total.report(), errors=0, error_rate=0., training_seeds=len(train),
@@ -258,6 +260,29 @@ def records(paths):
                 yield json.loads(line)
 
 
+def population(directory):
+    path = directory / "population.json"
+    if not path.exists():
+        return None
+    pool = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(pool, dict) or not pool:
+        raise ValueError("Invalid public population")
+    return pool
+
+
+def check_paired_inputs(plan_path, directory, files=()):
+    # 未抽到的牌表也可能进入搜索先验。旧实验两轮分目录，另核对分片旁的排表和公开候选。
+    expected = json.loads(plan_path.read_text(encoding="utf-8"))
+    pool = population(plan_path.parent)
+    reference = directory.resolve()
+    for folder in {p.resolve().parent for p in files} | {reference}:
+        other = folder / "plan.json"
+        if (folder == reference or other.exists()) and json.loads(other.read_text(encoding="utf-8")) != expected:
+            raise ValueError("Different evaluation plan")
+        if population(folder) != pool:
+            raise ValueError("Different public population")
+
+
 def compare_run(directory, plan, train, decks, current, budget, *, mode=None, openings=None):
     if read_plan(directory / "plan.json", decks.copy()) != plan:
         raise ValueError("Different evaluation pairs")
@@ -268,9 +293,11 @@ def compare_run(directory, plan, train, decks, current, budget, *, mode=None, op
         mode = "posthoc"
     if mode != report.get("turn_budget", {}).get("mode"):
         raise ValueError("Different search time controls")
+    if current.get("initiative") != reference.get("initiative"):
+        raise ValueError("Different or missing initiative across paired games")
     if hands.keys() != (openings or {}).keys():
         raise ValueError("Cannot compare full and mulligan-only duels")
-    paired = {key: paired_rates(wins, reference[key]) for key, wins in current.items()}
+    paired = {key: paired_rates(wins, reference[key]) for key, wins in current.items() if key != "initiative"}
     if hands:
         if any(cards != openings[key][0] for key, (cards, _) in hands.items()):
             raise ValueError("Different mulligan offers")
@@ -291,6 +318,8 @@ def main():
     files = args.primary + args.opponent
     if len({p.resolve() for p in files}) != len(files):
         parser.error("Repeated duel file")
+    if args.compare_run:
+        check_paired_inputs(args.plan, args.compare_run, files)
     decks = {}
     plan = read_plan(args.plan, decks)
     train = training_pairs(args.training, decks, plan, read_holdout(args.holdout_seeds))

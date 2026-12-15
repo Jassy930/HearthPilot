@@ -10,7 +10,8 @@ import sys
 
 from deck_holdout import public_population
 from deck_pool import read_holdout, read_plan
-from duel_report import Cell, analyze, paired_rates, records, timed_result, training_pairs
+from duel_report import (Cell, analyze, check_paired_inputs, paired_rates, population, records,
+                         timed_result, training_pairs)
 from duel_table import summary
 
 
@@ -88,10 +89,6 @@ def rows(run, *, training, opponent, conditions, matrix, compare_run=None, holdo
     if matrix == "archetype" and "unclassified" in labels.values():
         raise ValueError("Cannot attribute unclassified decks to archetypes")
 
-    def population(directory):
-        path = directory / "population.json"
-        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
-
     pool = population(folder)
     if held:
         expected = public_population(training, held)
@@ -105,9 +102,7 @@ def rows(run, *, training, opponent, conditions, matrix, compare_run=None, holdo
         ref, other = compare_run
         if name == ref or folder.resolve() == other.resolve():
             raise ValueError("Expected distinct runs and labels")
-        if (json.loads((other / "plan.json").read_text()) != json.loads((folder / "plan.json").read_text())
-                or population(other) != pool):
-            raise ValueError("Different evaluation plan or public population")
+        check_paired_inputs(folder / "plan.json", other)
     mode, offers, cells, details = read_run(folder, *args)
     if compare_run:
         controls, offered, reference, _ = read_run(other, *args)
