@@ -142,6 +142,9 @@ def check(checkpoint, policy, rollout, out, device, port, mask_hand_age=False):
     assert info.get("mask_hand_age", False) == cfg.mask_hand_age
     assert info.get("action_head", "v3") == cfg.action_head and info.get("token_init") == cfg.token_init
     assert info.get("resource_encoder", "mean") == cfg.resource_encoder
+    assert info.get("aux_task") == cfg.aux_task
+    if cfg.aux_task:
+        assert cfg.variants().items() <= info.items()
     assert extra["preprocess"].split()[1] == (b"deck_v2" if public else b"deck_v1")
     if port:
         remote = control_rpc(port, "vocab", slot=0)
@@ -150,6 +153,9 @@ def check(checkpoint, policy, rollout, out, device, port, mask_hand_age=False):
         assert remote.get("resource_encoder", "mean") == cfg.resource_encoder
         assert remote.get("public_history", "counts") == cfg.public_history
         assert remote["history_mode"] == info["history_mode"]
+        assert remote.get("aux_task") == cfg.aux_task
+        if cfg.aux_task:
+            assert cfg.variants().items() <= remote.items()
     games = list(islice(auto.read_games([rollout]), 4))
     args = SimpleNamespace(in_turn_vf_weight=.25, turn0_weight=1.5, decks=load_decks([rollout.parent], vocab))
     out.mkdir(parents=True, exist_ok=True)
