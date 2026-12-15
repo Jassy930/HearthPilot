@@ -349,12 +349,28 @@ def check_paired_inputs(plan_path, directory, files=()):
     return expected
 
 
+def check_native_result(directory, report):
+    native = directory / "duel.json"
+    if not native.is_file():
+        return
+    # 原生摘要始终按终局计分。first_wins 按座位 1 计，不能用作实际先手胜场。
+    counts = json.loads(native.read_text(encoding="utf-8"))
+    if (counts["paired_seeds"] != report["total"]["seeds"]
+            or counts.get("mulligan_only", False) != ("mulligan_only" in report)):
+        raise ValueError("Different native duel conditions")
+    for key, result in (("combined", report["total"]), ("primary", report["round"]["candidate"]),
+                        ("opponent", report["round"]["baseline"])):
+        if any(counts[key][k] != result[k] for k in ("games", "wins", "losses", "draws")):
+            raise ValueError(f"Different native duel result for {key}")
+
+
 def compare_run(directory, plan, train, decks, current, budget, *, mode=None, openings=None):
     if read_plan(directory / "plan.json", decks.copy()) != plan:
         raise ValueError("Different evaluation pairs")
     reference, hands = {}, {}
     report = analyze(plan, train, decks, records(directory.glob("primary-*.jsonl")),
                      records(directory.glob("opponent-*.jsonl")), budget, by_seed=reference, openings=hands)
+    check_native_result(directory, report)
     if mode is None and budget is not None:
         mode = "posthoc"
     if mode != report.get("turn_budget", {}).get("mode"):
@@ -384,6 +400,12 @@ def main():
     files = args.primary + args.opponent
     if len({p.resolve() for p in files}) != len(files):
         parser.error("Repeated duel file")
+    # 旧的手工对局允许分目录。sample.sh 已给出两轮的完整目录与分片名。
+    folder = args.plan.resolve().parent
+    if any((d / "duel.json").is_file() for d in {folder, *(p.resolve().parent for p in files)}):
+        for prefix, paths in (("primary", args.primary), ("opponent", args.opponent)):
+            if {p.resolve() for p in paths} != {p.resolve() for p in folder.glob(f"{prefix}-*.jsonl")}:
+                raise ValueError(f"Expected the complete {prefix} round from {folder}")
     held = read_holdout(args.holdout_seeds)
     if args.compare_run or held:
         check_paired_inputs(args.plan, args.compare_run, files)
@@ -395,6 +417,7 @@ def main():
     current, openings = {}, {}
     report = analyze(plan, train, decks, records(args.primary), records(args.opponent), args.turn_budget_ms,
                      by_seed=current, openings=openings)
+    check_native_result(folder, report)
     if args.compare_run:
         report["paired_vs"] = args.compare_run.name
         clock = report.get("turn_budget", {})

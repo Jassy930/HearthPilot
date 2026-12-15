@@ -206,6 +206,43 @@ class DuelReportTests(unittest.TestCase):
                         self.assertEqual(paired["paired"], {"total": dict(seeds=2, reference_winrate=.5,
                                                                          delta=0., ci95=[0., 0.])})
 
+    def test_native_report_binds_the_two_rounds_and_checks_each_score(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("deck_pool.decode_deck", side_effect=deck):
+            root = Path(tmp)
+            current, reference = root / "student", root / "ref"
+            plan = dict(First=1, Decks=[dict(Label=k, Code=c) for k, c in zip(self.decks, ("aaa", "bbb"))],
+                        Pairs=[[0, 1], [0, 1]])
+            (root / "train.json").write_text(json.dumps(dict(plan, First=5)))
+            counts = dict(paired_seeds=2, combined=dict(games=8, wins=4, losses=3, draws=1),
+                          primary=dict(games=4, wins=2, losses=2, draws=0),
+                          opponent=dict(games=4, wins=2, losses=1, draws=1))
+            for folder in (current, reference):
+                folder.mkdir()
+                (folder / "plan.json").write_text(json.dumps(plan))
+                (folder / "duel.json").write_text(json.dumps(counts))
+                for name, batch in (("primary", self.primary), ("opponent", self.swapped)):
+                    (folder / f"{name}-0.jsonl").write_text("\n".join(map(json.dumps, batch)))
+            first, second = current / "primary-0.jsonl", current / "opponent-0.jsonl"
+
+            def run(a=first, b=second, compare=False):
+                argv = ["duel_report", str(current / "plan.json"), "--training", str(root / "train.json"),
+                        "--primary", str(a), "--opponent", str(b)]
+                if compare:
+                    argv.extend(["--compare-run", str(reference)])
+                with patch("sys.argv", argv), redirect_stdout(io.StringIO()) as out:
+                    main()
+                    return json.loads(out.getvalue())
+
+            self.assertEqual(run(compare=True)["paired"]["total"]["delta"], 0.)
+            for a, b in ((second, first), (first, reference / second.name)):
+                with self.assertRaisesRegex(ValueError, "round"):
+                    run(a, b)
+            counts["primary"], counts["opponent"] = counts["opponent"], counts["primary"]
+            for folder in (reference, current):
+                (folder / "duel.json").write_text(json.dumps(counts))
+                with self.assertRaisesRegex(ValueError, "native duel result"):
+                    run(compare=folder == reference)
+
     def test_compare_cli_checks_pool_unused_decks_and_both_round_directories(self):
         with tempfile.TemporaryDirectory() as tmp, patch("deck_pool.decode_deck", side_effect=deck):
             root = Path(tmp)

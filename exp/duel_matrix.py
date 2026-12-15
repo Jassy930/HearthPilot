@@ -3,13 +3,12 @@
 import argparse
 from collections import Counter, defaultdict
 import csv
-import json
 import math
 from pathlib import Path
 import sys
 
 from deck_pool import read_holdout, read_plan
-from duel_report import (Cell, analyze, check_paired_inputs, checked_population, paired_rates,
+from duel_report import (Cell, analyze, check_native_result, check_paired_inputs, checked_population, paired_rates,
                          population, records, timed_result, training_pairs)
 from duel_table import summary
 
@@ -46,16 +45,7 @@ def read_run(folder, plan, train, decks, labels, initiative, turn_ms, budget, ma
                 start["draws"] += winner == 0
 
     report = analyze(plan, train, decks, collect(0), collect(1), turn_ms, openings=hands)
-    native = folder / "duel.json"
-    if native.is_file():
-        # 原生摘要始终按终局计分。first_wins 按座位 1 计，不能用作实际先手胜场。
-        counts = json.loads(native.read_text(encoding="utf-8"))
-        if counts["paired_seeds"] != len(plan) or counts.get("mulligan_only", False) != ("mulligan_only" in report):
-            raise ValueError("Different native duel conditions")
-        for key, result in (("combined", report["total"]), ("primary", report["round"]["candidate"]),
-                            ("opponent", report["round"]["baseline"])):
-            if any(counts[key][k] != result[k] for k in ("games", "wins", "losses", "draws")):
-                raise ValueError(f"Different native duel result for {key}")
+    check_native_result(folder, report)
     if budget and "turn_budget" not in report:
         raise ValueError("Need scheduled or posthoc turn budget")
     run = summary(folder.name, report, budget)

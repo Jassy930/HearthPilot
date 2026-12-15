@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from deck_pool import read_holdout, read_plan, read_plans, similar_groups
-from duel_report import analyze, check_paired_inputs, checked_population, records
+from duel_report import analyze, check_native_result, check_paired_inputs, checked_population, records
 from eval_opponent import deck_exposure, paired_gain, training_seeds
 from holdout_audit import validation_pairs
 
@@ -57,7 +57,8 @@ def read_run(directory, plan, train, decks, initiative):
             yield row
 
     # 由正式四局报告核对两个方向的配对、胜负、完整座位和计时。
-    analyze(plan, train, decks, collect("primary", 0), collect("opponent", 1))
+    report = analyze(plan, train, decks, collect("primary", 0), collect("opponent", 1))
+    check_native_result(directory, report)
     return wins, draws
 
 
