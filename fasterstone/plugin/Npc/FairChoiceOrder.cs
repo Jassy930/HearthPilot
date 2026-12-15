@@ -52,6 +52,45 @@ internal static class FairChoiceOrder
                 && gift[GameTag.CREATOR] == giftSource ? gift.Card.Id : null, StringComparer.Ordinal)
             .Select(c => c.Id).ToList();
 
+    // 首轮未选项已经展示过。重新建根时只从同一配方的展示还原，不跟随牌库链接或复制实局队列。
+    internal static void RestoreStoneQueue(Controller owner, Controller projected)
+    {
+        if (owner.Choice is not { } choice || projected.Hero.Weapon is not { Card.Id: "TLC_460t" } stone ||
+            owner.Game.Resolution.SuspendedEffect is not { ChosenEntities.Length: 1 } frame ||
+            frame.ControllerId != owner.Id || frame.SourceId != choice.SourceId ||
+            frame.RecipeKey is not ("b18/intertwined-fate/v1" or "client/TIME_857/v1" or "client/TIME_730/v1" or "client/EDR_517/v1"))
+            return;
+        // 帧中保存的可能是实牌编号，发现事实记录的是玩家点选的展示对象。
+        var history = owner.Game.HistoryFacts.Query;
+        var previous = history.Discoveries(history.ThisTurn).LastOrDefault(f => f.ControllerId == owner.Id);
+        if (previous is not { EntityIdsKnown: true, SelectedEntityIds.Count: 1 } ||
+            !owner.Game.IdEntityDic.TryGetValue(previous.SelectedEntityIds[0], out var selected) ||
+            selected[GameTag.DISPLAYED_CREATOR] != frame.SourceId) return;
+
+        var rejected = owner.SetasideZone.Where(c => c[Generic.PrivateDecisionOfferTag] == owner.PlayerId &&
+            c[GameTag.DISPLAYED_CREATOR] == frame.SourceId && !PayloadRules.IsStored(c) &&
+            c.Id != selected.Id && !choice.Choices.Contains(c.Id)).Select(c => c.Id).ToList();
+        if (rejected.Count is < 1 or > 2) return;
+        bool fromDeck = frame.RecipeKey == "b18/intertwined-fate/v1";
+        if (fromDeck) rejected = Order(owner.Game, rejected);
+        foreach (int id in rejected)
+        {
+            var offer = owner.Game.IdEntityDic[id];
+            var entry = PayloadRules.StoreCard(projected, stone.Card.AssetId, offer.Card, 0);
+            entry[GameTag.CREATOR] = stone.Id;
+            if (!fromDeck) continue;
+            SabberStoneCore.CardSets.Client.Sets.Watfin.RedactForFairView(entry);
+            entry.Cost = offer.Cost;
+            if (entry is Minion minion && offer is Minion shown)
+            {
+                minion.AttackDamage = shown.AttackDamage;
+                minion.BaseHealth = shown.BaseHealth;
+            }
+            foreach (var tag in DisplayedKeywords)
+                if (offer[tag] != entry[tag]) entry[tag] = offer[tag];
+        }
+    }
+
     // 与 Zone 8 的组件栏一致。这里只使用已展示的部件定义，不跟随代理或脚本里的实体引用。
     private static int Part(IPlayable c, GameTag tag) => c.Card[tag] != 0 ? c.Card[tag] : c[tag];
 

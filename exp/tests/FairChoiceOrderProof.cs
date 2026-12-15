@@ -38,6 +38,7 @@ internal static partial class TurnValueExperiment
         VerifyOfferTies();
         VerifyWatfinDeckTies();
         VerifyWatfinReshuffle();
+        VerifyQueuedDiscover();
 
         static (string[] Raw, string[] Pairs, Dictionary<string, string> Rows) Run(int seat, string scenario,
             bool reverse, bool changeGifts = false)
@@ -292,6 +293,101 @@ internal static partial class TurnValueExperiment
 
             static string Describe(IPlayable c) => c.Card.Name + "/" + string.Join(",", c.Card.Races) + "/" +
                 string.Join(",", DarkGifts.GiftsOf(c).Select(e => e.Card.Id));
+        }
+    }
+
+    private static void VerifyQueuedDiscover()
+    {
+        const int queue = 118191;
+        foreach (int seat in new[] { 1, 2 })
+        foreach (int damage in new[] { 0, 7 })
+        foreach (bool hidden in new[] { false, true })
+        foreach (bool reverse in new[] { false, true })
+        {
+            var game = FairFixture(CardClass.ROGUE, [.. Enumerable.Repeat("CS2_182", 5), "CS2_200", "CS2_231"],
+                [.. Enumerable.Repeat("CS2_182", seat == 2 ? 6 : 5), "CS2_200", "CS2_231"], seed: 41);
+            var trace = FairTrace(game);
+            if (seat == 2) FairMove(game, trace, t => t is EndTurnTask);
+            var owner = game.CurrentPlayer;
+            owner.BaseMana = 10;
+            var stone = Add(owner, "TLC_460t", Zone.HAND);
+            FairMove(game, trace, t => t.Source == stone);
+            owner.Hero.Weapon.Damage = damage;
+            var minion = (Minion)owner.DeckZone.Single(c => c.Card.Id == "CS2_200");
+            minion.AttackDamage = 9;
+            minion.Cost = 2;
+            if (reverse)
+            {
+                var first = owner.DeckZone[0];
+                owner.DeckZone.SetEntity(0, minion);
+                owner.DeckZone.SetEntity(1, first);
+            }
+            if (hidden)
+            {
+                Generic.AddEnchantmentBlock(game, Cards.FromId("EDR_100t5e"), owner.Hero, minion);
+                minion[GameTag.TAG_SCRIPT_DATA_NUM_1] = 57;
+            }
+            var spell = Add(owner, "TIME_432", Zone.HAND);
+            FairMove(game, trace, t => t.Source == spell);
+            FairMove(game, trace, t => t is ChooseTask c && game.IdEntityDic[c.Choices.Single()].Card.Id == "CS2_182");
+            var real = PayloadRules.Entries(owner, queue);
+            Require(real.Length == 2 && real[reverse ? 0 : 1].Card.Id == "CS2_200" &&
+                DarkGifts.Has(real[reverse ? 0 : 1]) == hidden, "The real Stone must keep its ordered copies.");
+            var restored = Game.LoadSnapshot(game.SaveSnapshot());
+            var template = FairChoiceTemplate(restored, seat, trace);
+            var rival = FairChoiceTemplate(restored, 3 - seat, trace).Instantiate(3).FingerprintGame;
+            Require(PayloadRules.Entries(Seat(rival, seat), queue).Length == 0, "Stone exposed a private Discover to its opponent.");
+            foreach (int seed in new[] { 3, 5 })
+            {
+                var state = template.Instantiate(seed);
+                var projected = state.FingerprintGame;
+                var pending = PayloadRules.Entries(projected.CurrentPlayer, queue);
+                Require(pending.Length == 2 && pending[0].Card.Id == "CS2_231" && pending[1].Card.Id == "CS2_200" &&
+                    ((Minion)pending[1]).AttackDamage == 9 && pending[1].Cost == 2 &&
+                    pending.All(c => !DarkGifts.Has(c) && c[DiscoverRealRules.BoundEntity] == 0 && c[GameTag.TAG_SCRIPT_DATA_NUM_1] == 0),
+                    $"Stone {seat}/{damage}: missing a displayed rejection or retaining its private state.");
+                var task = AutoSearchTasks(state).OfType<ChooseTask>().Single(t =>
+                    projected.IdEntityDic[t.Choices.Single()].Card.Id == "CS2_231");
+                var result = state.ApplyLegal(BotAction.From(task)).FingerprintGame.CurrentPlayer;
+                Require(result.BoardZone.Select(c => c.Card.Id).SequenceEqual(new[] { "CS2_231", "CS2_200", "CS2_182", "CS2_200" }
+                        .Take(damage == 7 ? 2 : 4)) && result.BoardZone[1].AttackDamage == 9 &&
+                    !DarkGifts.Has(result.BoardZone[1]) && PayloadRules.Entries(result, queue).Length == 0 &&
+                    (result.Hero.Weapon?.Durability ?? 0) == (damage == 7 ? 0 : 6), "Stone did not drain both choices exactly once.");
+            }
+            var second = owner.Choice.Choices.Single(id => game.IdEntityDic[id].Card.Id == "CS2_231");
+            Apply(game, ChooseTask.Pick(owner, second));
+            Require(owner.BoardZone.Count == (damage == 7 ? 2 : 4) && DarkGifts.Has(owner.BoardZone[reverse ? 0 : 1]) == hidden &&
+                owner.BoardZone.Take(2).Select(c => c.Card.Id).SequenceEqual(real.Select(c => c.Card.Id)),
+                "Simulation changed the real queue.");
+        }
+        foreach (int seat in new[] { 1, 2 })
+        foreach (string source in new[] { "TIME_857", "TIME_730", "EDR_517" })
+        {
+            var game = FairFixture(source == "TIME_730" ? CardClass.DRUID : CardClass.MAGE, seed: 41);
+            var trace = FairTrace(game);
+            if (seat == 2) FairMove(game, trace, t => t is EndTurnTask);
+            var owner = game.CurrentPlayer;
+            owner.BaseMana = 10;
+            var stone = Add(owner, "TLC_460t", Zone.HAND);
+            FairMove(game, trace, t => t.Source == stone);
+            var card = Add(owner, source, Zone.HAND);
+            FairMove(game, trace, t => t.Source == card);
+            var first = owner.Choice.Choices.ToArray();
+            var extra = Entity.FromCard(owner, Cards.FromId("CS2_231"), zone: owner.SetasideZone);
+            extra[GameTag.DISPLAYED_CREATOR] = card.Id;
+            FairMove(game, trace, t => t is ChooseTask c && c.Choices.Contains(first[1]));
+            var rejected = new[] { first[0], first[2] }.Select(i => game.IdEntityDic[i].Card.Id).ToArray();
+            var loaded = Game.LoadSnapshot(game.SaveSnapshot());
+            var state = FairChoiceTemplate(loaded, seat, trace).Instantiate(3);
+            var projected = state.FingerprintGame.CurrentPlayer;
+            var rival = FairChoiceTemplate(loaded, 3 - seat, trace).Instantiate(3).FingerprintGame;
+            Require(PayloadRules.Entries(owner, queue).Select(c => c.Card.Id).SequenceEqual(rejected) &&
+                PayloadRules.Entries(projected, queue).Select(c => c.Card.Id).SequenceEqual(rejected) &&
+                PayloadRules.Entries(Seat(rival, seat), queue).Length == 0, $"{source}: incorrect queue visibility or order.");
+            var pick = AutoSearchTasks(state).OfType<ChooseTask>().First();
+            var after = state.ApplyLegal(BotAction.From(pick)).FingerprintGame;
+            Require(PayloadRules.Entries(Seat(after, seat), queue).Length == 0 && PayloadRules.Entries(owner, queue).Length == 2,
+                $"{source}: a branch did not drain exactly its own queue.");
         }
     }
 
