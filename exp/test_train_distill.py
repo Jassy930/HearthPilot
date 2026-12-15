@@ -10,7 +10,9 @@ from unittest.mock import patch
 
 import torch
 
+import autostone_fast_inference as fast
 from deck_pool import Deck
+from export_native_policy import export
 from multideck import deck_tokens
 import train_autostone as auto
 from train_distill import random_model, update
@@ -76,6 +78,46 @@ class DistillTests(unittest.TestCase):
         self.assertEqual(encode(g)[0]["event_counts"].nonzero().tolist(), [[0, 1], [0, 17]])
         with self.assertRaisesRegex(ValueError, "starting deck"):
             model({})
+
+    def test_native_export_uses_dynamic_decks_and_full_prefix(self):
+        cfg = auto.AutoConfig(sem_dim=8, emb_dim=8, d_model=16, n_heads=2, ffn_dim=32, history_layers=1,
+                              state_layers=1, policy_hidden=16, value_hidden=16, history_mode="none",
+                              mask_eot_dead_features=True, eot_mask_version=3, use_deck_context=True)
+        model = auto.AutoStoneNet(5, cfg).eval()
+        model.sem_emb[1:].normal_()
+        with self.assertRaisesRegex(ValueError, "starting decks"):
+            fast.pack_eager_batch([], [], "cpu", cfg)
+        with self.assertRaisesRegex(ValueError, "starting decks"):
+            fast.predict_fast(model, len(VOCAB), cfg, 1, [], device="cpu", bf16=False)
+
+        # trace 只见一副牌，重载后检查两副不同长度的牌表和超过 256 条的历史。
+        self.args.decks["other"] = ((1, 2, 0, 1),)
+        g = game()
+        g["Turn0Samples"] = []
+        g["EventsSeat2"] = [g["EventsSeat1"][0]] * 300
+        g["Steps"] = g["Steps"] * 8 + [dict(g["Steps"][0], Seat=2, EventCursor=300)] * 24
+        with tempfile.TemporaryDirectory() as folder, torch.no_grad():
+            root = Path(folder)
+            auto.save_checkpoint(root / "init.pt", model, VOCAB)
+            (root / "rollout-0.jsonl").write_text(json.dumps(g))
+            with patch("export_native_policy.load_decks", return_value=self.args.decks):
+                export(root / "init.pt", root / "rollout-0.jsonl", root / "export", device="cpu")
+            meta = {"vocab.json": "", "preprocess": ""}
+            traced = torch.jit.load(str(root / "export/policy.pt"), _extra_files=meta)
+            self.assertTrue(json.loads(meta["vocab.json"])["use_deck_context"])
+            self.assertEqual(meta["preprocess"].split()[1], b"deck_v1")
+            inputs, _ = auto.trajectory_batch([g], VOCAB, "cpu", self.args, config=cfg)
+            batch = inputs[0]
+            with torch.autocast("cpu", dtype=torch.bfloat16):
+                expected = model(batch)
+            with torch.jit.optimized_execution(False):
+                memory, mask = traced.encode_decks(batch.pop("start_cards"))
+                batch.update(start_memory=memory, start_mask=mask)
+                self.assertEqual(mask.sum(1).tolist(), [5, 2])
+                torch.testing.assert_close(batch["event_counts"][8, 1], torch.tensor(301.).log())
+                torch.testing.assert_close(traced(batch)[:, 1:], expected["policy_logits"], rtol=0, atol=0)
+                values = traced.values({k: v for k, v in batch.items() if not k.startswith("act_")})
+                torch.testing.assert_close(values[:, 0], expected["value_logit"], rtol=0, atol=0)
 
     def test_exit_without_private_input(self):
         cfg = auto.AutoConfig(sem_dim=8, emb_dim=8, d_model=16, n_heads=2, ffn_dim=32,
