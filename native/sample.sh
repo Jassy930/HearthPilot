@@ -91,7 +91,8 @@ if [[ -n $baseline ]]; then
     exit
 fi
 
-rollout=(autostone-rollout model="$model" opp_model=self search_mode=gumbel rollout_k=16 group_k=1)
+rollout=(autostone-rollout model="$model" opp_model=self search_mode=gumbel rollout_k=16
+    lethal_k=64 lethal_ms=0 group_k=1 mull_draws=4 plan_reuse=0 include_privileged=1)
 "$engine" "${rollout[@]}" decks=exp/standard-decks-v3722.json first=6809998 seeds=1 workers=2 \
     out="$run/warm.jsonl" > "$run/warm.log" 2>&1 || { tail "$run/warm.log" >&2; exit 1; }
 TIMEFORMAT=%3R
