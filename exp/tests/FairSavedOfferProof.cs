@@ -19,6 +19,7 @@ internal static partial class TurnValueExperiment
 
         foreach (int seat in new[] { 1, 2 })
         {
+            VerifyWatfinHandCopy(seat);
             var game = FairFixture(seed: 41);
             var trace = FairTrace(game);
             if (seat == 1) FairMove(game, trace, t => t is EndTurnTask);
@@ -110,6 +111,58 @@ internal static partial class TurnValueExperiment
                 rows.Add(JsonSerializer.Serialize(AutoSearchTasks(branch).Select(t => DescribeAutoAction(t, pointers)).ToArray(), AutoJson));
             }
             Require(owner.Choice != null && right.Cost == (portal ? 2 : 0), "A branch mutated the pending game.");
+            return rows;
+        }
+    }
+
+    private static void VerifyWatfinHandCopy(int seat)
+    {
+        var (start, prefix, variant) = WatfinPrefix(3 - seat, "CS2_231", "CS2_200");
+        var enemy = start.CurrentPlayer;
+        while (enemy.HandZone.Count > 1) enemy.SetasideZone.Add(enemy.HandZone.Remove(0));
+        Add(enemy, "CORE_EX1_082", Zone.HAND);
+        FairMove(start, prefix, t => t is EndTurnTask);
+        start.CurrentPlayer.BaseMana = 10;
+        Require(Run(false).SequenceEqual(Run(true)), "TIME_039: a private gift or deck order changed search.");
+
+        List<string> Run(bool reverse)
+        {
+            var game = start.CloneExact(history: true);
+            var trace = prefix.ForkReplay();
+            var owner = game.CurrentPlayer;
+            var deck = owner.Opponent.DeckZone;
+            if (reverse)
+            {
+                var first = deck[0];
+                deck.SetEntity(0, deck[1]);
+                deck.SetEntity(1, first);
+            }
+            string gift = reverse ? "EDR_100t7e" : "EDR_100t5e";
+            Generic.AddEnchantmentBlock(game, Cards.FromId(gift), owner.Opponent.Hero, game.IdEntityDic[variant]);
+            var spell = Add(owner, "TIME_039", Zone.HAND);
+            FairMove(game, trace, t => t.Source == spell);
+            var state = FairChoiceTemplate(Game.LoadSnapshot(game.SaveSnapshot()), seat, trace).Instantiate(3);
+            var tasks = AutoSearchTasks(state).OfType<ChooseTask>().ToArray();
+            var world = state.FingerprintGame;
+            Require(tasks.Length == 2 && world.CurrentPlayer.Opponent.HandZone.All(c => c is Unknown) &&
+                tasks.Select(t => world.IdEntityDic[t.Choices.Single()].Card.Name).Distinct().Count() == 2,
+                "TIME_039: expected two distinct displays without hand positions.");
+            foreach (var task in tasks)
+            {
+                int id = task.Choices.Single();
+                var offer = game.IdEntityDic[id];
+                var copy = state.ApplyLegal(BotAction.From(task)).FingerprintGame.CurrentPlayer.HandZone.Last();
+                var actual = game.CloneExact();
+                Apply(actual, ChooseTask.Pick(actual.CurrentPlayer, id));
+                var held = actual.CurrentPlayer.HandZone.Last();
+                Require(held.Card.Name == offer.Card.Name && (offer.Card.Id == WatfinAnswer ?
+                    DarkGifts.GiftsOf(held).Single().Card.Id == gift : !DarkGifts.Has(held)), "Live hand copy changed.");
+                Require(copy.Card.Name == held.Card.Name && copy.Cost == held.Cost && !DarkGifts.Has(copy) &&
+                    copy[PayloadRules.Link] == 0 && !PayloadRules.IsStored(copy),
+                    "TIME_039: the selected display lost its name or inherited a hidden gift.");
+            }
+            var rows = new List<string>();
+            RecordChoiceSearch(game, trace, Legal(game, 0), rows);
             return rows;
         }
     }

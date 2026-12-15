@@ -48,7 +48,8 @@ namespace SabberStoneCore.CardSets.Client.Sets
                 }),
                 new CustomTask((g,c,s,t,stack) => {
                     var selected = stack.Playables?.LastOrDefault();
-                    var saved = PayloadRules.Entries(s,1).FirstOrDefault(p => p.Card.Id == selected?.Card.Id);
+                    var saved = PayloadRules.Entries(s,1).FirstOrDefault(p => p[PayloadRules.Link] != 0
+                        ? p[PayloadRules.Link] == selected?.Id : p.Card.Id == selected?.Card.Id);
                     if (saved != null) Generic.Copy(c,s,saved,Zone.HAND,preserveCapturedState:true);
                     PayloadRules.Clear(s);
                 })) };
