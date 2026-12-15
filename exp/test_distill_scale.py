@@ -248,6 +248,21 @@ def test_offline_exit_excludes_validation_and_held_seeds_from_auxiliary_bc(tmp_p
         auto.main()
 
 
+def test_external_auxiliary_games_cannot_reintroduce_a_reserved_deck(tmp_path, held):
+    ckpt = tmp_path / "student.pt"
+    auto.save_checkpoint(ckpt, tiny(5, 42), VOCAB)
+    external = tmp_path / "other.jsonl"
+    external.write_text("".join(json.dumps(dict(sample(.3), Seed=i)) + "\n" for i in (30, 31)))
+    argv = ["train", "exit", "--device", "cpu", "--init", str(ckpt), "--out", str(tmp_path / "fit"),
+            "--offline-dirs", str(tmp_path), "--bc-aux-dirs", str(external), "--bc-aux-weight", ".1",
+            "--holdout-seeds", str(held), "--defer-holdout", "--update-epochs", "1", "--no-omniscient-critic"]
+    with patch.object(sys, "argv", argv), pytest.raises(ValueError, match="training shards"):
+        auto.main()
+    args = SimpleNamespace(bc_aux_weight=.1, bc_aux_dirs=[external])
+    assert [g["Seed"] for g in auto.load_online_expert(args, excluded={10})] == [31]
+    assert [g["Seed"] for g in auto.load_online_expert(args)] == [30, 31]
+
+
 def test_offline_exit_keeps_each_recorded_collector_with_a_shared_index(tmp_path):
     dirs = [write_games(tmp_path / name, age).parent for name, age in (("one", .1), ("two", .2))]
     second = dirs[1] / "rollout-0.jsonl"

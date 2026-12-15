@@ -2662,12 +2662,19 @@ def collect_online(args, iteration, port, pool, rng):
     return games, results, time.perf_counter() - started
 
 
-def load_online_expert(args, *, excluded=()):
+def load_online_expert(args, *, excluded=None, training_shards=None):
     expert = []
     if args.bc_aux_weight:
-        excluded = set(excluded)
+        if training_shards is not None:
+            # 外部分片可能用新种子重新配到留出构筑。种子清单只覆盖已审计的排表。
+            allowed = set(training_shards)
+            for path in args.bc_aux_dirs:
+                if any(f.resolve() not in allowed for f in (game_directory_files(path) if path.is_dir() else [path])):
+                    raise ValueError("--holdout-seeds requires --bc-aux-dirs from the offline training shards")
+        val_mod = 20 if excluded is None else 10
+        excluded = set(excluded or ())
         expert = [g for g in read_games(args.bc_aux_dirs)
-                  if g["Seed"] % 20 != 0 and g["Seed"] not in excluded
+                  if g["Seed"] % val_mod != 0 and g["Seed"] not in excluded
                   and any(len(s["Actions"]) >= 2 for s in g["Steps"])]
         if not expert:
             raise ValueError("No non-forced training trajectories in --bc-aux-dirs")
@@ -3288,7 +3295,7 @@ def offline_resume_settings(args, pairs):
             files.append(file_stamp(path))
     options = {k: v for k, v in vars(args).items() if k not in ("out", "resume", "save_every")}
     if args.bc_aux_weight:
-        options["exclude_eval_from_bc"] = True
+        options["exclude_eval_from_bc"] = 10
         for path in args.bc_aux_dirs:
             files.extend(file_stamp(p) for p in (game_directory_files(path) if path.is_dir() else [path]))
     return json.dumps(dict(options=options, files=files), default=str, sort_keys=True)
@@ -3374,7 +3381,8 @@ def train_exit_offline(args):
     if model.config.use_deck_context and (args.eot_hist_consist_coef or args.v_mono_weight):
         # 这两条旧路径按状态行重排原始历史，无法直接索引去重后的牌表或复用公开事件前缀。
         raise ValueError("Deck context requires zero --eot-hist-consist-coef and --v-mono-weight")
-    expert = load_online_expert(args, excluded=(row.seed for group in (val_index, holdout) for row in group))
+    shards = (row.path for split in (train_index, val_index, holdout) for row in split)
+    expert = load_online_expert(args, excluded=(row.seed for row in holdout), training_shards=shards if holdout else None)
     optimizer = online_optimizer(model, args.lr)
     rng = random.Random(args.seed)
     ids = list(range(len(train_index)))
