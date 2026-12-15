@@ -70,12 +70,15 @@ class AutoConfig:
     use_clock_head: bool = False
     history_mode: str = "full"
     eot_mask_version: int = 1
+    use_deck_context: bool = False
 
     def __post_init__(self):
         if self.eot_mask_version not in (1, 2, 3):
             raise ValueError(f"Unsupported eot_mask_version: {self.eot_mask_version}")
         if self.eot_mask_version in (2, 3) and not self.mask_eot_dead_features:
             raise ValueError(f"eot_mask_version {self.eot_mask_version} requires mask_eot_dead_features")
+        if self.use_deck_context and (self.history_mode != "none" or self.arch_version != 3):
+            raise ValueError("Deck context requires V3 without the sequence history encoder")
         if self.history_mode not in HISTORY_MODES:
             raise ValueError(f"Unsupported history_mode: {self.history_mode}")
         if self.arch_version not in (1, 2, 3):
@@ -302,6 +305,10 @@ class AutoStoneNet(nn.Module):
                 nn.GELU(), nn.Dropout(c.value_dropout), nn.Linear(c.value_hidden, 1))
         self.delta_xattn = DeltaTokenCrossAttn(c) if c.use_delta_head and c.delta_arch == 2 else None
         self.clock_head = ClockMeasureHead(c) if c.use_clock_head else None
+        if c.use_deck_context:
+            self.deck_role = nn.Embedding(4, e, padding_idx=0)
+            self.deck_count = nn.Linear(1, e)
+            self.event_counts = nn.Linear(2 * c.ev_type_vocab, d)
 
     def predict_clock(self, state_rep):
         if self.clock_head is None:
@@ -388,7 +395,25 @@ class AutoStoneNet(nn.Module):
     def embed_pointer(self, ids):
         return self.tok_proj(self.embed_card(ids))
 
+    def encode_starting_decks(self, cards):
+        ids, counts, owners, roles = cards.unbind(-1)
+        features = (self.embed_card(ids) + self.deck_role(roles) + self.deck_count(counts.float().unsqueeze(-1))
+                    + self.comp_proj(self.embed_card(owners)) * owners.ne(0).unsqueeze(-1))
+        x = self.hist_proj(features)
+        x = torch.cat((self.hist_bos.to(x.dtype).expand(len(x), -1, -1), x), dim=1)
+        mask = F.pad(ids.ne(0), (1, 0), value=True)
+        for block in self.history_blocks:
+            x = block(x, mask=mask)
+        return self.history_norm(x), mask
+
     def score_states(self, batch, memory, hist_last, hist_mask, privileged=False, return_aux=False, return_rep=False):
+        if self.config.use_deck_context:
+            if "start_cards" not in batch:
+                raise ValueError("Multi-deck inference requires the acting player's starting deck and event counts")
+            decks, mask = self.encode_starting_decks(batch["start_cards"])
+            index = batch["start_rows"]
+            memory, hist_mask = decks[index], mask[index]
+            hist_last = memory[:, 0] + self.event_counts(batch["event_counts"])
         own = self.mean_cards(batch["deck"], batch["deck_counts"])
         if hist_last is None:
             hist_last = own.new_zeros((own.shape[0], self.config.d_model))
@@ -590,6 +615,8 @@ def save_checkpoint(path, model, vocab, **extra):
         del config["eot_mask_version"]
     if not model.config.use_clock_head:
         del config["use_clock_head"]
+    if not model.config.use_deck_context:
+        del config["use_deck_context"]
     if model.config.history_mode == "full":
         del config["history_mode"]
     if model.unknown_card_id_start is not None:
@@ -902,7 +929,10 @@ def mask_eot_dead_features_row(row, tag406_id=0, *, version=1, strip_ids=None, g
 
 def encode_state(sample, vocab, actions=True, privileged=False, config=AutoConfig()):
     state = sample["State"]
-    deck, deck_counts = encode_counts(state["OwnDeck"], vocab)
+    remaining = state["OwnDeck"]
+    if config.use_deck_context:
+        remaining = sorted(remaining, key=lambda card: card["Id"])
+    deck, deck_counts = encode_counts(remaining, vocab)
     played, played_counts = encode_counts(state["OppPlayed"], vocab)
     tokens = state["Tokens"]
     row = dict(dense=np.asarray(feature_vector(dense_features(state), config.dense_dim), dtype=np.float32),
@@ -1164,6 +1194,8 @@ def encode_trajectory(game, vocab, args, offsets=None, privileged=False, config=
             if not 0 <= cursor <= len(histories[seat - 1]["ev_src"]):
                 raise ValueError(f"Invalid EventCursor in seed {game['Seed']}, seat {seat}")
             state = encode_state(sample, vocab, actions=kind == 0, privileged=privileged, config=config)
+            if config.use_deck_context:
+                state["start_cards"] = args.decks[game["Primary" if seat == game["Seat"] else "Opponent"]]
             if kind == 1 and config.mask_eot_dead_features:
                 state = mask_eot_dead_features_row(state, version=config.eot_mask_version, strip_ids=eot_strip_ids)
             elif kind != 1 and (global_strip_ids or config.eot_mask_version == 3):
@@ -1402,8 +1434,11 @@ def pack_trajectories(games, device, privileged=False, config=AutoConfig()):
             has_search_q[i] = q is not None and sum(visits) > 0
         if root is not None:
             root_v_logit[i] = root
-    return (batch, pack_history(histories, device), tensor(history_rows, torch.long),
-            tensor(cursors, torch.long)), {
+    inputs = batch, pack_history(histories, device), tensor(history_rows, torch.long), tensor(cursors, torch.long)
+    if config.use_deck_context:
+        from multideck import add_context
+        add_context(inputs, rows)
+    return inputs, {
         "outcome": tensor(targets), "hp": tensor(hp), "turns": tensor(turns),
         "state_turns": tensor(state_turns, torch.long), "weights": tensor(weights),
         "offsets": tensor(offsets_by_row), "kind": tensor(kinds, torch.long),
