@@ -125,6 +125,13 @@ def check(plan, lines, groups, *, audit=None, inspect=None):
             if audit is not None:
                 audit["over16"] += count > 16
                 audit["at64"] += count == 64
+                if n == 2 and {a["TargetCardId"] for a in step["Actions"]} == {"TIME_000ta", "TIME_000tb"}:
+                    chosen = step["ChosenIdx"]
+                    audit["rewind_offers"] += 1
+                    audit["rewind_taken"] += step["Actions"][chosen]["TargetCardId"] == "TIME_000tb"
+                    audit["rewind_both_visited"] += min(visits) > 0
+                    # 早停胜局与其他高分都可能截断到 12，仅按可观测的访问数和分数统计。
+                    audit["rewind_single_q12"] += count == visits[chosen] == 1 and q[chosen] == 12
             if count:
                 searched.add(step["Seat"])
                 stats["search_steps"] += 1

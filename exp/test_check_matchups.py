@@ -48,6 +48,22 @@ class CheckMatchups(unittest.TestCase):
                                  Actions=[action, dict(action, ActionType=3)]) for step in game["Steps"]])
                 for game in self.games[::2]]
 
+    def test_rewind_coverage_counts_both_orders_and_single_capped_score(self):
+        games = self.training_games()
+        for i, game in enumerate(games):
+            step = game["Steps"][1]
+            cards = ["TIME_000tb", "TIME_000ta"] if i % 2 else ["TIME_000ta", "TIME_000tb"]
+            step["Actions"] = [dict(a, ActionType=4, TargetCardId=card)
+                               for a, card in zip(step["Actions"], cards, strict=True)]
+            for seat in (1, 2):
+                game[f"EventsSeat{seat}"][2]["EventType"] = 5
+        games[0]["Steps"][1]["SearchVisits"] = [8, 0]
+        games[1]["Steps"][1].update(SearchVisits=[1, 0], SearchQ=[12., 0.])
+        audit = Counter()
+        check(self.plan, map(json.dumps, games), 1, audit=audit)
+        self.assertEqual((audit["rewind_offers"], audit["rewind_taken"], audit["rewind_both_visited"],
+                          audit["rewind_single_q12"]), (4, 2, 2, 1))
+
     def test_training_history_rejects_future_or_hidden_inputs(self):
         games = self.training_games()
 

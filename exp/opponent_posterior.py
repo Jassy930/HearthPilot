@@ -54,7 +54,7 @@ def public_views(game):
                 events[event["EventType"]] += 1
         cursors[seat] = end
         if events[6] != before and events[6] in TURNS:
-            # OppPlayed 已由 CollectOpponentPlays 按可见性、来源和实体去重。事件不提供卡号。
+            # 本座只累计对手出牌时可见的牌名，同一张牌回手重打会再次计数。
             played = tuple(sorted((c["Id"], c["Count"]) for c in step["State"]["OppPlayed"]))
             if any(not card or type(n) is not int or n < 1 for card, n in played):
                 raise ValueError("Invalid publicly played cards")
