@@ -172,6 +172,24 @@ def test_cross_only_adds_reads_of_the_masked_starting_deck():
     torch.testing.assert_close(cross(batch), base(batch), rtol=0, atol=0)
 
 
+def test_evaluation_checks_requested_variant_before_loading_data(tmp_path, capsys):
+    model = tiny(5, 42, True, action_head="flat", resource_encoder="cross")
+    checkpoint = tmp_path / "model.pt"
+    auto.save_checkpoint(checkpoint, model, VOCAB)
+    args = SimpleNamespace(collector=checkpoint, evaluate=checkpoint, device="cpu")
+    for key, other in (("action_head", "hierarchical"), ("resource_encoder", "mean")):
+        with pytest.raises(ValueError, match=key):
+            distill.run(SimpleNamespace(**vars(args), **{key: other}))
+    shard = tmp_path / "rollout-0.jsonl"
+    shard.write_text(json.dumps(dict(game(), Seed=10)) + "\n")
+    argv = ["train_distill.py", "--collector", str(checkpoint), "--evaluate", str(checkpoint),
+            "--offline-dirs", str(tmp_path), "--action-head", "flat", "--resource-encoder", "cross"]
+    with patch.object(sys, "argv", argv), patch("multideck.load_decks", return_value=DECKS):
+        distill.main()
+    metrics = json.loads(capsys.readouterr().out)
+    assert metrics["step"] == 0 and model.config.variants().items() <= metrics.items()
+
+
 @pytest.mark.parametrize("variant", VARIANTS)
 def test_training_resume_self_update_and_native_export(tmp_path, variant):
     collector = tmp_path / "collector.pt"
