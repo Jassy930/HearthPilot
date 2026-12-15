@@ -888,6 +888,7 @@ internal static partial class TurnValueExperiment
 
             var pool = new List<string>(deckCardIds);
             foreach (var c in toggleable) pool.Remove(c.CardId);
+            pool.RemoveAll(id => SabberStoneCore.Actions.StartOfGameRules.LeavesBeforeFirstDraw(TryCard(id)));
 
             var forcedCards = toggleable.Where(c => forcedIds.Contains(c.EntityId)).ToArray();
             var bestKeep = Array.Empty<int>();
