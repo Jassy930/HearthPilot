@@ -9,7 +9,7 @@ import subprocess
 from build_v82_embeddings import global_prompts
 from check_matchups import check, read_shard
 import train_autostone as auto
-from train_distill import random_model
+from train_distill import initialize_tokens, random_model
 
 
 def public_vocab():
@@ -25,8 +25,10 @@ def main():
     auto.add_hand_age_option(parser)
     parser.add_argument("--worker", type=Path, default=auto.DEFAULT_WORKER)
     parser.add_argument("--native-server", type=Path, help="导出后用原生 CUDA 服务采样")
-    parser.add_argument("--multideck-example", type=Path, help="启用 C，传入仅供导出使用的轨迹，同目录保留 plan.json")
-    parser.add_argument("--init", type=Path, help="接续上一轮 C 的训练检查点，默认从零随机初始化")
+    parser.add_argument("--multideck-example", type=Path, help="启用牌组输入，传入仅供导出使用的轨迹，同目录保留 plan.json")
+    start = parser.add_mutually_exclusive_group()
+    start.add_argument("--init", type=Path, help="接续上一轮多牌组自博弈的训练检查点")
+    start.add_argument("--v4-s", action="store_true", help="随机初始化 D1 双项、D2 扁平和 E1 公开计数，屏蔽手牌年龄")
     parser.add_argument("--full-search", action="store_true", help="正式分片采用 K16、斩杀 K64、换牌抽样 4 次")
     parser.add_argument("--workers", type=int, default=1, help="正式分片的并行对局数")
     parser.add_argument("--plan", type=Path, required=True)
@@ -38,9 +40,9 @@ def main():
         parser.error("Expected positive --workers")
     multideck = args.multideck_example is not None
     if multideck and not args.native_server:
-        parser.error("Multi-deck self-play requires a deck_v1 native server")
-    if args.init and not multideck:
-        parser.error("--init requires --multideck-example")
+        parser.error("Multi-deck self-play requires a native server")
+    if (args.init or args.v4_s) and not multideck:
+        parser.error("--init and --v4-s each require --multideck-example")
     out = args.out.resolve()
     plan = args.plan.read_text(encoding="utf-8")
     vocab = public_vocab()
@@ -48,9 +50,12 @@ def main():
         model, saved_vocab = auto.load_checkpoint(args.init, "cpu")
         if saved_vocab != vocab or not model.config.use_deck_context:
             raise ValueError("Expected a multi-deck checkpoint using the public self-play vocabulary")
+    elif args.v4_s:
+        model = random_model(len(vocab) + 1, args.seed, True, action_head="flat", public_history="public_counts")
+        initialize_tokens(model, "both")
     else:
         model = random_model(len(vocab) + 1, args.seed, multideck)
-    if args.mask_hand_age:
+    if args.mask_hand_age or args.v4_s:
         model.config = replace(model.config, mask_hand_age=True)
     out.mkdir(parents=True, exist_ok=False)
     checkpoint = out / ("collector.pt" if multideck else "random.pt")
@@ -91,6 +96,9 @@ def main():
                 info = control_rpc(port, "vocab", slot=0)
                 if info["vocab"] != vocab or info.get("use_deck_context", False) != multideck:
                     raise ValueError("Native server vocabulary or deck context differs from the collector")
+                if (not model.config.variants().items() <= info.items()
+                        or info.get("mask_hand_age", False) != model.config.mask_hand_age):
+                    raise ValueError("Native server configuration differs from the collector")
                 play(port, rollout)
             finally:
                 server.terminate()

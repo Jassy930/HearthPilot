@@ -31,6 +31,16 @@ def random_model(vocab_size, seed, multideck=False, *, action_head="v3", resourc
     return model
 
 
+@torch.no_grad()
+def initialize_tokens(model, mode):
+    # 初始位置向量的均方根约为属性投影的十倍。只改起点，不改变前向或优化器。
+    model.config = replace(model.config, token_init=mode)
+    if mode in ("attributes", "both"):
+        model.zone_attr_proj.weight.mul_(4.)
+    if mode in ("positions", "both"):
+        model.slot_emb.weight.mul_(.25)
+
+
 def update(model, collector, optimizer, inputs, targets, args):
     select = targets["has_search_q"]
     rows = targets["policy_rows"][select]
@@ -92,13 +102,7 @@ def run(args):
     else:
         model = random_model(len(vocab) + 1, args.seed, args.student == "multideck", **options).to(args.device)
         if args.token_init:
-            model.config = replace(model.config, token_init=args.token_init)
-        # 初始位置向量的均方根约为属性投影的十倍。只改起点，不改变前向或优化器。
-        with torch.no_grad():
-            if args.token_init in ("attributes", "both"):
-                model.zone_attr_proj.weight.mul_(4.)
-            if args.token_init in ("positions", "both"):
-                model.slot_emb.weight.mul_(.25)
+            initialize_tokens(model, args.token_init)
     init = model.config.variants()
     if args.init_v3:
         init["from_v3"] = True
