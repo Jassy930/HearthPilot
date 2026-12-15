@@ -130,7 +130,8 @@ namespace SabberStoneCore.Model
             var payments=records.OfType<ManaSpentFact>().Where(f=>f.ActionKind==HistoryPaymentKind.Play).ToDictionary(f=>f.RelatedPlayId);
             var attacks=new Dictionary<long,AttackStartedFact>();var combats=new Dictionary<long,CombatStartedFact>();var finished=new HashSet<long>();
             var extraTurns=new Dictionary<long,ExtraTurnGrantedFact>();var startedExtraTurns=new HashSet<long>();
-            var board=new Dictionary<int,(long Incarnation,int Controller)>();
+            var board=new Dictionary<int,(long Incarnation,int Controller,HistoryDefinition Definition)>();
+            Dictionary<long,string> boardReturns=null;
             var deaths=new Dictionary<long,MinionDiedFact>();
             var transfers=new HashSet<long>();
             var actionPlays=new HashSet<long>();
@@ -192,14 +193,26 @@ namespace SabberStoneCore.Model
                 else Require(CastEncloses(linkedCast,linkedSequence));
 
                 if(f is MinionSummonedFact summoned && (!_projected || summoned.EntityId!=0))
-                { Require(!board.ContainsKey(summoned.EntityId));board.Add(summoned.EntityId,(summoned.Incarnation,summoned.ControllerId)); }
+                {
+                    Require(!board.ContainsKey(summoned.EntityId));
+                    board.Add(summoned.EntityId,(summoned.Incarnation,summoned.ControllerId,summoned.DefinitionKnown?summoned.Definition:null));
+                }
                 if(f is ControlChangedFact control && (!_projected || control.EntityId!=0))
                 {
                     Require(board.TryGetValue(control.EntityId,out var prior) && prior.Incarnation==control.FromIncarnation && prior.Controller==control.FromControllerId);
-                    board[control.EntityId]=(control.ToIncarnation,control.ToControllerId);
+                    board[control.EntityId]=(control.ToIncarnation,control.ToControllerId,prior.Definition);
                 }
                 if(f is MinionLeftPlayFact left && (!_projected || left.EntityId!=0))
-                { Require(board.TryGetValue(left.EntityId,out var prior) && prior.Incarnation==left.Incarnation && prior.Controller==left.ControllerId);board.Remove(left.EntityId); }
+                {
+                    Require(board.TryGetValue(left.EntityId,out var prior) && prior.Incarnation==left.Incarnation && prior.Controller==left.ControllerId);
+                    board.Remove(left.EntityId);
+                    // 洗回可以换边。只认同一实体连续的离场、入库和洗牌，身份取离场时的公开形态。
+                    if(left.Sequence+1<records.Length && records[left.Sequence] is ResidenceChangedFact { Zone:Zone.DECK, Entered:true } move
+                        && move.EntityId==left.EntityId && records[move.Sequence] is ShuffleOperationFact shuffle
+                        && shuffle.EntityId==move.EntityId && shuffle.DestinationControllerId==move.ControllerId
+                        && Actions.DiscoverRealRules.VisibleBase(prior.Definition?.ReadDefinition())?.Id is string id)
+                        (boardReturns??=new Dictionary<long,string>()).Add(move.Sequence,id);
+                }
                 if(f is MinionDiedFact died)
                 {
                     deaths.Add(died.Incarnation,died);
@@ -221,7 +234,8 @@ namespace SabberStoneCore.Model
                 if(f is MinionFormChangedFact form && (!_projected || form.OldEntityId!=0 && form.NewEntityId!=0))
                 {
                     Require(board.TryGetValue(form.OldEntityId,out var prior) && prior.Incarnation==form.OldIncarnation && prior.Controller==form.ControllerId);
-                    board.Remove(form.OldEntityId);Require(!board.ContainsKey(form.NewEntityId));board.Add(form.NewEntityId,(form.NewIncarnation,form.ControllerId));
+                    board.Remove(form.OldEntityId);Require(!board.ContainsKey(form.NewEntityId));
+                    board.Add(form.NewEntityId,(form.NewIncarnation,form.ControllerId,form.NewDefinition));
                 }
                 if(f is MinionAwakenedFact awakened && (!_projected || awakened.EntityId!=0))
                     Require(board.TryGetValue(awakened.EntityId,out var prior) && prior.Incarnation==awakened.Incarnation && prior.Controller==awakened.ControllerId);
@@ -271,6 +285,7 @@ namespace SabberStoneCore.Model
             Require(attacks.Count==finished.Count);
             Require(board.Count==_board.Count && board.All(pair=>_board.TryGetValue(pair.Key,out var current) && current.Incarnation==pair.Value.Incarnation
                 && game.IdEntityDic[pair.Key].Controller.Id==pair.Value.Controller));
+            BoardReturns=boardReturns;
         }
         private HistoryFact ProjectResolutionFact(HistoryFact f,HashSet<int> hidden,int owner)
         {
