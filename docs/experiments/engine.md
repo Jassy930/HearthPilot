@@ -571,6 +571,14 @@ dt、.NET 10.0.402 Release、nice 18、单核 2 GiB，无模型。19:55:20–19:
 - 20:00:42–20:00:45 由原 `FairMove → Legal → AutoFilterActions` 确认同时有保留和回溯选项，定向选择回溯。实际 `SrbEncode` 原局及回溯后合计 11/16 正确。20:10 的软链接探针仍加载原目录的核心。20:11:18–20:11:24 用独立文件副本且核对运行时实际加载的修订核心后，原四种布局 16/16 正确，旧卡号 3→0，`autostone-fair-verify` 通过。`rewind achievement-history` 通过。
 - `--snapshot-only --full` 在 `4a0e965` 原包和本次修订版均于既有指纹检查退出 134，实际 `LwNvrRuyXmtloo+dOMxyV9aS6TyeaWafgvseVJI7sdw=`，期望 `NArTsdGWoRqkeE7KfrWabgLfeXwlrThSMy9lhfYBUrs=`。此项单独追查。标准 Top100 主牌无 `EDR_232`，有 9 套自带回溯标记。定向选择不能推断采集中的发生率，未重建原生整包。
 
+## 2026-12-15 · 自主回合的爆牌单独计步
+
+**版本与限制。** 冻结版 `5ea964a` 会把两次决策之间的自主回合爆牌计入下一回合的 `TurnStep` 和 `Dense128[107]`。这是当前训练数据的已知限制，涉及已公开的事件。此前 `5827a67` 的 1,088 局实测有 118/94,678 步偏大，不能直接外推冻结版的发生率。未修改已有轨迹或测量胜率。
+
+**复现。** dt、.NET SDK 10.0.402 Release、单核 nice 18、2 GiB，不加载模型或轨迹。沿用 `5ea964a` 的引擎与 HsSim，局部编译 Experiment。运行 `autostone-fair-verify`，Wild 双法师、种子 37、固定先手、跳过换牌、不开洗牌和随机抽牌、开启历史。双方各 30 张 `CS2_182`，后手首张换成 `BE_009`，末尾两或三张换成 `CATA_785`。先手第 17 回合选择是否打出一张手牌，后手第 18 回合打硬币和尤格。第 19 回合尤格自主抽法术爆一或两张，第 20 回合先手首抽爆零或一张。全程走合法动作，未注入历史。
+
+**结果。** 20:39:52 首次测试提前用掉硬币，第 18 回合九费无法打出尤格，改在该回合用硬币。20:40:40–20:40:54，原逻辑在第 19 回合爆一张、第 20 回合未爆时得到步号 1，预期 0，退出 134。仅在 `StartTurn` 内逐回合清零并同步中间回合的爆牌。20:41:19–20:41:38，四组均通过，两座的第 19 回合卡号、归属和步号完整，第 20 回合步号分别为 0 或 1，两座实时编码和实际决策样本第 107 列分别为 0 或 0.1，事件游标包含全部已见爆牌。原回溯、换牌及搜索验证 `autostone-fair-verify`、`mulligan-sampling-verify`、`autostone-beam-ev-verify` 均通过。修订版进程组峰值 569,151,488 字节。未重编原生包。
+
 ## 2026-12-15 · 开局触发与原快照布局
 
 **来源。** 20:11–20:23，dt，.NET 10.0.402 Release，nice 18，每项单核、2 GiB 上限，最多两项并行。只用引擎和公开牌池，未加载模型或轨迹。原始 `4a0e965` 及其叠加 `d2b277b` 的核心在 `--snapshot-only --full` 均以 134 退出。按原字段顺序复算得到 `LwNvrRuyXmtloo+dOMxyV9aS6TyeaWafgvseVJI7sdw=`。只去掉 `PowerHistoryBlockStart.OpeningCardId` 的后备字段便精确恢复原值 `NArTsdGWoRqkeE7KfrWabgLfeXwlrThSMy9lhfYBUrs=`。

@@ -1191,6 +1191,12 @@ internal static partial class TurnValueExperiment
         {
             if (game.Step == Step.BEGIN_MULLIGAN || game.State == State.COMPLETE || turn == game.Turn) return;
             SyncBurned(game, turn);
+            // 尤格的自主回合没有外部决策，爆牌仍按各自的回合计步。
+            for (int skipped = turn + 1; skipped < game.Turn; skipped++)
+            {
+                TurnStep = 0;
+                SyncBurned(game, skipped);
+            }
             turn = game.Turn;
             TurnStep = 0;
             SyncBurned(game, turn);
