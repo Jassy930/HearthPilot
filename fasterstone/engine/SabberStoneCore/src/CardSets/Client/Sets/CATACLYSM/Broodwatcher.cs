@@ -44,8 +44,10 @@ namespace SabberStoneCore.CardSets.Client.Sets
             TriggerActivation = TriggerActivation.HAND,
             TriggerSource = TriggerSource.FRIENDLY,
             FastExecution = true,
-            SingleTask = new CustomTask((g, c, s, t, stack) =>
-                s[GameTag.TAG_SCRIPT_DATA_NUM_1] = Math.Max(0, 8 - g.HistoryFacts.Query.ManaSpentWhileHolding(s.Id, c.Id)))
+            SingleTask = new CustomTask((g, c, s, t, stack) => {
+                if (!g.HistoryFacts.ProjectedAwayFrom(c.Id))
+                    s[GameTag.TAG_SCRIPT_DATA_NUM_1] = Math.Max(0, 8 - g.HistoryFacts.Query.ManaSpentWhileHolding(s.Id, c.Id));
+            })
         };
     }
 }

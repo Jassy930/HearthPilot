@@ -6,10 +6,15 @@ import torch
 
 
 @torch.no_grad()
-def initialize_deck_readout(model):
+def initialize_deck_readout(model, *, center_main_role=False):
     """保留迁移模型初始输出，让两处读取牌表的投影首步就有输入。"""
     if not model.config.use_deck_context or model.history_norm.weight.count_nonzero():
         raise ValueError("Expected a fresh multi-deck V3 transfer")
+
+    if center_main_role:
+        # 仅抵消普通主牌共有的角色和数量偏移，单份、双份保留相反的半步差。
+        count = model.deck_count
+        model.deck_role.weight[1].copy_(-count.bias - 1.5 * count.weight[:, 0])
 
     # 汇总行若全零，LayerNorm 反向会放大约 316 倍。用两个相反的分量给它单位方差，
     # 只屏蔽这两维，汇总仍为零，实际卡牌在其余维度保留内容。

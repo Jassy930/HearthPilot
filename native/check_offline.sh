@@ -118,6 +118,18 @@ echo "$(cat "$pool.sha256")  $pool" | sha256sum -c -
 # 这里只解析对照程序集中的 IL 字节，不执行其中的代码。
 proof=$root/fasterstone/tests/engine-proof/bin/Release/net10.0/EngineProof.dll
 isolated "$bin/EngineProof" --il-calls "$proof"
+# 旧录制使用仓库随附的池。两端都要验证，避免各自能往返但定义、元数据或分支行为不同。
+for suite in recorded-rules fair-ectoplasm suppressed-hand snapshot-definitions snapshot-field-metadata \
+    fair-transfer fair-discard fair-augur fair-rat-burglar fair-autonomous-turn fair-autoplay fair-turn-expiry \
+    ev-hooks-regressions b18-t-generated b15-assemble-cards b18-t-misc-rajh-cards; do
+    fixtures="$root/fasterstone"
+    if [[ "$suite" == recorded-rules ]]; then fixtures="$root/exp"; fi
+    (cd "$fixtures" && dotnet "$proof" "--$suite-only") > "$run/ref/$suite.txt"
+    (cd "$fixtures" && isolated "$bin/EngineProof" "--$suite-only") > "$run/native/$suite.txt"
+    grep -q '^PASS ' "$run/ref/$suite.txt"
+    cmp "$run/ref/$suite.txt" "$run/native/$suite.txt"
+    cat "$run/native/$suite.txt"
+done
 # 两端独立写出，再交换读取并续打，避免只验证各自的编解码自洽。
 dotnet "$proof" --snapshot-export "$run/ref/exchange"
 isolated "$bin/EngineProof" --snapshot-export "$run/native/exchange"

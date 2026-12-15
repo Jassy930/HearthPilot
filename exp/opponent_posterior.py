@@ -26,7 +26,7 @@ class PublicView(NamedTuple):
     actions: tuple
 
 
-def public_views(game):
+def public_views(game, *, frozen_plays=False):
     """每座位在开局以及对手结束指定回合后的首次决策各取一次，不读对面视角。"""
     heroes = {}
     for opening in game["Turn0Samples"]:
@@ -39,6 +39,7 @@ def public_views(game):
     if len(heroes) != 2:
         raise ValueError("Missing opening")
     counts = {1: Counter(), 2: Counter()}
+    names = {1: Counter(), 2: Counter()}
     cursors = {1: 0, 2: 0}
     for step in game["Steps"]:
         seat, end = step["Seat"], step["EventCursor"]
@@ -52,12 +53,18 @@ def public_views(game):
         for event in history[cursors[seat]:end]:
             if not event["IsOwn"] and event["EventType"] in VISIBLE:
                 events[event["EventType"]] += 1
+                if frozen_plays and event["EventType"] == 1:
+                    name = event["SourceCardId"]
+                    if name and name not in ("UNKNOWN_SECRET", "JAIL_EVENT_100t"):
+                        names[seat][name] += 1
         cursors[seat] = end
         if events[6] != before and events[6] in TURNS:
             # 本座只累计对手出牌时可见的牌名，同一张牌回手重打会再次计数。
             played = tuple(sorted((c["Id"], c["Count"]) for c in step["State"]["OppPlayed"]))
             if any(not card or type(n) is not int or n < 1 for card, n in played):
                 raise ValueError("Invalid publicly played cards")
+            if frozen_plays and played != tuple(sorted(names[seat].items())):
+                raise ValueError("Opponent plays differ from the visible event prefix")
             yield seat, PublicView(heroes[seat], events[6], played, tuple(min(events[a], 5) for a in ACTIONS))
 
 
@@ -70,10 +77,12 @@ class Candidates:
         # 排表中每个位置交换两次座次，只计一次先验。每套加一个伪计数。
         freq = np.ones(n)
         hist = {t: np.zeros((n, len(ACTIONS), 6)) for t in TURNS}
+        self.observed = {t: [set(d.main) for d in self.decks] for t in TURNS}
         for view, deck in rows:
             i = self.index[deck.key()]
             if view.turns:
                 hist[view.turns][i, range(len(ACTIONS)), view.actions] += 1
+                self.observed[view.turns][i].update(card for card, _ in view.played)
             else:
                 freq[i] += .5
         self.prior = np.log(freq / freq.sum())
@@ -99,6 +108,11 @@ class Candidates:
                   if view.turns else np.zeros_like(play))
         return play, action, np.minimum(2, missing)
 
+    def unexplained(self, view):
+        # 硬币、衍生牌与回手重打会增加出牌次数。只数同一阶段训练局也未展示过的不同牌名。
+        names = {card for card, _ in view.played}
+        return np.array([min(2, len(names - seen)) for seen in self.observed[view.turns]])
+
 
 def fit(rows):
     by_class = defaultdict(list)
@@ -109,11 +123,26 @@ def fit(rows):
     return {hero: Candidates(group) for hero, group in by_class.items()}
 
 
+def monotone_rates(hist):
+    """已知与模拟未知一一配对。合并小样本中未知概率倒挂的相邻箱。"""
+    known, novel = hist
+    mass = OTHER_PRIOR * novel
+    total = mass + (1 - OTHER_PRIOR) * known
+    rates = mass / total
+    # 移除真组只会增加缺牌数，因此首箱不高于先验、末箱不低于先验，至多一对倒挂。
+    for i in (0, 1):
+        if rates[i] > rates[i + 1]:
+            pair = slice(i, i + 2)
+            rates[pair] = mass[pair].sum() / total[pair].sum()
+    return rates.tolist()
+
+
 def calibrate(pools, rows):
     """在训练内部预留的种子上校准。移除真牌表所属的整个近似组模拟未知构筑。"""
     grid = np.array(list(product((0., .25, .5, .75, 1., 1.25, 1.5), repeat=2)))
     losses = np.zeros(len(grid))
     counts = {t: np.ones((2, 3)) for t in TURNS}
+    observed = {t: np.ones((2, 3)) for t in TURNS}
     groups = {hero: similar_groups(dict(enumerate(pool.decks))) for hero, pool in pools.items()}
     examples = 0
     for view, target in rows:
@@ -128,8 +157,9 @@ def calibrate(pools, rows):
         group = groups[view.hero]
         rest = [i for i in group if group[i] != group[truth]]
         if view.played and rest:
-            counts[view.turns][0, miss.min()] += 1
-            counts[view.turns][1, miss[rest].min()] += 1
+            for bins, errors in ((counts, miss), (observed, pool.unexplained(view))):
+                bins[view.turns][0, errors.min()] += 1
+                bins[view.turns][1, errors[rest].min()] += 1
     if not examples:
         raise ValueError("No known calibration decisions")
     weights = {}
@@ -140,12 +170,15 @@ def calibrate(pools, rows):
         known, novel = hist / hist.sum(axis=1, keepdims=True)
         other[t] = (OTHER_PRIOR * novel / ((1 - OTHER_PRIOR) * known + OTHER_PRIOR * novel)).tolist()
     return dict(examples=examples, weights=weights, other=other,
+                observed_other={t: monotone_rates(hist) for t, hist in observed.items()},
+                observed_counts={t: (hist - 1).astype(int).tolist() for t, hist in observed.items()},
                 miss_counts={t: (hist - 1).astype(int).tolist() for t, hist in counts.items()})
 
 
 def predict(pools, calibration, view):
     """仅接收公开特征。返回构筑列表和各对照的分布，最后一项总是未知构筑。"""
     weights = dict(prior=(0., 0.), raw=(1., 1.), **calibration["weights"])
+    weights["observed"] = weights["joint"]
     pool = pools.get(view.hero)
     if pool is None:
         return [], {name: np.ones(1) for name in weights}
@@ -155,6 +188,8 @@ def predict(pools, calibration, view):
         other = OTHER_PRIOR
         if name in ("plays", "joint") and view.played:
             other = calibration["other"][view.turns][miss.min()]
+        if name == "observed" and view.played:
+            other = calibration["observed_other"][view.turns][pool.unexplained(view).min()]
         logits = pool.prior + a * play + b * action
         p = np.exp(logits - logits.max())
         result[name] = np.append((1 - other) * p / p.sum(), other)

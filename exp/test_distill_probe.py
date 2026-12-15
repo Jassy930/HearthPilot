@@ -9,6 +9,7 @@ from distill_probe import DistillProbe, groups, scores, value_metrics
 from decision_probe import public_batch
 from test_distill_resume import tiny
 from test_train_distill import VOCAB, game
+from v4_table import rows
 import train_autostone as auto
 
 
@@ -65,6 +66,70 @@ def test_full_report_uses_acting_deck_and_distinct_value_phases():
     assert "class_ROGUE" not in report["segments"]
     assert report["segments"]["deck_0_5"]["top3"] == 1.
     assert {k: r["rows"] for k, r in report["values"].items()} == {"decision": 1, "eot": 1, "opening": 1}
+
+
+def test_single_pass_can_pair_each_student_with_its_parent():
+    models = {name: (tiny(5, i).eval(), VOCAB, {}) for i, name in enumerate(("collector", "C", "D", "E"))}
+    probe = DistillProbe(models, references=[("C", "collector"), ("E", "D")])
+    for seed in (1, 2):
+        probe.add(dict(game(), Seed=seed))
+    scores = probe.report()["models"]
+    for model, base in (("C", "collector"), ("D", "C"), ("E", "D")):
+        delta = scores[model]["kl"] - scores[base]["kl"]
+        diff = scores[model]["delta_kl_vs_" + base]
+        assert diff["ci95"] == pytest.approx([delta, delta])
+        for key in ("type", "source", "target", "branch"):
+            part = scores[model][key] - scores[base][key]
+            assert diff[key]["ci95"] == pytest.approx([part, part])
+    assert "delta_kl_vs_C" not in scores["E"]
+    for refs in ([("E", "E")], [("E", "X")], [("X", "C")], [("collector", "C")], [("E", "D"), ("E", "C")]):
+        with pytest.raises(ValueError, match="paired KL"):
+            DistillProbe(models, references=refs)
+
+
+def test_public_tables_keep_splits_paired_deltas_and_empty_buckets():
+    models = {name: (tiny(5, i + 1).eval(), VOCAB, {}) for i, name in enumerate(("collector", "B", "D"))}
+    pool = {"mine": SimpleNamespace(hero_class="MAGE"), "other": SimpleNamespace(hero_class="ROGUE")}
+    probe = DistillProbe(models, pool, mask_hand_age=True)
+    probe.add(game())
+    with pytest.raises(ValueError, match="two seats"):
+        list(rows({"validation": probe.report()}))
+    probe.add(dict(game(), Seat=1, Winner=2))
+    data = probe.report()
+    report = {"validation": data, "holdout": deepcopy(data)}
+    table = list(rows(report))
+    assert len(table) == 6 and table[2]["split"] == "validation" and table[-1]["split"] == "holdout"
+    assert table[2]["reference"] == "B" and table[2]["ci95_low"] is None
+    assert table[2]["delta"] == pytest.approx(table[2]["kl"] - table[1]["kl"])
+    assert table[2]["actions_8_plus_kl"] is None and table[2]["eot_rows"] == 0
+    assert {r["segment"] for r in rows(report, True)} >= {"class_MAGE", "class_ROGUE"}
+    data["models"]["B"]["segments"]["actions_2"]["rows"] += 1
+    with pytest.raises(ValueError, match="incomplete partition"):
+        list(rows(report))
+
+
+def test_complex_kl_uses_only_seeds_with_complex_decisions():
+    models = {name: (tiny(5, i).eval(), VOCAB, {}) for i, name in enumerate(("collector", "C", "D"))}
+    pool = {k: SimpleNamespace(hero_class="MAGE") for k in ("mine", "other")}
+    probe = DistillProbe(models, pool, mask_hand_age=True)
+    for seed in (10, 20, 30):
+        for seat in (1, 2):
+            g = dict(game(), Seed=seed, Seat=seat)
+            if seed == 30:
+                step = g["Steps"][0]
+                for key in ("Actions", "SearchVisits", "SearchQ"):
+                    step[key] *= 4
+            probe.add(g)
+    result = probe.report()
+    table = list(rows({"validation": result}))
+    assert table[-1]["actions_8_plus_rows"] == 2
+    assert table[-1]["actions_8_plus_seeds"] == 1
+    assert table[-1]["actions_8_plus_ci95_low"] is None
+    assert table[-1]["actions_8_plus_delta"] == pytest.approx(
+        table[-1]["actions_8_plus_kl"] - table[-2]["actions_8_plus_kl"])
+    result["models"]["D"]["delta_kl_vs_C"]["source"]["mean"] += .5
+    with pytest.raises(ValueError, match="source"):
+        list(rows({"validation": result}))
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")

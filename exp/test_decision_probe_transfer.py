@@ -34,10 +34,10 @@ def rollout():
     return g
 
 
-def models():
+def models(history="public_counts"):
     prior = tiny(5, 1).eval()
     prior.pol_head2.weight.detach().zero_()
-    student = tiny(5, 2, True, public_history="public_counts", action_head="flat").eval()
+    student = tiny(5, 2, True, public_history=history, action_head="flat").eval()
     swapped = deepcopy(student)
     vocab = dict(VOCAB, b=3, c=2)
     for table in (swapped.sem_emb, swapped.card_delta.weight.detach()):
@@ -47,9 +47,12 @@ def models():
                 cold=(swapped, vocab, {"mine": ((3, 2, 0, 1),), "other": ((2, 1, 0, 1),)}))
 
 
-def test_separate_vocabularies_same_policy_and_search_corrections():
-    spec = models()
-    probe = TransferProbe(spec, {"mine"})
+@pytest.mark.parametrize("history", ["public_counts", "recent", "turns", "decay"])
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA unavailable"))])
+def test_separate_vocabularies_same_policy_and_search_corrections(history, device):
+    spec = models(history)
+    probe = TransferProbe(spec, {"mine"}, device)
     probe.add(rollout())
     probe.add(dict(rollout(), Seed=3))
     results = probe.report()["models"]
@@ -65,8 +68,9 @@ def test_separate_vocabularies_same_policy_and_search_corrections():
         assert sum(part[k] for k in ("type", "source", "target", "branch")) == pytest.approx(part["kl"])
 
 
-def test_private_labels_and_excluded_events_do_not_change_any_score():
-    spec = models()
+@pytest.mark.parametrize("history", ["public_counts", "recent", "turns", "decay"])
+def test_private_labels_and_excluded_events_do_not_change_any_score(history):
+    spec = models(history)
     g = rollout()
     ref = TransferProbe(spec, {"mine"})
     ref.add(g)

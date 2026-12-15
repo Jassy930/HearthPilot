@@ -460,6 +460,12 @@ namespace SabberStoneCore.Tasks.SimpleTasks
 					centre = source as Minion;
 					break;
 				case EntityType.TARGET:
+					// A repeated spell can lose its locked target before the next cast.
+					if (target == null)
+					{
+						stack.Playables = Array.Empty<Minion>();
+						return TaskState.COMPLETE;
+					}
 					centre = target as Minion;
 					break;
 				case EntityType.EVENT_SOURCE:

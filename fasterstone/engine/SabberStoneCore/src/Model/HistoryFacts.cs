@@ -860,7 +860,8 @@ namespace SabberStoneCore.Model
 						? _definitions.Contains(card.Definition) && (livePlay || card.EntityId==0 && _projected || card.EntityId>0 && game.IdEntityDic.ContainsKey(card.EntityId)) && cards.TryGetValue(card.Definition,out var definition) && card.CardType==definition.Type && card.SpellSchool==definition[GameTag.SPELL_SCHOOL] && card.Races.SequenceEqual(definition.Races) && (_projected || livePlay || card.OriginKnown && card.StartedInDeck==(_initial.TryGetValue(card.EntityId,out int owner) && owner==card.ControllerId))
 						: _projected && !card.OriginKnown && card.CardType==CardType.SPELL && card.SpellSchool==0 && card.Races.Count==0 &&
 							(card.ControllerId!=_projectionOwner && card.EntityId==0 && (card is CardPlayedFact || card is SpellCastFact || card is CardTransferredFact)
-								|| card is CardTransferredFact && card.EntityId>0 && game.IdEntityDic.TryGetValue(card.EntityId,out var slot) && slot is Entities.Unknown));
+								|| card is CardDiscardedFact && card.EntityId==0
+								|| (card is CardTransferredFact || card is CardDiscardedFact) && card.EntityId>0 && game.IdEntityDic.TryGetValue(card.EntityId,out var slot) && slot is Entities.Unknown));
 				}
 				if(f is TurnStartedFact turn) { turns.TryGetValue(turn.ControllerId,out int n); Require(turn.Turn>lastTurn && turn.TurnsTaken==n+1); turns[turn.ControllerId]=n+1; lastTurn=turn.Turn; active=turn.ControllerId; }
 				else if(f is CardPlayedFact play) { Require(play.HandCount>=0 && play.HandPosition>=-1 && play.HandPosition<Math.Max(1,play.HandCount) && play.PaidCost>=0 && play.PlayId>0 && play.PlayId<=play.Sequence); plays.Add(play.PlayId,play); }

@@ -1,0 +1,518 @@
+"""复用公开输入和推迟留出计分均不应改变训练目标与权重。"""
+
+from dataclasses import replace
+import json
+from pathlib import Path
+import random
+import sys
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+import torch
+
+import train_autostone as auto
+import train_distill as distill
+import distill_data
+import random_selfplay
+from distill_curve import curves, read_run
+from distill_data import prepare_data, write_export_example
+from test_distill_resume import tiny
+from test_train_distill import VOCAB
+from test_train_hand_age import sample, write_games
+from test_v4 import DECKS
+
+
+@pytest.mark.parametrize("case", [
+    "base", "deck", "public", "legacy_counts", "hand_age", "eot", "private", "mixed"])
+@torch.no_grad()
+def test_single_collector_reuses_only_equivalent_public_inputs(case):
+    args = SimpleNamespace(device="cpu", bf16=False, decks=DECKS, in_turn_vf_weight=.25, turn0_weight=1.5,
+                           gumbel_cvisit=10., gumbel_cscale=.5, q_norm="none", q_norm_eps=.01)
+    games = [sample(1.), sample(.25)]
+    for g in games:
+        g["EventsSeat1"][0]["EventType"] = 12
+    games[1]["Steps"].pop()
+    student = tiny(5, 42, case != "base", mask_hand_age=case != "hand_age", token_init="both",
+                   public_history="counts" if case == "base" else "public_counts").config
+    prior = tiny(5, 43, case in ("legacy_counts", "public"), mask_hand_age=True,
+                 public_history="recent" if case == "public" else "counts").eval()
+    if case == "eot":
+        prior.config = replace(prior.config, eot_mask_version=2)
+    inputs, targets = auto.trajectory_batch(games, VOCAB, "cpu", args, config=student, privileged=case == "private")
+    models = {0: prior, 1: tiny(5, 44, mask_hand_age=True).eval()}
+    keys = [0, int(case == "mixed")]
+    parts = [[g] for g in games] if case == "mixed" else [games]
+    outputs = []
+    for i, part in enumerate(parts):
+        raw, _ = auto.trajectory_batch(part, VOCAB, "cpu", args, config=models[i].config)
+        outputs.append(models[i].forward_game_trajectory(*raw))
+    expected = {k: torch.cat([out[k] for out in outputs]) for k in ("value_logit", "policy_logits")}
+    with patch.object(auto, "trajectory_batch", wraps=auto.trajectory_batch) as pack:
+        actual = auto.collector_rollout_outputs(games, keys, models, inputs, targets, VOCAB, args, student)
+    assert pack.call_count == (0 if case in ("base", "deck", "public") else len(parts))
+    for key in expected:
+        torch.testing.assert_close(actual[key], expected[key], rtol=0, atol=0)
+
+    def target(out):
+        return auto.search_policy_target(out, inputs[0], targets, targets["has_search_q"], args)
+
+    torch.testing.assert_close(target(actual), target(expected), rtol=0, atol=0)
+
+
+@pytest.fixture
+def held(tmp_path):
+    held = tmp_path / "held.json"
+    held.write_text("[2, 20]")
+    with (tmp_path / "rollout-0.jsonl").open("w") as stream:
+        for seed in (1, 2, 3, 5, 10, 20):
+            for seat in (1, 2):
+                g = dict(sample(1.), Seed=seed, Seat=seat)
+                g["Steps"][0]["State"]["Dense128"][0] = seed
+                print(json.dumps(g), file=stream)
+    return held
+
+
+@pytest.mark.parametrize("seed", [1, 10, 2, 20])
+@pytest.mark.parametrize("location", ["same", "shard", "directory"])
+@pytest.mark.parametrize("mode", ["fit", "keep", "evaluate"])
+def test_duplicate_games_rejected_before_split(tmp_path, held, seed, location, mode):
+    dirs = [tmp_path]
+    if location == "directory":
+        dirs.append(tmp_path / "other")
+        dirs[-1].mkdir()
+    path = dirs[-1] / ("sibling-1.jsonl" if location == "shard" else "rollout-0.jsonl")
+    with path.open("a") as stream:
+        print(json.dumps(dict(sample(.5), Seed=seed, Seat=2, GroupId=0, Winner=0)), file=stream)
+    index = tmp_path / "data.pt"
+    stats = SimpleNamespace(config=auto.AutoConfig(), dense_mean=torch.zeros(128), dense_std=torch.ones(128))
+    for target in (index, None):
+        args = SimpleNamespace(offline_dirs=dirs, data_index=target, holdout_seeds=held, evaluate=mode == "evaluate")
+        with pytest.raises(ValueError, match=rf"Duplicate training game \({seed}, 2, 0\)"):
+            prepare_data(args, stats, keep_stats=mode == "keep")
+        assert not index.exists()
+
+
+def test_no_index_preserves_groups_priors_and_statistics(tmp_path, held):
+    with (tmp_path / "sibling-1.jsonl").open("w") as stream:
+        for group, winner in ((0, -1), (1, 1)):
+            print(json.dumps(dict(sample(.5), Seed=1, Seat=2, GroupId=group, Winner=winner)), file=stream)
+    prior = tmp_path / "collector.pt"
+    index = tmp_path / "data.pt"
+    args = SimpleNamespace(offline_dirs=[tmp_path], data_index=index, holdout_seeds=held, evaluate=None,
+                           offline_pairs=[(tmp_path, prior)] * 2)
+    stats = SimpleNamespace(config=auto.AutoConfig(), dense_mean=torch.full((128,), -1.), dense_std=torch.ones(128))
+    direct = auto.index_offline_games(args.offline_pairs)
+    scanned = prepare_data(args, stats, keep_stats=True)
+    assert scanned[:3] == auto.split_holdout(*direct, {2, 20})
+    assert list(map(len, scanned[:3])) == [7, 2, 4]
+    assert all(e.prior_key == prior.resolve() for split in scanned[:3] for e in split)
+    assert stats.dense_mean.eq(-1).all() and not index.exists()
+    args.data_index = None
+    args.evaluate = True
+    assert prepare_data(args, stats) == scanned and stats.dense_mean.eq(-1).all()
+    args.evaluate = False
+    args.offline_pairs = None
+    fitted = prepare_data(args, stats)
+    mean, std = stats.dense_mean.clone(), stats.dense_std.clone()
+    args.data_index = index
+    assert prepare_data(args, stats) == fitted
+    assert torch.equal(mean, stats.dense_mean) and torch.equal(std, stats.dense_std)
+    args.offline_pairs = [(tmp_path, prior)]
+    stats.dense_mean.fill_(-1)
+    with patch.object(auto, "indexed_games", side_effect=AssertionError("unexpected scan")):
+        assert prepare_data(args, stats, keep_stats=True) == scanned
+    assert stats.dense_mean.eq(-1).all()
+
+
+def test_export_examples_skip_held_validation_and_private_labels(tmp_path, held):
+    plan = dict(Decks=[dict(Label=name, Code=name) for name in ("mine", "other", "held")])
+    (tmp_path / "plan.json").write_text(json.dumps(plan))
+    shard = tmp_path / "rollout-0.jsonl"
+    games = list(auto.read_games([shard]))
+    for game in games:
+        game["Steps"][0].update(OppHandIds=["private"], OppDeckCounts=["private"])
+    shard.write_text("".join(json.dumps(g) + "\n" for g in games))
+    args = SimpleNamespace(offline_dirs=[tmp_path], data_index=tmp_path / "data.pt", holdout_seeds=held, evaluate=None)
+    train, val, blind, source = prepare_data(args, tiny(5, 42))
+    out = tmp_path / "examples"
+    reserved = set(source["held"])
+    with pytest.raises(ValueError, match="eight"):
+        write_export_example(out, train[:1], reserved)
+    write_export_example(out, train, reserved)
+    sample_path = out / "sample.jsonl"
+    assert [g["Seed"] for g in auto.read_games([sample_path])] == [1, 1, 3, 3, 5, 5]
+    assert "private" not in sample_path.read_text() and "held" not in (out / "plan.json").read_text()
+    with pytest.raises(FileExistsError):
+        write_export_example(out, train, reserved)
+    for entry in (blind[0], val[0]):
+        with pytest.raises(ValueError, match="Non-training"):
+            write_export_example(out, [entry], reserved)
+        with pytest.raises(ValueError, match="offset"):
+            write_export_example(out, [train[0]._replace(offset=entry.offset)], reserved)
+
+
+@pytest.mark.parametrize("mode", ["exit", "distill"])
+def test_deferred_games_do_not_reach_training_or_validation(tmp_path, held, mode, capsys):
+    ckpt, index = tmp_path / "teacher.pt", tmp_path / "data.pt"
+    model = tiny(5, 43, mask_hand_age=True)
+    model.dense_mean.fill_(.75)
+    auto.save_checkpoint(ckpt, model, VOCAB)
+    data = SimpleNamespace(offline_dirs=[tmp_path], data_index=index, holdout_seeds=held, evaluate=None)
+    train, val, test, _ = prepare_data(data, model)
+    assert [[e.seed for e in part] for part in (train, val, test)] == [[1, 1, 3, 3, 5, 5], [10, 10], [2, 2, 20, 20]]
+    assert model.dense_mean[0] == 3.
+    common = ["--device", "cpu", "--seed", "42", "--batch-games", "4", "--mask-hand-age",
+              "--offline-dirs", str(tmp_path), "--holdout-seeds", str(held), "--data-index", str(index)]
+    teacher = ["--collector", str(ckpt)]
+
+    def fit(name, *options):
+        if mode == "exit":
+            argv = ["exit", "--init", str(ckpt), "--update-epochs", "1", "--no-omniscient-critic"]
+        else:
+            argv = [*teacher, "--student", "base", "--epochs", "2"]
+        with (patch.object(sys, "argv", ["train", *argv, *common, "--out", str(tmp_path / name), *options]),
+              patch.object(distill, "random_model", tiny)):
+            (auto if mode == "exit" else distill).main()
+
+    fit("control")
+    original = auto.load_indexed_games
+
+    def masked(entries):
+        assert not any(entry.seed in (2, 20) for entry in entries)
+        return original(entries)
+
+    with patch.object(auto, "load_indexed_games", masked):
+        if mode == "exit":
+            fit("blind", "--defer-holdout")
+        else:
+            fit("blind", "--defer-holdout", "--max-updates", "1")
+            with pytest.raises(ValueError, match="Resume requires"):
+                fit("blind", "--resume")
+            fit("blind", "--defer-holdout", "--resume", "--save-every", "3")
+            result = curves({k: read_run(tmp_path / k) for k in ("control", "blind")})
+            assert all("holdout" not in row for p in result["points"] for row in p["models"].values())
+    ref, actual = (auto.load_checkpoint(tmp_path / k / "final.pt", "cpu")[0] for k in ("control", "blind"))
+    assert actual.dense_mean[0] == (.75 if mode == "exit" else 3.)
+    torch.testing.assert_close(ref.state_dict(), actual.state_dict(), rtol=0, atol=0)
+    log = "exit-log.jsonl" if mode == "exit" else "metrics.jsonl"
+    for row in (tmp_path / "blind" / log).read_text().splitlines():
+        metrics = json.loads(row)
+        assert metrics["defer_holdout"] and metrics["holdout_games"] == 4
+        assert {k for k in metrics if k.startswith("holdout_")} == {"holdout_games"}
+    capsys.readouterr()
+    with patch.object(sys, "argv", ["test", *teacher, *common, "--evaluate", str(tmp_path / "blind/final.pt")]):
+        distill.main()
+    expected = json.loads((tmp_path / "control" / log).read_text().splitlines()[-1])
+    assert json.loads(capsys.readouterr().out)["holdout_policy_kl"] == expected["holdout_policy_kl"]
+
+
+def test_resume_repairs_last_metrics_without_repeating_update(tmp_path):
+    out, ckpt = tmp_path / "fit", tmp_path / "teacher.pt"
+    metrics = out / "metrics.jsonl"
+    data = write_games(tmp_path / "games", 0.).parent
+    auto.save_checkpoint(ckpt, tiny(5, 43), VOCAB)
+    argv = ["train", "--student", "base", "--collector", str(ckpt), "--offline-dirs", str(data), "--out", str(out)]
+    original = Path.replace
+
+    def interrupt(path, target):
+        if target == metrics and metrics.exists():
+            raise InterruptedError
+        return original(path, target)
+
+    with patch.object(distill, "random_model", tiny):
+        with patch.object(sys, "argv", argv), patch.object(Path, "replace", interrupt), pytest.raises(InterruptedError):
+            distill.main()
+        assert not (out / "final.pt").exists()
+        history = read_run(out)[1]
+        assert len(history) == 2 and len(metrics.read_text().splitlines()) == 1
+        with patch.object(sys, "argv", [*argv, "--resume"]), patch.object(distill, "update", side_effect=AssertionError):
+            distill.main()
+    assert (out / "final.pt").is_file()
+    assert list(map(json.loads, metrics.read_text().splitlines())) == history
+
+
+def test_value_ft_excludes_both_seats_from_updates_and_selection(tmp_path, held):
+    init, out = tmp_path / "teacher.pt", tmp_path / "value"
+    auto.save_checkpoint(init, tiny(5, 43), VOCAB)
+    argv = ["train", "value-ft", "--device", "cpu", "--init", str(init), "--data-dirs", str(tmp_path), "--out", str(out),
+            "--epochs", "1", "--freeze-trunk", "--no-omniscient-critic", "--mask-hand-age",
+            "--holdout-seeds", str(held)]
+    read = auto.load_indexed_games
+    seen = []
+
+    def record(entries):
+        seen.extend(e.seed for e in entries)
+        return read(entries)
+
+    with patch.object(sys, "argv", argv), patch.object(auto, "load_indexed_games", record):
+        auto.main()
+    assert sorted(seen) == [1, 1, 3, 3, 5, 5, 10, 10, 10, 10]
+    row = json.loads((out / "value-ft-log.jsonl").read_text())
+    assert [row[k] for k in ("train_games", "val_games", "holdout_games")] == [6, 2, 4]
+    assert row["post_val_policy_kl"] == 0
+    held.write_text("[10,20]")
+    with patch.object(sys, "argv", argv), pytest.raises(ValueError, match="after holdout"):
+        auto.main()
+
+
+@pytest.mark.parametrize("head", ["query", "flat"])
+def test_value_ft_loads_multideck_shards_and_freezes_all_policy_parameters(tmp_path, head):
+    train = write_games(tmp_path / "train", .1)
+    val = write_games(tmp_path / "val", .2)
+    init, out = tmp_path / "v4.pt", tmp_path / "fit"
+    model = tiny(5, 42, True, public_history="recent", action_head=head, combat_bias=head == "flat")
+    auto.save_checkpoint(init, model, VOCAB)
+    argv = ["train", "value-ft", "--device", "cpu", "--init", str(init), "--out", str(out),
+            "--data-dirs", str(train.parent), "--val-dirs", str(val), "--epochs", "1",
+            "--freeze-policy-delta", "--mask-hand-age", "--no-omniscient-critic"]
+    with patch.object(sys, "argv", argv), patch("multideck.load_decks", return_value=DECKS) as load:
+        auto.main()
+    assert set(load.call_args.args[0]) == {train.parent, val.parent}
+    fitted, _ = auto.load_checkpoint(out / "final.pt", "cpu")
+    assert fitted.config.mask_hand_age and fitted.config.public_history == "recent"
+    for key, before in model.named_parameters():
+        if key.startswith(("pol_", "delta_")) or key == "combat_bias":
+            assert torch.equal(before, fitted.get_parameter(key)), key
+    assert not torch.equal(model.value_head[-1].weight, fitted.value_head[-1].weight)
+
+
+@pytest.fixture
+def zstd():
+    try:
+        from compression import zstd
+    except ImportError:
+        zstd = pytest.importorskip("backports.zstd")
+    return zstd
+
+
+def test_cold_start_checks_raw_states_before_network_masking():
+    g = sample(0.)
+    for row in g["Steps"]:
+        row.pop("OppHandIds")
+        row["OppDeckCounts"] = None
+    random_selfplay.check_public_game(g)
+    for key in ("OppHandIds", "OppDeckCounts"):
+        g["Steps"][1][key] = []
+        with pytest.raises(ValueError, match="private labels"):
+            random_selfplay.check_public_game(g)
+        del g["Steps"][1][key]
+    for key in ("Turn0Samples", "EotSamples", "Steps"):
+        row = g[key][-1]
+        row["State"] = dict(row["State"], Dense128=[0.] * 128)
+        row["State"]["Dense128"][88] = 1
+        with pytest.raises(ValueError, match=key):
+            random_selfplay.check_public_game(g)
+        row["State"]["Dense128"][88] = 0
+
+
+def test_parallel_index_chunks_keep_physical_offsets_and_moments(tmp_path, zstd):
+    n = distill_data.INDEX_CHUNK
+    held = tmp_path / "held.json"
+    held.write_text(json.dumps([n + 2, 2 * n + 1]))
+    for part, ext in enumerate((".jsonl", ".jsonl.zst")):
+        path = tmp_path / f"rollout-{part}{ext}"
+        offsets = []
+        with path.open("wb") as f:
+            for i in range(n * 2 + part):
+                if i % n == 0:
+                    offsets.append(f.tell())
+                seed = 2 * n * part + i + 1
+                row = dict(State=dict(Dense128=[seed / 13.] * 128))
+                g = dict(Seed=seed, Seat=1, Winner=-1 if i == n else 1, Steps=[row], EotSamples=[row])
+                line = b" " if i == n - 1 else json.dumps(g).encode()
+                if i != n * 2 + part - 1:
+                    line += b"\n"
+                f.write(zstd.compress(line) if part else line)
+        assert list(distill_data._index_chunks(path)) == [(path, off, n) for off in offsets]
+
+    def build(workers):
+        stats = SimpleNamespace(config=auto.AutoConfig(mask_hand_age=True, mask_eot_dead_features=True,
+                                                       eot_mask_version=3),
+                                dense_mean=torch.zeros(128), dense_std=torch.ones(128))
+        args = SimpleNamespace(offline_dirs=[tmp_path], data_index=tmp_path / f"{workers}.pt",
+                               holdout_seeds=held, evaluate=None)
+        return (prepare_data(args, stats, index_workers=workers), stats.dense_mean, stats.dense_std)
+
+    split, mean, std = build(0)
+    parallel, other_mean, other_std = build(2)
+    assert parallel == split and torch.equal(mean, other_mean) and torch.equal(std, other_std)
+    assert [g.seed for g in split[2]] == [n + 2, 2 * n + 1]
+    assert sum(map(len, split[:3])) == 4 * n - 3
+
+
+def test_zstd_index_reports_original_frame_error_and_offset(tmp_path, zstd):
+    path = tmp_path / "rollout-0.jsonl.zst"
+    config = auto.AutoConfig()
+    args = SimpleNamespace(offline_dirs=[tmp_path], data_index=tmp_path / "index.pt", holdout_seeds=None,
+                           evaluate=None)
+    model = SimpleNamespace(config=config, dense_mean=torch.zeros(128), dense_std=torch.ones(128))
+    n = distill_data.INDEX_CHUNK
+    lines = [(json.dumps(dict(Seed=i, Seat=1, Winner=1)) + "\n").encode() for i in range(n + 2)]
+    prefix = b"".join(map(zstd.compress, lines[:n]))
+    multi = zstd.compress(lines[n] + lines[n + 1])
+    bad_line = f"Expected one JSONL record per zstd frame at {len(prefix)}"
+    for data, error in (
+        (b"", "Empty zstd shard"),
+        (multi, "Expected one JSONL record per zstd frame at 0"),
+        (prefix + multi, bad_line),
+        (prefix + multi + b"x", bad_line),
+        (prefix + zstd.compress(lines[n].rstrip()) + zstd.compress(lines[n + 1]), bad_line),
+        (prefix + zstd.compress(lines[n])[:-1], f"Truncated zstd frame at {len(prefix)}"),
+    ):
+        path.write_bytes(data)
+        with pytest.raises(ValueError, match=error):
+            prepare_data(args, model, index_workers=0)
+        with pytest.raises(ValueError, match=error):
+            for chunk in distill_data._index_chunks(path):
+                distill_data._index_chunk(chunk, config=config, held=set())
+        assert not args.data_index.exists()
+
+
+def test_auxiliary_bc_reads_only_selected_records_in_original_order(tmp_path, zstd):
+    games = [dict(sample(.1), Seed=s, Seat=seat) for s in (1, 2, 10, 11, 20, 25) for seat in (1, 2)]
+    games[6]["Steps"] = []
+    games[7]["Winner"] = -1
+    lines = [(json.dumps(g) + "\n").encode() for g in games]
+    (tmp_path / "rollout-0.jsonl").write_bytes(b"".join(lines[:3]))
+    (tmp_path / "rollout-1.jsonl.zst").write_bytes(b"".join(map(zstd.compress, lines[3:])))
+    args = SimpleNamespace(bc_aux_weight=.1, bc_aux_dirs=[tmp_path])
+    with patch.object(auto, "load_indexed_games", wraps=auto.load_indexed_games) as read:
+        expert = auto.load_online_expert(args, excluded={2})
+        read.assert_not_called()
+        assert len(expert) == 4
+        expected = games[:2] + games[-2:]
+        rng, old = random.Random(42), random.Random(42)
+        for _ in range(16):
+            assert rng.choice(expert) == old.choice(expected)
+        assert rng.getstate() == old.getstate()
+        assert read.call_count == 16 and all(len(c.args[0]) == 1 for c in read.call_args_list)
+    assert list(auto.load_online_expert(args)) == games[:6] + games[-2:]
+
+
+def test_offline_exit_excludes_validation_and_held_seeds_from_auxiliary_bc(tmp_path, held):
+    ckpt = tmp_path / "teacher.pt"
+    auto.save_checkpoint(ckpt, tiny(5, 42), VOCAB)
+    argv = ["train", "exit", "--device", "cpu", "--init", str(ckpt), "--out", str(tmp_path / "fit"),
+            "--offline-dirs", str(tmp_path), "--bc-aux-dirs", str(tmp_path), "--bc-aux-weight", ".1",
+            "--holdout-seeds", str(held), "--defer-holdout", "--update-epochs", "1", "--no-omniscient-critic",
+            "--save-every", "1"]
+    load = auto.load_online_expert
+
+    def checked(*args, **kwargs):
+        games = load(*args, **kwargs)
+        assert sorted(g["Seed"] for g in games) == [1, 1, 3, 3, 5, 5]
+        return games
+
+    with patch.object(sys, "argv", argv), patch.object(auto, "load_online_expert", checked):
+        auto.main()
+    checkpoint = tmp_path / "fit/resume.pt"
+    with patch.object(sys, "argv", argv[:-2]), patch.object(auto, "train_exit_offline") as run:
+        with pytest.raises(SystemExit):
+            auto.main()
+        run.assert_not_called()
+    saved = torch.load(checkpoint, weights_only=True)
+    settings = json.loads(saved["settings"])
+    assert settings["options"].pop("exclude_eval_from_bc")
+    saved["settings"] = json.dumps(settings, sort_keys=True)
+    torch.save(saved, checkpoint)
+    with patch.object(sys, "argv", [*argv, "--resume"]), pytest.raises(ValueError, match="Resume requires"):
+        auto.main()
+
+
+def test_external_auxiliary_games_cannot_reintroduce_a_reserved_deck(tmp_path, held):
+    ckpt = tmp_path / "student.pt"
+    auto.save_checkpoint(ckpt, tiny(5, 42), VOCAB)
+    external = tmp_path / "other.jsonl"
+    external.write_text("".join(json.dumps(dict(sample(.3), Seed=i)) + "\n" for i in (30, 31)))
+    argv = ["train", "exit", "--device", "cpu", "--init", str(ckpt), "--out", str(tmp_path / "fit"),
+            "--offline-dirs", str(tmp_path), "--bc-aux-dirs", str(external), "--bc-aux-weight", ".1",
+            "--holdout-seeds", str(held), "--defer-holdout", "--update-epochs", "1", "--no-omniscient-critic"]
+    with patch.object(sys, "argv", argv), pytest.raises(ValueError, match="training shards"):
+        auto.main()
+    args = SimpleNamespace(bc_aux_weight=.1, bc_aux_dirs=[external])
+    assert [g["Seed"] for g in auto.load_online_expert(args, excluded={10})] == [31]
+    assert [g["Seed"] for g in auto.load_online_expert(args)] == [30, 31]
+
+
+def test_offline_exit_keeps_each_recorded_collector_with_a_shared_index(tmp_path):
+    dirs = [write_games(tmp_path / name, age).parent for name, age in (("one", .1), ("two", .2))]
+    second = dirs[1] / "rollout-0.jsonl"
+    games = [dict(g, Seed=g["Seed"] + 100) for g in auto.read_games([second])]
+    second.write_text("".join(json.dumps(g) + "\n" for g in games))
+    priors = [d / "collector.pt" for d in dirs]
+    init, index = tmp_path / "student.pt", tmp_path / "data.pt"
+    for i, path in enumerate([init, *priors]):
+        auto.save_checkpoint(path, tiny(5, i), VOCAB)
+    args = SimpleNamespace(offline_dirs=dirs, data_index=index, holdout_seeds=None, evaluate=None)
+    prepare_data(args, tiny(5, 0))
+    argv = ["train", "exit", "--device", "cpu", "--init", str(init), "--out", str(tmp_path / "out"),
+            "--seed", "5", "--dry-run-target-kl"]
+    pairs = ["--offline-pairs", *(f"{d}={p}" for d, p in zip(dirs, priors))]
+    with patch.object(auto, "dry_run_target_kl", return_value={}) as probe:
+        for options in ([], ["--data-index", str(index)]):
+            with patch.object(sys, "argv", [*argv, *options, *pairs]):
+                auto.main()
+            entries, references, *_ = probe.call_args.args
+            assert set(references) == set(priors)
+            assert {e.seed: e.prior_key for e in entries} == {10: priors[0], 20: priors[0],
+                                                              110: priors[1], 120: priors[1]}
+            for source in (["--offline-dirs", *map(str, dirs)], [*pairs[:2], f"{dirs[1]}={priors[0]}"]):
+                with patch.object(sys, "argv", [*argv, *options, *source]), pytest.raises(ValueError, match="collector.pt"):
+                    auto.main()
+
+
+@pytest.mark.parametrize("record", ["collector.pt", "random.pt"])
+def test_training_and_probes_refuse_another_rounds_prior(tmp_path, record):
+    import decision_probe
+
+    prior = tmp_path / "other.pt"
+    prior.write_bytes(b"first-round")
+    (tmp_path / record).write_bytes(b"other-round")
+    common = ["--collector", str(prior), "--offline-dirs", str(tmp_path)]
+    for mode in (["--student", "base", "--out", str(tmp_path / "fit")], ["--evaluate", str(prior)]):
+        with (patch.object(sys, "argv", ["distill", *common, *mode]),
+              patch.object(auto, "load_checkpoint", side_effect=AssertionError("loaded mismatched prior")),
+              pytest.raises(ValueError, match=record)):
+            distill.main()
+    args = SimpleNamespace(offline_dirs=[tmp_path], collector=prior, holdout_seeds=None, per_dir=1, model=[])
+    with pytest.raises(ValueError, match=record):
+        decision_probe.run(args)
+    copy = tmp_path / "copy.pt"
+    copy.write_bytes((tmp_path / record).read_bytes())
+    auto.check_collector(tmp_path, copy)
+    with pytest.raises(ValueError, match="this round"):
+        auto.check_collector(tmp_path, copy, self_update=True)
+
+
+@pytest.mark.parametrize("role", ["learner", "collector", "anchor", "self"])
+def test_offline_exit_multideck_roles(tmp_path, role):
+    folder = write_games(tmp_path / "games", .8).parent
+    base, deck = tmp_path / "base.pt", tmp_path / "deck.pt"
+    auto.save_checkpoint(base, tiny(5, 2), VOCAB)
+    auto.save_checkpoint(deck, tiny(5, 3, True, public_history="recent", action_head="query"), VOCAB)
+    learner = deck if role in ("learner", "self") else base
+    collector = deck if role == "collector" else base
+    source = ["--offline-dirs", str(folder)] if role == "self" else ["--offline-pairs", f"{folder}={collector}"]
+    out = tmp_path / "fit"
+    argv = ["train", "exit", "--device", "cpu", "--init", str(learner), "--out", str(out),
+            "--anchor", str(deck if role == "anchor" else learner), "--no-omniscient-critic",
+            "--update-epochs", "1", "--mask-hand-age", *source]
+    with patch("multideck.load_decks", return_value=DECKS) as load:
+        if role == "collector":
+            with patch.object(sys, "argv", [*argv, "--dry-run-target-kl"]):
+                auto.main()
+        if role == "learner":
+            for flag in ("--eot-hist-consist-coef", "--v-mono-weight"):
+                with patch.object(sys, "argv", [*argv, flag, ".1"]), pytest.raises(ValueError, match="Deck context"):
+                    auto.main()
+        argv += ["--save-every", "1"]
+        with patch.object(sys, "argv", argv):
+            auto.main()
+        assert set(load.call_args.args[0]) == {folder}
+        with patch.object(sys, "argv", [*argv, "--resume"]), patch.object(auto, "online_update", side_effect=AssertionError):
+            auto.main()
+    student, _ = auto.load_checkpoint(out / "final.pt", "cpu")
+    start, _ = auto.load_checkpoint(learner, "cpu")
+    assert student.config.use_deck_context == (learner == deck)
+    assert not torch.equal(start.pol_head2.weight, student.pol_head2.weight)

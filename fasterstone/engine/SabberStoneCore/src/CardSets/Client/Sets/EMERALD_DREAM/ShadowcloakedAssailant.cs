@@ -14,7 +14,7 @@ namespace SabberStoneCore.CardSets.Client.Sets
         {
             card.Implemented = true;
             card.ExcludeFromLegacyRandomPools = true;
-            card.PoweredUpWhen(HasSharedCard);
+            PoweredUp.Register(card, HasSharedCard, readsHiddenCards: true);
             card.Power = new Power { PowerTask = new CustomTask((g, c, s, t, stack) => {
                 var matches = MatchingEnemies((IPlayable)s).ToArray();
                 if (matches.Length == 0) return;

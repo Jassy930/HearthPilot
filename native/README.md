@@ -91,6 +91,28 @@ uv run --active --with backports.zstd python exp/audit_training.py "$run" --popu
 
 这一步按 `sample.sh` 的种子范围读每个分片，同时复核 `checked.json`、训练标签、双方可见事件、手牌年龄、公开出牌与构筑后验。校验失败或 `privacy.violations` 非空时返回非零。`privacy.review` 另列需调查的样本，尤其要用 `exp/decision_probe_own_deck.py` 排查已知余牌超额。验证过程可以读取事后标签，模型输入禁止引用。复核耗时不计入采样。
 
+对本脚本的 K16/K64 采样，`other.at16` 和 `other.at64` 统计实际访问次数恰好等于两档预算的决策。其余有访问的决策中，少于 64 次且至少一个已访问动作的 Q 达到上限 12 时计入 `other.other_q12`。这与提前获胜相容，不能凭截断分数确认胜因。剩下的决策按种子、主座和从零开始的步号列入 `unusual_visits`，便于排查部分模拟路径中断。以上四类之和应等于 `search_steps`，零访问仍单列。诊断不改写轨迹或筛掉对局。
+
+当回合末余牌比下一条对座标签多时，可用同版本引擎复放原局。以下命令把含差异的对局各选一次。JSONL 含事后标签，只留在实验目录。若原采集指定了公开候选，应传入同一文件。
+
+```sh
+uv run --active --with backports.zstd python exp/decision_probe_own_deck.py "$run"/rollout-*.jsonl.zst \
+    --details "$run/review.csv" --replay "$run/review.jsonl"
+if test -s "$run/review.jsonl"; then
+    set -- matchups="$run/plan.json" in="$run/review.jsonl"
+    if test -f "$run/population.json"; then set -- "$@" population="$run/population.json"; fi
+    dotnet exp/bin/Release/net10.0/Experiment.dll autostone-replay-verify "$@"
+fi
+```
+
+复放要求完整双座自博弈记录。旧轨迹没有记录换牌动作，程序遍历合法组合，核对两座开局、逐步编码、合法动作次序、选择、可用标签、回合末、双方事件和终局。只有找到一致的路径，且每个回合末的已知数量都不超过复放局面的对应数量，才输出通过。`aliases` 统计需要按伪装前的可见卡号才能对齐的张数，同一张牌可能跨回合重复计数。复放不执行模型和搜索，不能用来证明搜索分数正确或唯一确定原换牌。
+
+诊断 `audit_training.py` 报告的 `unvisited` 时，按种子、主座和组号取出对应原局，传给同一命令并加 `verify_unvisited=1`。每个多动作步骤必须有完整的访问向量。对零访问步骤，按 Gumbel 的两个世界种子从当时的可见观察分别构建根，独立尝试每个合法首步。成功的 `PROBE` 行逐局给出根数和动作尝试总数，检查时应核对根数与审计结果一致。首个失败报告局号、步下标、世界和动作下标，从零起算。此项不运行神经网络、不复现后续选路，两个世界均检查也不表示采样器一定使用了第二世界。
+
+对 `unusual_visits` 中的原局使用 `verify_unusual=1`。程序按上述 K16/K64 口径从访问向量及 Q 分数重新定位待查步骤，逐局报告 `unusual`。同时传入 `verify_unvisited=1` 可以分别核对两类根数，`attempts` 为合计首步次数。原局、牌表、候选池必须与采集时相同。其他搜索预算不适用这项分类。
+
+采集和对战的标准错误流中，`GUMBEL_REJECT` 逐局报告 Gumbel 创建模拟世界或应用动作失败的次数，即使同一根的其他路径已找到赢法。按 `seed`、主座 `primary`、`group` 和对战方向定位。首个失败的 `actor` 是行动座，`cursor` 是该座事件数，`recorded` 是已记录的步骤数，仅在完整双座自博弈时等于待查步下标。动作的 `root` 和 `depth` 从零计，创建世界失败时均为 −1。该日志不进入训练输入，仅统计主搜索的这两个位置。旧包没有此日志，不能根据空日志推断零失败。
+
 ## 在现有训练和评测脚本里使用 C++
 
 Python 训练器、评测脚本、回合样本生成器和顾问桥接程序优先使用 `native/build/cpp/Experiment`。缺少该文件时沿用各脚本原有的 DLL 路径。可以用 `--worker` 显式指定原生程序或托管程序集。旧的 `lab.py`、`meta_driver.py`、`rerank_driver.py` 和 V7 PPO 仍使用参数名 `--dll`，同样支持这两种文件。只有传入 DLL 时才会启动 dotnet。旧的客户端配置若写死了 DLL，请删除 `--worker` 和对应路径，或改成相对于 `backend_cwd` 的原生程序路径。
@@ -144,6 +166,8 @@ make -C native check-offline
 
 模拟使用独立临时目录，失败时打印路径并保留对照文件。固定种子测试需要旧版随机池。仓库本地缺少该文件时，脚本通过 curl 从 [SoloStone 固定版本](https://github.com/KeyStarr/SoloStone/tree/8f586547d7b5050a39c3f19c9685c47c98913b07/tests/goldens/pools) 读取并校验 SHA-256。离线时可提前将脚本中指定的 XML 放在 `fasterstone/tests/goldens/pools/`。训练和采样都不需要下载这份历史文件。
 
+`check_offline.sh` 还会在 `exp/` 下对照两端的旧录制、对手手牌、兄弟分支、全库卡牌定义和反射字段。旧录制用仓库自带的 `exp/tests/goldens/pools/0ffc8594…xml`，与前述固定种子池不同。全库定义可往返只说明快照编码一致，其中也包含尚未实现效果的卡。
+
 需要逐组排查时，在完成构建后运行 `bash native/check_proofs.sh /path/to/SoloStone native/build/cpp`。第一个参数是上述固定版本的根目录，需包含 `tests/goldens`、`tests/fixtures` 和 `tests/transport-invariants/replays`。脚本自动收集 `--*-only` 和 `GroupProof` 入口，另测回放工具、待选项、跨职业和四组 `--full`。两版各自在临时副本中运行，保存标准输出、错误和退出码。除三种耗时字段外逐字节比较标准输出。任一版失败或输出不同，脚本汇总后返回非零，包括旧回放与本分支不兼容和缺少私有客户端文件的情况。
 
 `check_offline.sh` 和 `check_proofs.sh` 还检查原生程序的标准错误。转译器找不到构造函数、特性、字段、方法或属性的反射元数据时，查询可能返回空列表。即使程序以 0 退出且标准输出相同，这类提示也会让检查失败。
@@ -183,7 +207,8 @@ uv run --active python exp/test_native_server.py native/build/policy_server nati
 
 服务支持 V3 架构、128/44/6 维协议、最多 256 条事件，以及关闭掩码或使用回合结束掩码 v1 至 v3。把 `ckpt` 换成 `checkpoints/hearthpilot-v6-3722-baseline.pt` 或 `checkpoints/hearthpilot-r12-eotv3-18k.pt` 并使用独立输出目录，即可导出配套的 V6 或 R12。服务按权重读取历史模式。
 
-- R12a 和 R12 使用 `none`。静态权重允许客户端缓存策略，单独估值仍须保留末事件来判断回合结束。超出 CUDA 图范围的批次及需要消除 BF16 近分歧义的行按原尺寸在独立 CUDA 流执行。已完成的其他连接可以先收到结果。每条连接按请求顺序返回完整的一帧。
+- R12a 和 R12 的旧包使用 `none`。不带牌组上下文、无历史、屏蔽手牌年龄且启用第 3 版回合末掩码时，新导出的 `preprocess` 使用 `none_v2`，词表中的 `history_mode` 仍是 `none`。静态权重允许客户端缓存策略，单独估值仍须发送事件。旧包按末条事件判定回合结束，新包跳过结算追加的连续爆牌再判定。分组估值继续按位置处理。
+- 超出 CUDA 图范围的批次及需要消除 BF16 近分歧义的行按原尺寸在独立 CUDA 流执行。已完成的其他连接可以先收到结果。每条连接按请求顺序返回完整的一帧。
 - V6 使用 `full`。导出和推理均按当前玩家的事件游标截取历史。策略和估值分开合批，若前两名分数接近，按原始批次尺寸重算整批，保留 BF16 舍入顺序。
 - `prev_turns` 模式截到上一个对手回合，按实际长度推理。
 - 多牌组学生使用 `deck_v1` 和显式的 `use_deck_context=true`。客户端只向该模型发送当前行动者的起始牌表和公开前缀计数，换牌、搜索分支和缓存键同步更新。没有本人起始牌表时拒绝使用。服务按批去重牌表，保留实际集合尺寸和事件游标。单行策略、批量估值和批量策略分别用 `0x81`、`0x82`、`0x83`。协议与权重不匹配会报错。新旧服务的操作码不同，使用该模型需重新转译客户端并重编服务。
@@ -211,6 +236,10 @@ uv run --active python native/bench_policy_service.py native/build/policy_server
 
 改动服务时追加 `--reference "$baseline_server"`，先用相同导出包在旧服务生成期望响应并关闭旧进程。省略时只验证本服务重复请求的一致性。各批先预热再计时，每帧对照全部输出，校验行数、合法动作数和有限值。失败返回非零，按模型已完成的行会保留。两种对照都不能替代上文的训练前向和导出核对。
 
+每个批量的 `inputs` 按发送的两组输入分别列出计时样本数、往返 P50/P95/P99、有效动作总数和各字段的最大行宽 `wire_widths`。后者按发送前的编码统计，`ev_meta` 是线上事件窗口长度，`act_info` 是单行最大动作数。图分桶和预处理可能改变服务内的张量形状。原合并分位数和吞吐仍使用全部计时样本。
+
+追加 `--batch-drift` 可在计时后用相同的 256 条策略和 256 条估值分别测单行、8、32、128、256 行，再把整批逆序送入服务并按原顺序比较。报告 `batch_drift` 中的价值差使用原始 logit，策略 KL 从单行分布算到批量分布，首选按原动作顺序解平分。逆序项以正序整批为参照。跨批量差异只报告，使用 `--reference` 时同形状同顺序的回包仍须逐字节一致。进程显存抽样含复核请求。
+
 固定形状的 `deck_v1` 请求可按需设置 `HEARTHPILOT_DECK_GRAPHS=1`，默认关闭。R12a 与 E1 不受此选项影响。以同一个服务程序分别关闭、开启开关作逐帧对照，参考端始终关闭。
 
 ```sh
@@ -221,7 +250,7 @@ HEARTHPILOT_DECK_GRAPHS=1 uv run --active python native/bench_policy_service.py 
 
 录图要求此前 8 批中至少 4 批的行数、牌库、对手公开出牌、实体、动作、去重后起始牌组数量和宽度都相同。只用实际请求预热。每批照常更新静态牌表表示、行索引和动态特征，保持原始尺寸。每服务最多 24 个图，牌表等宽度限制为 64，行数乘最大宽度累计不超过 65,536。此限制不直接等于显存上限。基准中的 `requested_deck_graphs` 表示请求开启，实际命中看 `graphs` 和 `measured.fallback`。真实搜索的形状可能很少重复，见[固定形状与实际形状的区别](../docs/experiments/perf.md#2026-12-15--多牌组固定形状的-cuda-图)。
 
-多牌组扁平动作头可以把重复动作计数和公开历史摘要移到原生服务端。导出器需支持 `--prepared`（`4c52492`），此选项会保留普通方法，另附预处理方法。服务默认关闭预处理。下面的 E1 示例用同一导出包在关闭和开启时对照。
+多牌组扁平动作头和动作查询头（`flat`、`query`）都能通过 `flat_v1` 把重复动作计数和公开历史摘要移到原生服务端。动作查询本身仍在模型中计算。`--prepared` 保留普通方法，另附预处理方法。服务默认关闭预处理。下面的 E1 示例用同一导出包在关闭和开启时对照。
 
 ```sh
 uv run --active python exp/export_native_policy.py "$ckpt" "$shard" "$out/recent" \
@@ -291,9 +320,25 @@ bash native/sample.sh --duel candidate.pt r12a.pt data/compare-8740000 100 87400
 
 脚本启动两个本机 C++ 推理服务，先用区间外的一个种子预热。四局预热单独校验并存放在 `warm/`，不进入评测。每个种子抽取一对牌组。第一轮由候选持第一副牌，第二轮由基线持第一副牌，两轮各交换一次先后手。上例 512 个种子共 2,048 局。使用 Gumbel K16，可能当回合获胜时提高到 K64，`lethal_ms=0`、`mull_draws=4`、`plan_reuse=1`。评测允许复用回合计划，输出对战摘要。评测数据不送入训练，不统计为完整轨迹的采样吞吐。
 
+两端就绪后，`--duel` 在预热前写入一次 `duel-run.tsv`。这是无表头的两列 UTF-8 表，按 `dict(csv.reader(f, dialect="excel-tab"))` 读取，打开文件时设 `newline=""`。跨批比较先核对以下字段。
+
+- `candidate`、`baseline`、`engine`、`policy_server` 保存解析符号链接后的绝对路径。用 `candidate_port`、`baseline_port` 对照 `server.log`、`baseline.log` 中的 `READY`，两个服务各用槽位 0。`primary.model` 和 `primary.opp_model` 分别为候选与基线，`opponent` 轮对调。候选座位依次为 `Seat` 和 `3 - Seat`。`mulligan_only=1` 时这一方向只适用于换牌。
+- `first`、`seeds`、`shards`、`workers` 和搜索参数按正式分片记录，进程数已经按种子数截断。仅实际限时调度有 `duel_turn_ms`。缓存、牌表预处理和录图开关记录启动请求。
+- `candidate_preparation` 和 `baseline_preparation` 分别取服务启动时确认的模式，如 `flat_v1 recent`。`off` 表示未请求，`unsupported` 表示服务明确回退普通方法，`unconfirmed` 表示已请求但未见服务确认。基础模型 `none_v2` 不使用牌表预处理。`deck_v2` 即使启用预处理也可能按批回退，实际行数需另查服务统计。
+
+`exp/duel_report.py` 校验启动表的双向角色与排表范围。配对时还要求两端的基线、引擎、服务路径、预算、并发和预处理请求相同，允许切换候选包、候选实际预处理模式和启动端口。只有一边提供启动表时拒绝比较。两边都没有表的旧实验仍能比较，需另查运行记录确认条件。
+
+记录逻辑不读取权重内容，路径相同不能证明文件未被替换，也无法区分同名的旧 `none` 和 `none_v2`。应保留冻结导出包及其导出记录。启动表含本机路径，仅留在实验目录。完成情况仍看退出码与 `duel.json`。
+
+`--duel` 需要 Bash 4.4 以上和 GNU realpath。在 Linux 上可用 `python3 native/test_sample.py -v` 核对启动记录与两轮实参。测试使用替身，无需模型或 GPU。
+
 `duel.json` 的 `primary`、`opponent` 和 `combined` 分别是候选持第一副、第二副和两轮合并的结果。三个结果都按候选视角统计。和局进入总局数，不计胜。合并区间以每个种子的四局胜率为一个独立样本，用样本均值加减 1.96 倍标准误计算。只有一个种子时不报告区间。`seed_win_histogram[i]` 表示候选赢了 i 局的种子数。
 
 可直接用 C++ 重新核对同一排表的两组分片。检查器会拒绝缺局、重复局、错误的种子、座次或牌组、对战报错和错误的摘要格式。原始日志的 `Seat` 始终指排表第一副牌，手动检查时也要按轮次换算。
+
+完成采样或对战后，用 `python3 exp/audit_search_logs.py "$run"` 另查搜索过程。工具按分片核对完成局数、错误数、手牌年龄屏蔽及指定公开池的安装数量。它按轮次、种子、第一副牌座号汇总 `GUMBEL_REJECT`，保留首个失败位置。模拟世界和动作分支失败后整局仍可能成功，不能把这些计数当作对局错误或全部归给首位行动者。仅从引擎 `8ac4908` 起才有此诊断。旧版缺报时不能把空列表解释为零拒绝。
+
+双模型对战同时记录第一副牌的 `Steps` 和第二副牌的 `OpponentSteps`，均由对应策略独立计数，不含换牌。`exp/duel_report.py` 在两轮中按实际持牌者汇总 `DecisionTimes`，即使没有设置回合时限也会核对步数及双方各一次换牌。每次决策均值不含换牌，回合时限计入换牌并分开计时。旧日志缺少 `OpponentSteps` 时只能独立核对第一副牌的步数，缺少整份 `DecisionTimes` 时只支持旧单侧成本。不同计时格式不能混入同一批。
 
 ```sh
 run=data/compare-8740000
@@ -325,6 +370,13 @@ uv run --active python exp/duel_report.py "$run/plan.json" --training "$batch1/p
 ```
 
 `batch1`、`batch2` 指生成训练数据的两个目录，按实际训练范围给全排表。报告 `total` 是打完整局的结果，`turn_budget.total` 以先超时者判负。后者用 `mode=scheduled` 标记对战时已启用时限的结果，`mode=posthoc` 代表固定搜索完成后再套用时限。职业与流派矩阵按这两种胜负口径分别列出。每方的 `search_stops` 记录提前停止搜索的决策数，`first_timeouts` 统计先超时的局数。不同并发度会改变排队时间，保持进程数和并发数相同。
+
+只有 `scheduled` 在 `turn_budget.candidate` 和 `turn_budget.baseline` 下增报 `search_stop_timing`。`by_seat` 的 `"1"`、`"2"` 用实际行动座位，交换持牌方后仍按模型归属汇总。以下两种分类各自合计为 `search_stops`。
+
+- **本座本回合的累计用时**按带 `StoppedForTime` 的整次决策划分。返回时仍在时限内或恰好用完记 `ended_within_budget`，开始时未超、返回时已超记 `crossed_budget`，开始前已超记 `started_over_budget`。
+- **相对整局首次超时的行动顺序**分为整局未超时 `no_timeout`、首次超时前 `before_first_timeout`、首次超时的那次决策 `at_first_timeout`、本方或对方先超时之后 `after_own_first_timeout`、`after_opponent_first_timeout`。换牌也可先超时。后续停搜仍计数，无法再影响该局的限时判定。
+
+`first_timeouts_with_prior_stop` 按局计，表示本方 `first_timeouts` 中同座同回合已有更早停搜决策的局数。报告按 `Choose` 外层耗时累计，引擎在内部用单独的计时器调度。日志没有内部检查时间戳，无法定位跨线决策内部的停搜时刻，也不能据此推断停搜挽回或造成了多少超时。原有胜负、停搜总数与 CSV 口径不变。
 
 ### 手动评测一轮
 

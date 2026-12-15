@@ -11,6 +11,48 @@ using static TimeTravelS2Proof;
 
 internal static class BygoneDoomspeakerProof
 {
+    [GroupProof("fair-discard")]
+    internal static void FairDiscard()
+    {
+        foreach (int seat in new[] { 1, 2 })
+        {
+            string Branch(string hidden)
+            {
+                var game = HistoryFactsProof.Fixture();
+                if (seat == 2) End(game);
+                var owner = game.CurrentPlayer;
+                Add(owner.Opponent, hidden);
+                Add(owner, "CS2_182");
+                var card = Add(owner, "TIME_008");
+                var root = FairBotState.CreateTemplate(game, seat, DeckStyle.Value, new FairOptions()).Instantiate(37);
+                var after = root.ApplyLegal(root.Actions.First(a => a.Source == card.Id)).FingerprintGame;
+                foreach (var branch in new[] { after, after.CloneExact() })
+                {
+                    var events = branch.HistoryFacts.Query.Discards().ToArray();
+                    Core2026Proof.Check(events.Length == 2 && events[0].Definition.ReadDefinition().Id == "CS2_182"
+                        && !events[1].DefinitionKnown && !events[1].OriginKnown
+                        && branch.IdEntityDic[events[1].EntityId] is Unknown && branch.CurrentPlayer.Opponent.HandZone.IsEmpty,
+                        "known and anonymous discards must both resolve");
+                    branch.HistoryFacts.NormalizeSnapshotTail();
+                    branch.HistoryFacts.Validate(branch);
+                }
+                Core2026Proof.Check(owner.Opponent.HandZone.Count == 1 && root.Facts.Opponent.Hand.Count == 1,
+                    "discard must stay in its branch");
+                var reply = after.CloneExact();
+                reply.ProjectHistoryForFairView(3 - seat);
+                reply.HistoryFacts.Validate(reply);
+                Core2026Proof.Check(!reply.HistoryFacts.Query.Discards().Last().DefinitionKnown,
+                    "changing seats must not reveal the simulated discard");
+                PlayEntity(game, owner, card);
+                Core2026Proof.Check(game.HistoryFacts.Query.Discards().Last().Definition.ReadDefinition().Id == hidden,
+                    "the live discard retains its identity");
+                return after.HistoryFacts.CanonicalText();
+            }
+            Core2026Proof.Check(Branch("CS2_182") == Branch("CS2_029"), "hidden discard leaked card type");
+        }
+        Console.WriteLine("PASS fair discard: both seats, alternate hands, authoritative and anonymous events");
+    }
+
     internal static void Run() => StandardSetsProof.Case("TIME_008", (g, p, id) => {
         var own = Enumerable.Range(0, 3).Select(_ => Add(p, "CS2_182")).ToArray();
         var other = Enumerable.Range(0, 3).Select(_ => Add(p.Opponent, "CS2_171")).ToArray();

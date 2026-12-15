@@ -1,5 +1,4 @@
 using SabberStoneCore.Actions;
-using SabberStoneCore.CardSets.Client.Sets;
 using SabberStoneCore.Enums;
 using SabberStoneCore.Model;
 using SabberStoneCore.Model.Entities;
@@ -44,7 +43,9 @@ internal static class FairAugurProof
 
             foreach (var offer in offers)
             {
+                // 同一展示选项在模拟里绑定匿名槽，实局的死亡弃牌仍须命中原始手牌。
                 int target = Bound(offer);
+                int realTarget = Bound(game.IdEntityDic[offer.Id]);
                 bool denied = false;
                 try { _ = world.HistoryFacts.Query.Residences(target, Zone.HAND); }
                 catch (NotSupportedException e) when (HistoryFacts.IsPrivateRefusal(e)) { denied = true; }
@@ -57,7 +58,7 @@ internal static class FairAugurProof
                 foreach (string mode in new[] { "death", "left", "returned", "other", "bounce", "silence" })
                 {
                     Resolve(branch.CloneExact(), source.Id, target, mode);
-                    Resolve(restored.CloneExact(), source.Id, target, mode);
+                    Resolve(restored.CloneExact(), source.Id, realTarget, mode);
                 }
             }
             Assert(Offers(world).Length == 3 && game.SaveSnapshot().SequenceEqual(pending),
@@ -120,7 +121,6 @@ internal static class FairAugurProof
         var saved = Game.LoadSnapshot(game.SaveSnapshot());
         var world = Root(saved, seat).FingerprintGame;
         var player = world.CurrentPlayer;
-        AncientAugur.Project(player);
         var watch = Watch(world.IdEntityDic[source.Id]);
         Assert(watch[DiscoverRealRules.WatchedTurn] == 0 && player.Opponent.HandZone.First().Card.Id == "CS2_182",
             "Augur retained a private counter or replaced a revealed hand card.");
@@ -128,6 +128,11 @@ internal static class FairAugurProof
         bool active = mode is "live" or "swap" or "next";
         Assert(Bound(watch) == (active ? slot.Id : 0) && (watch[DiscoverRealRules.Residence] != 0) == active,
             "Augur used a real hidden position or followed an ambiguous departure: " + mode);
+        int handSize = player.Opponent.HandZone.Count;
+        Kill(world, (Minion)world.IdEntityDic[source.Id]);
+        Assert(player.Opponent.HandZone.Count == handSize - (active ? 1 : 0) &&
+            player.Opponent.HandZone.First().Card.Id == "CS2_182" &&
+            (slot.Zone == player.Opponent.GraveyardZone) == active, "Wrong anonymous Augur discard: " + mode);
         Kill(saved, (Minion)saved.IdEntityDic[source.Id]);
         Assert(saved.CurrentPlayer.Opponent.DiscardedEntities.Contains(target.Id) == (mode != "return"),
             "Projection changed the authoritative discard: " + mode);

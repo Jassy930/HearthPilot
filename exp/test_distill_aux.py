@@ -32,6 +32,50 @@ def example():
     return g
 
 
+def damage_game():
+    g = game()
+    step = g["Steps"][0]
+    event = g["EventsSeat1"][0]
+    g.update(Steps=[], EotSamples=[], Turn0Samples=[], EventsSeat1=[], EventsSeat2=[], Turns=7)
+    hp = {1: 30, 2: 30}
+    for seat in (1, 2):
+        g["Turn0Samples"].append(dict(Seat=seat, State=dict(step["State"], Turn=0)))
+    for t, (seat, loss) in enumerate(((1, 1), (1, 0), (2, 5), (2, -2), (1, 10), (2, 10), (1, 9)), 1):
+        cursor = len(g["EventsSeat1"])
+        g["Steps"].append(dict(step, Seat=seat, Turn=t, EventCursor=cursor, State=dict(step["State"], Turn=t),
+                               OwnHp=hp[seat], OppHp=hp[3 - seat]))
+        for side in (1, 2):
+            stream = g[f"EventsSeat{side}"]
+            stream.append(dict(event, EventType=6, Turn=t, IsOwn=seat == side))
+            if t == 3:
+                stream.append(dict(event, EventType=13, Turn=t, IsOwn=seat != side))
+        if t != 7:
+            hp[3 - seat] -= loss
+            g["EotSamples"].append(dict(Seat=seat, Turn=t + 1, EventCursor=len(g["EventsSeat1"]),
+                                        State=dict(step["State"], Turn=t + 1), OwnHp=hp[seat], OppHp=hp[3 - seat]))
+    return g
+
+
+def clear_game():
+    g = damage_game()
+    # 第 5 回合结束后发生爆牌，两座游标同时推进。
+    for seat in (1, 2):
+        history = g[f"EventsSeat{seat}"]
+        history.insert(6, dict(history[5], EventType=13))
+    for sample in g["Steps"] + g["EotSamples"]:
+        if sample["EventCursor"] >= 6:
+            sample["EventCursor"] += 1
+    for sample, zone, count in ((g["EotSamples"][3], 4, 2), (g["Steps"][5], 5, 1),
+                                (g["EotSamples"][4], 4, 3), (g["Steps"][6], 4, 1)):
+        state = sample["State"]
+        state["Tokens"] = state["Tokens"] + [dict(state["Tokens"][0], Zone=zone, Slot=i) for i in range(count)]
+    return g
+
+
+def record_for(task):
+    return {"damage": damage_game, "board-clear": clear_game}.get(task, example)()
+
+
 def options(task):
     return SimpleNamespace(training_aux=task, columns=COLUMNS, pairs=PAIRS, decks=DECKS,
                            in_turn_vf_weight=.25, turn0_weight=1.5, device="cpu", bf16=False,
@@ -83,7 +127,7 @@ def test_labels_only_use_the_designated_source_and_seat(task):
             pack(dict(g, Seed=99), model, args)
 
 
-@pytest.mark.parametrize("task", ["opponent-public", "resources"])
+@pytest.mark.parametrize("task", ["opponent-public", "resources", "damage", "board-clear"])
 def test_no_later_observation_skips_the_head_and_weight_decay(task):
     student = tiny(5, 42, True, aux_task=task)
     teacher = tiny(5, 1)
@@ -95,7 +139,8 @@ def test_no_later_observation_skips_the_head_and_weight_decay(task):
     distill.update(student, teacher, optimizer, inputs, targets, args)
     torch.testing.assert_close(student.aux_head.state_dict(), before, rtol=0, atol=0)
     assert all(p.grad is None for p in student.aux_head.parameters())
-    distill.update(student, teacher, optimizer, *pack(example(), student, args), args)
+    g = record_for(task)
+    distill.update(student, teacher, optimizer, *pack(g, student, args), args)
     assert all(p.grad.abs().sum() > 0 for p in student.aux_head.parameters())
 
 
@@ -103,7 +148,7 @@ def test_no_later_observation_skips_the_head_and_weight_decay(task):
 def test_prefetch_pack_keeps_label_order_and_out_of_model_inputs(task):
     model = tiny(5, 42, True, aux_task=task, public_history="turns")
     args = options(task)
-    group = [example(), dict(game(), Seed=2, Turn0Samples=[])]
+    group = [record_for(task), dict(game(), Seed=2, Turn0Samples=[])]
     expected = auto.trajectory_batch(group, VOCAB, "cpu", args, config=model.config)
     with patch.object(auto, "load_indexed_games", return_value=group):
         inputs, targets = distill_data._pack_cpu([], args=args, vocab=VOCAB, config=model.config)
@@ -138,6 +183,102 @@ def test_calibration_ignores_missing_and_accumulates_without_batch_bias():
     assert result["count"] == 3 and result["positives"] == 2
     assert result["brier"] == pytest.approx((.25 ** 2 * 2 + .75 ** 2) / 3)
     assert result["ece10"] == pytest.approx(.25)
+
+
+def test_damage_uses_actual_opposing_turns_and_masks_incomplete_windows():
+    model = tiny(5, 42, True, aux_task="damage", public_history="public_counts")
+    args = options("damage")
+    g = damage_game()
+    y = pack(g, model, args)[1]["aux_labels"]
+    first = [1, 1, 0, 0, 0, 0, 1, 1, 1]
+    assert y[0].tolist() == y[1].tolist() == y[8].tolist() == y[13].tolist() == first
+    assert y[14].tolist() == [1, 0, 0, 0, 0, 0, 1, 1, 1]
+    assert y[2].tolist() == [1, 1, 1] + [-1] * 6
+    assert y[4].tolist() == y[11].tolist() == [1, 1, 1] + [-1] * 6
+    assert (y[5:7] == -1).all() and (y[12] == -1).all()
+    for change in ("no_hp", "no_end", "wrong_seat", "wrong_cursor", "truncated"):
+        changed = deepcopy(g)
+        end = changed["EotSamples"][2]
+        if change == "no_hp":
+            del end["OppHp"]
+        elif change == "no_end":
+            changed["EotSamples"].pop(2)
+        elif change == "wrong_seat":
+            end["Seat"] = 1
+        elif change == "wrong_cursor":
+            end["EventCursor"] -= 1
+        else:
+            changed["Steps"].pop(3)
+        target = pack(changed, model, args)[1]["aux_labels"][0].tolist()
+        assert target == ([-1] * 9 if change == "truncated" else [-1] * 3 + first[3:])
+
+
+def test_damage_is_training_only_and_probabilities_are_ordered():
+    g = damage_game()
+    model = tiny(5, 42, True, action_head="flat", public_history="public_counts", aux_task="damage").eval()
+    args = options("damage")
+    inputs, targets = pack(g, model, args)
+    torch.testing.assert_close(inputs, pack(g, model, options(None))[0], rtol=0, atol=0)
+    g.update(Winner=0)
+    for step in g["Steps"]:
+        step.update(OppHandIds=["c"], OppDeckCounts=[{"Id": "a", "Count": 5}])
+    for side in (1, 2):
+        for event in g[f"EventsSeat{side}"]:
+            event.update(Delta6=[-5] * 6, SourceCardId="s", TargetCardId="b")
+    assert torch.equal(targets["aux_labels"], pack(g, model, args)[1]["aux_labels"])
+    g["EotSamples"][2]["OppHp"] = 30
+    changed, later = pack(g, model, args)
+    assert not torch.equal(targets["aux_labels"][0], later["aux_labels"][0])
+    torch.testing.assert_close(model.forward_game_trajectory(*inputs), model.forward_game_trajectory(*changed),
+                               rtol=0, atol=0)
+    output = model(inputs[0], return_rep=True)
+    logits = aux.logits(model, output, args)
+    logits.retain_grad()
+    p = logits.sigmoid().reshape(-1, 3, 3)
+    assert (p[:, :, :-1] >= p[:, :, 1:]).all()
+    aux.loss(logits, targets["aux_labels"], "damage").backward()
+    assert torch.equal(logits.grad != 0, targets["aux_labels"] >= 0)
+    assert all(torch.isfinite(t.grad).all() for t in model.aux_head.parameters())
+
+
+def test_clear_requires_own_views_and_exactly_one_observed_opponent_turn():
+    g = clear_game()
+    args = options("board-clear")
+    model = tiny(5, 42, True, aux_task="board-clear", public_history="public_counts").eval()
+    inputs, targets = pack(g, model, args)
+    y = targets["aux_labels"]
+    assert y[:, 0].tolist() == [-1] * 10 + [1, 0] + [-1] * 3
+    torch.testing.assert_close(inputs, pack(g, model, options(None))[0], rtol=0, atol=0)
+    logits = aux.logits(model, model(inputs[0], return_rep=True), args)
+    logits.retain_grad()
+    aux.loss(logits, y, "board-clear").backward()
+    assert torch.equal(logits.grad != 0, y >= 0)
+
+    for sample in g["Steps"]:
+        sample.update(OppHandIds=["x"], OppDeckCounts=[])
+    g["Steps"][4]["State"] = dict(g["Steps"][4]["State"], Tokens=g["Steps"][6]["State"]["Tokens"])
+    for event in g["EventsSeat2"]:
+        event.update(SourceCardId="b", TargetCardId="c", Delta6=[5] * 6)
+    assert torch.equal(y, pack(g, model, args)[1]["aux_labels"])
+    g["Steps"][5]["State"]["Tokens"][-1]["Zone"] = 4
+    changed, later = pack(g, model, args)
+    assert later["aux_labels"][10, 0] == 0
+    a, b = (model.forward_game_trajectory(*p) for p in (inputs, changed))
+    for key in a:
+        torch.testing.assert_close(a[key][10], b[key][10], rtol=0, atol=0)
+    for field in ("small", "truncated", "no_end", "extra_turn", "wrong_cursor"):
+        altered = deepcopy(g)
+        if field == "small":
+            altered["EotSamples"][3]["State"]["Tokens"].pop()
+        elif field == "truncated":
+            altered["Steps"] = altered["Steps"][:5]
+        elif field == "no_end":
+            altered["EventsSeat2"][5]["EventType"] = 1
+        elif field == "extra_turn":
+            altered["Steps"][5]["Seat"] = 1
+        else:
+            altered["EotSamples"][3]["EventCursor"] -= 1
+        assert (pack(altered, model, args)[1]["aux_labels"][-5] == -1).all()
 
 
 def test_horizon_turns_and_censored_results_never_affect_decisions():
@@ -255,7 +396,9 @@ def test_training_identity_and_isolated_inference(tmp_path, monkeypatch, capsys,
     teacher = tmp_path / "collector.pt"
     auto.save_checkpoint(teacher, tiny(5, 1), VOCAB)
     shard = tmp_path / "rollout-0.jsonl"
-    shard.write_text("".join(json.dumps(dict(example(), Seed=i)) + "\n" for i in PAIRS))
+    record = record_for(task)
+    states = sum(len(record.get(k, ())) for k in ("Steps", "EotSamples", "Turn0Samples"))
+    shard.write_text("".join(json.dumps(dict(record, Seed=i)) + "\n" for i in PAIRS))
     held = tmp_path / "held.json"
     held.write_text("[3,4]")
     baseline = tiny(5, 42, True)
@@ -286,7 +429,7 @@ def test_training_identity_and_isolated_inference(tmp_path, monkeypatch, capsys,
     torch.testing.assert_close(model.state_dict(), trained.state_dict(), rtol=0, atol=0)
     assert not torch.equal(model.aux_head[-1].weight, random.aux_head[-1].weight)
     metrics = json.loads((final.parent / "metrics.jsonl").read_text().splitlines()[-1])
-    assert 0 < metrics["aux_rows"] <= metrics["aux_states"] == 6
+    assert 0 < metrics["aux_rows"] <= metrics["aux_states"] == 2 * states
     assert metrics["privileged_supervision"] == (task == "opponent-privileged")
     with pytest.raises(ValueError, match="aux_weight"):
         run("--evaluate", str(final), "--aux-task", task, "--aux-weight", ".1")
@@ -319,10 +462,16 @@ def test_training_identity_and_isolated_inference(tmp_path, monkeypatch, capsys,
     with patch.object(sys, "argv", argv):
         calibration.main()
     report = json.loads(capsys.readouterr().out)
-    assert report["games"] == 1 and report["states"] == 3 and report["labeled"] == metrics["aux_rows"] // 2
+    assert report["games"] == 1 and report["states"] == states and report["labeled"] == metrics["aux_rows"] // 2
     if task == "horizon":
         assert report["win_3"]["positives"] == report["survival_1"]["count"] == 3
         assert report["win_1"]["positives"] == 0
+    elif task == "damage":
+        assert report["damage_1_ge_1"]["count"] == report["labeled"]
+        assert 0 < report["damage_3_ge_10"]["positives"] < report["labeled"]
+    elif task == "board-clear":
+        assert report["empty_from_2"]["count"] == report["labeled"] == 2
+        assert report["empty_from_2"]["positives"] == 1
     else:
         assert report["top_card"]["count"] == report["labeled"]
         if task == "resources":

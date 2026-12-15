@@ -11,6 +11,7 @@ internal static partial class TurnValueExperiment
     private static void VerifyRetainedMaps()
     {
         VerifyWatfinMaps();
+        VerifyAutomaticMaps();
         foreach (int seat in new[] { 1, 2 })
         foreach (string map in new[] { "TLC_824", "TLC_464" })
         {
@@ -70,6 +71,52 @@ internal static partial class TurnValueExperiment
 
         static IEnumerable<string> Offers(Game game) =>
             game.CurrentPlayer.Choice?.Choices.Select(id => game.IdEntityDic[id].Card.Id) ?? Array.Empty<string>();
+    }
+
+    private static void VerifyAutomaticMaps()
+    {
+        foreach (int seat in new[] { 1, 2 })
+        foreach (string map in new[] { "TLC_464", "TLC_515" })
+        {
+            var live = FairFixture(CardClass.SHAMAN);
+            var trace = FairTrace(live);
+            if (seat == 2) FairMove(live, trace, t => t is EndTurnTask);
+            var before = live.SaveSnapshot();
+            var branch = FairChoiceTemplate(live, seat, trace).Instantiate(9).FingerprintGame;
+            foreach (var game in new[] { live.CloneExact(), branch })
+            {
+                var owner = game.CurrentPlayer.Opponent;
+                // 给两种世界同样的新候选，不能从被投影掉的原牌库复原身份。
+                if (map == "TLC_515")
+                {
+                    while (owner.DeckZone.Count > 0) owner.SetasideZone.Add(owner.DeckZone.Remove(0));
+                    foreach (string id in new[] { "CS2_231", "CS2_200", "CS2_182" })
+                        Entity.FromCard(owner, Cards.FromId(id), zone: owner.DeckZone);
+                }
+                int count = owner.HandZone.Count;
+                var spell = (Spell)Entity.FromCard(owner, Cards.FromId(map), zone: owner.SetasideZone);
+                Generic.CastSpell(owner, game, spell, null, 0);
+                game.DeathProcessingAndAuraUpdate();
+                var chosen = owner.HandZone.Last();
+                var watch = owner.AppliedEnchantments.Single(e => e.Card.Id == map + "e");
+                Require(owner.Choice == null && owner.HandZone.Count == count + 1,
+                    $"{map}: an off-turn automatic cast must deliver a card without pausing.");
+                if (game == branch)
+                {
+                    Require(!watch.NativeTags.Keys.Any(DiscoverRealRules.IsInternalTag),
+                        $"{map}: an opposing map retained a private binding in the simulated world.");
+                    try
+                    {
+                        game.HistoryFacts.Query.Residences(chosen.Id, Zone.HAND).ToArray();
+                        throw new InvalidOperationException("The opposing hand residence became readable.");
+                    }
+                    catch (NotSupportedException error) when (FairHistory.IsPrivate(error)) { }
+                }
+                else Require(watch[DiscoverRealRules.WatchedEntity] == chosen.Id && watch[DiscoverRealRules.RetainedFirst] != 0,
+                    $"{map}: lost the authoritative map binding.");
+            }
+            Require(before.SequenceEqual(live.SaveSnapshot()), $"{map}: automatic cast escaped its branch.");
+        }
     }
 
     private static void VerifyWatfinMaps()

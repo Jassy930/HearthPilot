@@ -401,7 +401,7 @@ internal static partial class TurnValueExperiment
     private static bool VisiblePoweredUp(IPlayable entity)
     {
         if (entity?.Game == null || entity.Controller == null || entity.Card == null) return false;
-        try { return PoweredUp.IsMet(entity); }
+        try { return PoweredUp.IsMet(entity, visibleOnly: true); }
         // 投影可能缺少这张牌的入手历史。只有能确认满足条件时才点亮特征。
         catch (NotSupportedException e) when (entity.Game.HistoryFacts.IsProjected && HistoryFacts.IsPrivateRefusal(e))
         {
@@ -1386,6 +1386,19 @@ internal static partial class TurnValueExperiment
         public int MissedFreeDamageSeat1 { get; private set; }
         public int MissedFreeDamageSeat2 { get; private set; }
         public void AddSiblingGroup(AutoSiblingGroup group) => (siblingGroups ??= []).Add(group);
+
+        // 失败路径也可能与提前获胜共用一个根，不能从最终访问次数反推次数。
+        private int failedWorlds, failedActions;
+        private string firstFailure;
+        public void RejectGumbel(int actor, int turn, int root = -1, int depth = -1)
+        {
+            if (root < 0) failedWorlds++;
+            else failedActions++;
+            firstFailure ??= $"actor={actor} turn={turn} cursor={Log(actor).Count} recorded={Steps.Count} root={root} depth={depth}";
+        }
+
+        public string GumbelFailures(int seat, int group) => firstFailure == null ? null :
+            $"GUMBEL_REJECT seed={seed} primary={seat} group={group} worlds={failedWorlds} actions={failedActions} first {firstFailure}";
 
         public void BeforeEndTurn(Game game, List<PlayerTask> tasks, PlayerTask task)
         {
@@ -2844,6 +2857,7 @@ internal static partial class TurnValueExperiment
                     temp, lethalMs, otherSearch, trace, group, mullDraws, v63, truncOpp: truncOpp);
                 var (winner, turns) = AutoPlayMatch(run, seed, seat, primary, opponent, trace, learner, other, settings,
                     record: true, recordOther: self);
+                if (trace.GumbelFailures(seat, group) is { } failures) Console.Error.WriteLine(failures);
                 AutoWrite(output, new AutoRolloutGame(seed, seat, group, primary.Label, opponent.Label, winner, turns,
                     trace.Openings, trace.EotSamples.ToArray(), trace.Steps.ToArray(), trace.Log(1).All(), trace.Log(2).All(),
                     trace.SiblingGroups.Count > 0 ? trace.SiblingGroups.ToArray() : null,
@@ -2880,7 +2894,8 @@ internal static partial class TurnValueExperiment
         int TurnsSeat1 = 0, int TurnsSeat2 = 0, int MissedFreeDamageSeat1 = 0, int MissedFreeDamageSeat2 = 0, int FirstSeat = 0,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<AutoDecisionTime> DecisionTimes = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int ScheduledTurnMs = 0,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AutoMulliganTrial MulliganTrial = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AutoMulliganTrial MulliganTrial = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? OpponentSteps = null);
 
     public static int AutoStoneDuel(string[] args) => AutoStoneDuelCore(args, mineHpProbe: false);
 
@@ -2959,6 +2974,7 @@ internal static partial class TurnValueExperiment
             var autopsy = turnOutput == null ? null : new AutoAutopsyTracker(seed, seat, primary.Label, opponent.Label,
                 trace, learner, lethalCap, defenseCap);
             List<AutoDecisionTime> times = opponentModel == null || mineHpProbe ? null : [];
+            int? opponentSteps = null;
             AutoMulliganTrial opening = null;
             int winner = -1, turns = 0;
             string errorMessage = null;
@@ -2970,6 +2986,7 @@ internal static partial class TurnValueExperiment
                     { DuelTurnMs = duelTurnMs, MulliganModel = trial == "opponent" ? opponentModel : null };
                 (winner, turns) = AutoPlayMatch(run, seed, seat, primary, opponent, trace, learner, adversary, settings,
                     record: false, autopsy: autopsy, stopBeforeDecision: mineHpProbe ? CaptureProbe : null, times: times);
+                if (times != null) opponentSteps = adversary.DecisionCount;
                 if (trial != null)
                     opening = (trial == "primary" ? learner : adversary).MulliganTrial
                         ?? throw new InvalidDataException("Mulligan decision was not recorded.");
@@ -2979,6 +2996,7 @@ internal static partial class TurnValueExperiment
                 errorMessage = $"{error.GetType().Name}: {error.Message}";
                 Console.Error.WriteLine($"seed {seed} seat {seat}: {errorMessage}");
             }
+            if (trace.GumbelFailures(seat, 0) is { } failures) Console.Error.WriteLine(failures);
             var result = new AutoDuelGame(seed, seat, primary.Label, opponent.Label, winner, turns, learner.DecisionCount,
                 AutoLatency(learner.DecisionTicks, learner.DecisionCount), learner.LethalHits, learner.PlanReuseHits,
                 learner.PlanReuseMisses, learner.LethalBoostHits, learner.DecisionTicks,
@@ -2988,7 +3006,7 @@ internal static partial class TurnValueExperiment
                 trace.TurnsSeat1, trace.TurnsSeat2, trace.MissedFreeDamageSeat1, trace.MissedFreeDamageSeat2, trace.FirstSeat);
             results[index] = result;
             if (!mineHpProbe) AutoWrite(output, result with
-                { DecisionTimes = times, ScheduledTurnMs = duelTurnMs, MulliganTrial = opening });
+                { DecisionTimes = times, OpponentSteps = opponentSteps, ScheduledTurnMs = duelTurnMs, MulliganTrial = opening });
             if (winner >= 0 && autopsy != null)
                 foreach (var turnRecord in autopsy.OnGameFinished(winner, turns))
                     AutoWrite(turnOutput, turnRecord);

@@ -20,6 +20,16 @@ def public_vocab():
     return {card: i for i, card in enumerate(sorted(cards), 1)}
 
 
+def check_public_game(game):
+    # 无标签自博弈不能使用要求两套私有标签的 --training。必须在模型再次掩码前检查原始状态。
+    for field in ("Turn0Samples", "EotSamples", "Steps"):
+        for sample in game[field]:
+            if sample["State"]["Dense128"][auto.HAND_AGE] != [0] * 5:
+                raise ValueError(f"Unmasked hand age in {field} for seed {game['Seed']}")
+            if sample.get("OppHandIds") is not None or sample.get("OppDeckCounts") is not None:
+                raise ValueError(f"Unexpected private labels in {field} for seed {game['Seed']}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     auto.add_hand_age_option(parser)
@@ -69,7 +79,7 @@ def main():
         command = auto.worker_command(args, "autostone-rollout", model=f"gpu:127.0.0.1:{port}/0",
                                       opp_model="self", matchups=out / "plan.json", workers=workers, group_k=1,
                                       search_mode="gumbel", rollout_k=16 if full else 2, lethal_k=64 if full else 2,
-                                      lethal_ms=0, mull_draws=4 if full else 1,
+                                      lethal_ms=0, mull_draws=4 if full else 1, plan_reuse=0,
                                       include_privileged=0, out=path, **options)
         result = auto.run_worker(command)
         if result["errors"]:
@@ -102,7 +112,8 @@ def main():
                 play(port, rollout)
             finally:
                 server.terminate()
-    print(json.dumps(check(json.loads(plan), read_shard(rollout), 1)))
+    inspect = check_public_game if model.config.mask_hand_age else None
+    print(json.dumps(check(json.loads(plan), read_shard(rollout), 1, inspect=inspect)))
 
 
 if __name__ == "__main__":

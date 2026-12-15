@@ -15,7 +15,7 @@ namespace SabberStoneCore.CardSets.Client.Sets
         {
             card.Implemented = true;
             card.ExcludeFromLegacyRandomPools = true;
-            card.PoweredUpWhen(HasEnemyImp);
+            PoweredUp.Register(card, HasEnemyImp, readsHiddenCards: true);
             card.Power = new Power { PowerTask = new CustomTask((g, c, s, t, stack) => {
                 var imps = EnemyImps((IPlayable)s).ToArray();
                 if (imps.Length == 0) return;

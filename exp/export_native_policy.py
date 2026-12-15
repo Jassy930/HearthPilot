@@ -8,13 +8,13 @@ import numpy as np
 import torch
 
 from action_heads import action_groups, group_counts
-from autostone_fast_inference import _serving_model, prepare_policy_rows
+from autostone_fast_inference import _serving_model, prepare_policy_rows, strict_value_history
 from autostone_gpu_server import prev_turns_prefix_length
 from check_matchups import read_shard
 from distill_aux import TASKS
 from multideck import add_context, check_public_turns, load_decks, public_kind
 from train_autostone import (
-    ACTION_HEADS, CARD_INITS, PUBLIC_HISTORIES, RESOURCE_ENCODERS, add_hand_age_option, clock_metrics_from_logits,
+    ACTION_HEADS, CARD_INITS, PUBLIC_HISTORIES, RESOURCE_ENCODERS, V4_SIZES, add_hand_age_option, clock_metrics_from_logits,
     encode_events, encode_state, eot_mask_tag_ids, load_checkpoint, pack_history, pack_states,
 )
 
@@ -108,17 +108,22 @@ def prepared_inputs(batch, mode):
 @torch.no_grad()
 def export(checkpoint, rollout, out, *, device="cuda", expect_student=None, mask_hand_age=False,
            expect_action_head=None, expect_resource_encoder=None, expect_public_history=None, expect_aux_task=None,
-           expect_card_init=None, expect_combat_bias=None, prepared=False):
+           expect_card_init=None, expect_combat_bias=None, expect_bound_attacks=None, expect_v4_size=None, prepared=False):
     model, vocab = load_checkpoint(checkpoint, device, mask_hand_age=mask_hand_age)
     model.eval().requires_grad_(False)
     cfg = model.config
-    prepared = prepared and cfg.use_deck_context and cfg.action_head == "flat" and model.unknown_card_id_start is None
+    prepared = (prepared and cfg.use_deck_context and cfg.action_head in ("flat", "query")
+                and model.unknown_card_id_start is None)
     if expect_card_init is not None and (cfg.card_init or "none") != expect_card_init:
         raise ValueError(f"Expected card initialization {expect_card_init}, got {cfg.card_init}")
     if expect_action_head is not None and cfg.action_head != expect_action_head:
         raise ValueError(f"Expected action head {expect_action_head}, got {cfg.action_head}")
     if expect_combat_bias is not None and cfg.combat_bias != expect_combat_bias:
         raise ValueError(f"Expected combat bias {expect_combat_bias}, got {cfg.combat_bias}")
+    if expect_bound_attacks is not None and cfg.bound_attacks != expect_bound_attacks:
+        raise ValueError(f"Expected bound_attacks={expect_bound_attacks}, got {cfg.bound_attacks}")
+    if expect_v4_size is not None and cfg.v4_size != expect_v4_size:
+        raise ValueError(f"Expected v4_size={expect_v4_size}, got {cfg.v4_size}")
     if expect_resource_encoder is not None and cfg.resource_encoder != expect_resource_encoder:
         raise ValueError(f"Expected resource encoder {expect_resource_encoder}, got {cfg.resource_encoder}")
     if expect_public_history is not None and cfg.public_history != expect_public_history:
@@ -263,6 +268,8 @@ def export(checkpoint, rollout, out, *, device="cuda", expect_student=None, mask
     info.update(cfg.variants())
     version = cfg.eot_mask_version if cfg.mask_eot_dead_features else 0
     mode = "deck_v1" if cfg.use_deck_context else cfg.history_mode
+    if not cfg.use_deck_context and strict_value_history(cfg):
+        mode = "none_v2"
     if cfg.public_history != "counts":
         mode = "deck_v2"
         info["history_mode"] = "public"  # 禁用只按当前状态缓存、会略过历史的旧客户端路径。
@@ -282,8 +289,10 @@ if __name__ == "__main__":
     parser.add_argument("out", type=Path)
     parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda", help="与目标服务设备一致")
     parser.add_argument("--expect-student", choices=("base", "multideck"), help="核对 B/C 学生类型后再导出")
+    parser.add_argument("--expect-v4-size", choices=V4_SIZES, help="核对多牌组主干规模")
     parser.add_argument("--expect-action-head", choices=ACTION_HEADS, help="核对训练检查点的动作头")
     parser.add_argument("--expect-combat-bias", action=argparse.BooleanOptionalAction, help="核对是否启用攻血差偏置")
+    parser.add_argument("--expect-bound-attacks", action=argparse.BooleanOptionalAction, help="核对归一化前的攻击限幅")
     parser.add_argument("--expect-resource-encoder", choices=RESOURCE_ENCODERS, help="核对剩余牌库编码方式")
     parser.add_argument("--expect-public-history", choices=PUBLIC_HISTORIES, help="核对公开历史编码方式")
     parser.add_argument("--expect-aux-task", choices=("none", *TASKS), help="核对仅训练使用的辅助监督")
@@ -291,7 +300,8 @@ if __name__ == "__main__":
     parser.add_argument("--prepared", action="store_true", help="为兼容的扁平动作头附加原生预处理方法")
     args = parser.parse_args()
     export(args.checkpoint, args.rollout, args.out, device=args.device, expect_student=args.expect_student,
-           mask_hand_age=args.mask_hand_age,
+           mask_hand_age=args.mask_hand_age, expect_v4_size=args.expect_v4_size,
            expect_action_head=args.expect_action_head, expect_resource_encoder=args.expect_resource_encoder,
            expect_public_history=args.expect_public_history, expect_aux_task=args.expect_aux_task,
-           expect_card_init=args.expect_card_init, expect_combat_bias=args.expect_combat_bias, prepared=args.prepared)
+           expect_card_init=args.expect_card_init, expect_combat_bias=args.expect_combat_bias,
+           expect_bound_attacks=args.expect_bound_attacks, prepared=args.prepared)

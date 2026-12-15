@@ -18,6 +18,46 @@ from opponent_posterior import HEROES
 
 
 COIN_TAGS = {"JAIL_504t", "JAIL_504t2", "JAIL_504t3", "TAG_32318"}
+OWN_OFFERS = {"TLC_515", "TLC_451", "TIME_701", "CATA_591e", "JAIL_734", "ICC_415", "UNG_029", "TRL_339"}
+ENEMY_OFFERS = {"EDR_528", "TLC_521", "CAP_403", "BOT_435", "CFM_605"}
+HAND_OFFERS = {"JAIL_303", "JAIL_851"}
+DECK_CONDITIONS = {"EDR_256", "TIME_443", "TIME_448", "TIME_449", "TLC_110", "JAIL_035"}
+
+
+def offer_source(steps, index):
+    row = steps[index]
+    action = row["Actions"][row["ChosenIdx"]]
+    if action["ActionType"] != 4:
+        return None
+    source = action["SourceCardId"].removeprefix("CORE_")
+    if source not in ("EDR_102t", "TIME_432"):
+        return source if source in OWN_OFFERS or source in ENEMY_OFFERS or source in HAND_OFFERS else None
+    # 同一个赠礼代理也用于不从牌库取牌的效果，只归因紧邻且同座同回合的实选。
+    if not index:
+        return None
+    previous = steps[index - 1]
+    if (previous["Seat"], previous["Turn"]) != (row["Seat"], row["Turn"]):
+        return None
+    last = previous["Actions"][previous["ChosenIdx"]]
+    card = last["SourceCardId"]
+    if source == "EDR_102t":
+        return card if last["ActionType"] == 0 and card in ("EDR_856", "EDR_528") else None
+    if card == source and last["ActionType"] in (0, 4):
+        return "TIME_432/after_play" if last["ActionType"] == 0 else "TIME_432/after_choice"
+    return None
+
+
+def inverted_offer(left, right):
+    # 对照 FairChoiceOrder。输入中的身材和费用已经截断，碰到相同边界值不能再凭下一列判断。
+    a, b = left["Attrs"], right["Attrs"]
+    for i, low, high in ((10, 0, 3), (0, -10, 10), (11, 0, 3), (2, -10, 10), (3, -10, 10)):
+        if a[i] != b[i]:
+            return a[i] > b[i]
+        if a[i] in (low, high):
+            return False
+        if i == 10 and left["CardId"] != right["CardId"]:
+            return left["CardId"] > right["CardId"]
+    return (a[4:7], a[12:19]) > (b[4:7], b[12:19])
 
 
 @cache
@@ -124,8 +164,32 @@ def inspect_game(game, decks, prior, report, *, frozen_plays=False):
                 note(errors, "hand_age", key, j)
             if dense[98]:
                 note(errors, "aya_dense", key, j)
+            if key == "Steps" and (source := offer_source(game["Steps"], j)):
+                indexed = [(i, t) for i, t in enumerate(state["Tokens"], 1) if t["Zone"] == 8]
+                offers = [t for _, t in indexed]
+                counts[f"offers/{source}"] += 1
+                expected = [(i, t["CardId"]) for i, t in indexed]
+                actual = [(a["TargetTokenIdx"], a["TargetCardId"]) for a in row["Actions"]]
+                if expected != actual or any(t["Slot"] != min(slot, 7) for slot, t in enumerate(offers)):
+                    note(errors, f"offer_pointer/{source}", key, j, expected=expected, actual=actual)
+                if any(inverted_offer(a, b) for a, b in zip(offers, offers[1:])):
+                    note(errors, f"offer_order/{source}", key, j, offers=expected)
+                if source not in HAND_OFFERS and len(offers) in (2, 3) and len({t["CardId"] for t in offers}) == len(offers):
+                    sizes = {t["Zone"]: round(t["Attrs"][13] * 30) for t in state["Tokens"] if t["Zone"] in (1, 2)}
+                    counts[f"offers/{source}/{len(offers)}"] += 1
+                    # 仅定位可复放样本。展示数量与牌库总量相等不能证明存在暗序泄漏。
+                    side = 2 if source in ENEMY_OFFERS or source == "TIME_432/after_choice" else 1
+                    if source == "TIME_432/after_play" and sizes.get(1) == 0:
+                        side = 2
+                    if len(offers) == sizes.get(side):
+                        note(review, f"offer_size_match/{source}", key, j, seat=seat, sizes=sizes,
+                             offers=[(t["Slot"], t["CardId"]) for t in offers])
             for token in state["Tokens"]:
                 zone, card, a = token["Zone"], token["CardId"], token["Attrs"]
+                if zone == 3 and (card in ("EDR_524", "CAP_401") or card in DECK_CONDITIONS):
+                    counts[f"conditional_hand/{card}"] += 1
+                    if a[35]:
+                        note(errors if card in ("EDR_524", "CAP_401") else review, f"highlight/{card}", key, j)
                 roles = token.get("CompRoles", ())
                 if zone in (2, 5, 7) and 5 in roles:
                     note(errors, "opponent_stored_spell", key, j, card=card)

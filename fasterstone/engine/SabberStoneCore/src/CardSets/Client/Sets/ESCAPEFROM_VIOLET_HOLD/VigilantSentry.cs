@@ -15,7 +15,7 @@ namespace SabberStoneCore.CardSets.Client.Sets
         {
             card.Implemented = true;
             card.ExcludeFromLegacyRandomPools = true;
-            card.PoweredUpWhen(NoNeutralCards);
+            PoweredUp.Register(card, NoNeutralCards, readsHiddenCards: true);
             card.Power = new Power { PowerTask = new CustomTask((g, c, s, t, stack) => {
                 if (!NoNeutralCards((IPlayable)s)) return;
                 var ctx = new EffectContext(g, c.Id, s.Id, stack: stack);

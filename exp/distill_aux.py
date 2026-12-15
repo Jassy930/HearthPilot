@@ -12,16 +12,25 @@ from torch.nn import functional as F
 from deck_pool import read_plans
 
 
-SCALARS = {"horizon": ("win_1", "win_2", "win_3", "survival_1", "survival_2", "survival_3")}
+DAMAGE_BOUNDS = (1, 5, 10)
+SCALARS = {
+    "horizon": ("win_1", "win_2", "win_3", "survival_1", "survival_2", "survival_3"),
+    "damage": tuple(f"damage_{turn}_ge_{n}" for turn in range(1, 4) for n in DAMAGE_BOUNDS),
+    "board-clear": ("empty_from_2",),
+}
 TASKS = ("opponent-public", "opponent-privileged", *SCALARS, "resources")
 
 
-def card_columns(vocab):
+def public_cards():
     data = json.loads((Path(__file__).resolve().parents[1] /
                        "fasterstone/facts/violet-hold-2026-09.json").read_text(encoding="utf-8"))
     # COLLECTIBLE 或同伴。候选不取自训练、验证或留出牌表。
     cards = {row["id"]: dict(row["tags"]) for row in data["cards"] + data["overlay"]["cards"]}
-    ids = sorted(vocab[card] for card, tags in cards.items() if card in vocab and (tags.get(321) or tags.get(4445)))
+    return {card for card, tags in cards.items() if tags.get(321) or tags.get(4445)}
+
+
+def card_columns(vocab):
+    ids = sorted(vocab[card] for card in public_cards() if card in vocab)
     if not ids:
         raise ValueError("No public collectible cards in vocabulary")
     return {card: i for i, card in enumerate(ids)}
@@ -49,6 +58,70 @@ def horizon_labels(game, rows):
     if game["Winner"] == 0:
         values[np.tile(ended, (1, 2))] = -1
     return values
+
+
+def damage_labels(game, rows):
+    """对方接下来三个行动回合各自结算后的本人净掉血甲。没有完整回合边界时保留未知。"""
+    first = {}
+    for step in game["Steps"]:
+        first.setdefault(step["Turn"], step)
+    ends = {e["Turn"] - 1: e for e in game.get("EotSamples") or ()}
+    losses = {}
+    for turn, end in ends.items():
+        start, after = first.get(turn), first.get(turn + 1)
+        if (start and after and end["Seat"] == start["Seat"] and end["EventCursor"] == after["EventCursor"]
+                and start["EventCursor"] < end["EventCursor"]
+                and start.get("OppHp") is not None and end.get("OppHp") is not None):
+            # 两个快照都以行动方为主视角。OppHp 是防守方公开生命加护甲，已包括回合切换效果。
+            losses[turn] = tuple(int(start["OppHp"] - end["OppHp"] >= n) for n in DAMAGE_BOUNDS)
+
+    targets = np.full((len(rows), 3, len(DAMAGE_BOUNDS)), -1, dtype=np.int8)
+    for i, row in enumerate(rows):
+        seat, cursor = row[1:3]
+        # EOT 已进入下一回合。按实际行动方计次，不能按奇偶推断额外回合或跳过空缺。
+        turn = 1 if row[9] == 2 else row[7] + (row[9] == 0)
+        k = 0
+        while turn in first and k < 3:
+            step = first[turn]
+            if step["Seat"] != seat:
+                if step["EventCursor"] >= cursor and turn in losses:
+                    targets[i, k] = losses[turn]
+                k += 1
+            turn += 1
+    return targets.reshape(len(rows), len(SCALARS["damage"]))
+
+
+def board_clear_labels(game, rows):
+    """仅在我方结束时已有至少两个战场占位，预测紧接的对手回合结算后是否空场。"""
+    first = {}
+    for step in game["Steps"]:
+        first.setdefault(step["Turn"], step)
+    targets = np.full((len(rows), 1), -1, dtype=np.int8)
+    for i, row in enumerate(rows):
+        if row[9] != 1:
+            continue
+        seat, begin, turn = row[1], row[2], row[7]
+        start = game["EotSamples"][row[10]]
+        # 本座 Zone 4 含地标。只按公开占位计，回手、转移和消灭都会影响结果。
+        if sum(t["Zone"] == 4 for t in start["State"]["Tokens"]) < 2:
+            continue
+        reply, after = first.get(turn), first.get(turn + 1)
+        if (not reply or not after or reply["Seat"] == seat or after["Seat"] != seat
+                or reply["EventCursor"] != begin):
+            continue
+        end = after["EventCursor"]
+        history = game[f"EventsSeat{seat}"]
+        if not 0 <= begin < end <= len(history):
+            continue
+        # 结算爆牌占用游标，不改变结束动作。缺失结束或额外回合均不外推。
+        while end > begin and history[end - 1]["EventType"] == 13:
+            end -= 1
+        if end == begin:
+            continue
+        last = history[end - 1]
+        if last["EventType"] == 6 and not last["IsOwn"] and last["Turn"] == turn:
+            targets[i, 0] = int(not any(t["Zone"] == 4 for t in after["State"]["Tokens"]))
+    return targets
 
 
 def playable_cards(state):
@@ -97,6 +170,10 @@ def labels(game, rows, args):
     """-1 表示未知或排除，0/1 表示指定事件未发生/已发生。"""
     if args.training_aux == "horizon":
         return horizon_labels(game, rows)
+    if args.training_aux == "damage":
+        return damage_labels(game, rows)
+    if args.training_aux == "board-clear":
+        return board_clear_labels(game, rows)
     if args.training_aux == "resources":
         return resource_labels(rows)
     columns = args.columns
@@ -133,8 +210,10 @@ def labels(game, rows, args):
 
 
 def make_head(config):
-    if config.aux_task == "horizon":
-        return nn.Sequential(nn.LayerNorm(2 * config.d_model), nn.Linear(2 * config.d_model, 7))
+    if config.aux_task in SCALARS:
+        width = {"horizon": 7, "damage": 3 * (len(DAMAGE_BOUNDS) + 1)}.get(
+            config.aux_task, len(SCALARS[config.aux_task]))
+        return nn.Sequential(nn.LayerNorm(2 * config.d_model), nn.Linear(2 * config.d_model, width))
     resources = config.aux_task == "resources"
     width = config.d_model if resources else config.emb_dim
     head = nn.Sequential(nn.LayerNorm(2 * config.d_model), nn.Linear(2 * config.d_model, width + 1))
@@ -157,8 +236,15 @@ def horizon_logits(scores):
 
 def logits(model, output, args):
     query = model.aux_head(output["state_rep"])
+    if model.config.aux_task == "board-clear":
+        return query.float()
     if model.config.aux_task == "horizon":
         return horizon_logits(query)
+    if model.config.aux_task == "damage":
+        # 每个回合在 0、1–4、5–9、10+ 四档上建模，累加得到三个单调的超阈概率。
+        bins = query.float().reshape(-1, 3, len(DAMAGE_BOUNDS) + 1)
+        above = bins.flip(-1).logcumsumexp(-1).flip(-1)
+        return (above[..., 1:] - bins.logcumsumexp(-1)[..., :-1]).flatten(1)
     if model.config.aux_task == "resources":
         keys = output["start_rep"].detach()
         scores = torch.bmm(keys, query[:, :-1, None]).squeeze(-1)

@@ -18,13 +18,18 @@ import train_autostone as auto
 
 
 def random_model(vocab_size, seed, multideck=False, *, action_head="v3", resource_encoder="mean",
-                 public_history="counts", aux_task=None, aux_weight=.1, match_c_init=False, combat_bias=False):
+                 public_history="counts", aux_task=None, aux_weight=.1, match_c_init=False, combat_bias=False,
+                 bound_attacks=False, v4_size=None):
+    if v4_size is not None and (not multideck or v4_size not in auto.V4_SIZES):
+        raise ValueError("Expected a supported V4 size and a multideck student")
+    shape = auto.V4_SIZES[v4_size] if v4_size else dict(history_layers=1 if multideck else 3)
     torch.manual_seed(seed)
     config = auto.AutoConfig(history_mode="none", mask_eot_dead_features=True, eot_mask_version=3,
                              use_omniscient_critic=False, use_deck_context=multideck,
-                             history_layers=1 if multideck else 3, action_head=action_head,
+                             **shape, action_head=action_head,
                              resource_encoder=resource_encoder, public_history=public_history,
-                             aux_task=aux_task, aux_weight=aux_weight, match_c_init=match_c_init, combat_bias=combat_bias)
+                             aux_task=aux_task, aux_weight=aux_weight, match_c_init=match_c_init, combat_bias=combat_bias,
+                             bound_attacks=bound_attacks)
     return auto.random_student(vocab_size, config)
 
 
@@ -65,17 +70,42 @@ def update(model, collector, optimizer, inputs, targets, args):
     if len(rows):
         target = auto.search_policy_target(prior, inputs[0], targets, select, args)
         logp = auto.policy_log_probs(output["policy_logits"][rows], inputs[0]["act_mask"][rows])
-        loss = loss - (target * logp).sum(-1).mean()
+        odds = getattr(args, "single_win_odds", 1)
+        train_target = single_win_target(target, targets, select, rows, odds) if odds != 1 else target
+        ce = -(train_target * logp).sum(-1)
+        weight = getattr(args, "search_change_weight", 1.)
+        if weight == 1:
+            loss = loss + ce.mean()
+        else:
+            # 只改变搜索改判样本的训练权重。验证、曲线和目标分布均保持原口径。
+            changed = prior["policy_logits"][rows].argmax(-1) != target.argmax(-1)
+            loss = loss + auto.weighted_mean(ce, torch.where(changed, weight, 1.))
         kl = (torch.xlogy(target, target) - target * logp.detach()).sum().item()
     auto.optimize(model, optimizer, loss)
     return len(rows), kl
 
 
+def single_win_target(target, targets, select, rows, odds):
+    """只调整当回合实胜且唯一一次访问落在实选高分动作上的训练目标。"""
+    chosen = targets["chosen"][select, None]
+    visits = targets["search_visits"][select]
+    won = (targets["outcome"][rows] == 1) & (targets["turns"][rows] == 0)
+    # Q=12 也可能来自非终局估值。未访问的动作还可能填入同样的分数。
+    hit = ((won & (visits.sum(-1) == 1))[:, None] & (visits.gather(1, chosen) == 1)
+           & (targets["search_q"][select].gather(1, chosen) == 12))
+    p = target.gather(1, chosen)
+    extra = p * hit * (odds - 1)
+    return target.scatter(1, chosen, p + extra) / (1 + extra)
+
+
 def run(args):
     started = time.perf_counter()
+    for directory in args.offline_dirs:
+        auto.check_collector(directory, args.collector, self_update=args.from_collector)
     variants = ("action_head", "resource_encoder", "public_history", "aux_task", "aux_weight",
-                "match_c_init", "combat_bias")
+                "match_c_init", "combat_bias", "bound_attacks")
     options = {k: getattr(args, k) for k in variants if getattr(args, k, None) is not None}
+    size = getattr(args, "v4_size", None)
     collector, vocab = auto.load_checkpoint(args.collector, args.device)
     if args.evaluate:
         model, saved_vocab = auto.load_checkpoint(args.evaluate, args.device)
@@ -88,22 +118,22 @@ def run(args):
             if actual != expected:
                 raise ValueError(f"Expected {key}={expected}, got {actual}")
     elif args.init_v3:
-        from transfer_v4 import initialize
+        from transfer_v4 import expand_to_m, initialize
         model = initialize(args.init_v3, vocab, args.seed, args.student == "multideck", **options)
         if args.deck_readout_init:
             from transfer_deck_init import initialize_deck_readout
-            initialize_deck_readout(model)
+            initialize_deck_readout(model, center_main_role=args.center_main_role)
+        if size == "m":
+            expand_to_m(model)
         model = model.to(args.device)
     elif args.from_collector:
         if not collector.config.use_deck_context or collector.priv_critic is not None:
             raise ValueError("Self-update requires a public multi-deck collector")
-        for directory in args.offline_dirs:
-            recorded = directory / "collector.pt"
-            if not recorded.is_file() or not recorded.samefile(args.collector):
-                raise ValueError("Self-update must use the collector saved with this round")
         torch.manual_seed(args.seed)
         model = deepcopy(collector)
     else:
+        if size:
+            options["v4_size"] = size
         model = random_model(len(vocab) + 1, args.seed, args.student == "multideck", **options)
         if args.card_init:
             from card_semantics import initialize_cards
@@ -116,20 +146,35 @@ def run(args):
         init["from_v3"] = True
         if args.deck_readout_init:
             init["deck_readout_init"] = True
+        if args.center_main_role:
+            init["center_main_role"] = True
+        if args.freeze_count_weights:
+            # V3 迁移已将投影清零。保留两组相同的可训练偏置，只去掉事件计数信号。
+            model.event_counts.weight.requires_grad_(False)
+            init["freeze_count_weights"] = True
     if args.no_dropout:
         init["no_dropout"] = True
     if args.branch_lr_scale != 1:
         init["branch_lr_scale"] = args.branch_lr_scale
+    if args.search_change_weight != 1:
+        init["search_change_weight"] = args.search_change_weight
     if args.mask_hand_age or model.config.mask_hand_age or collector.config.mask_hand_age:
         model.config = replace(model.config, mask_hand_age=True)
         collector.config = replace(collector.config, mask_hand_age=True)
         auto.warn_legacy_search()
     collector.eval().requires_grad_(False)
+    if size and model.config.v4_size != size:
+        raise ValueError(f"Expected v4_size={size}, got {model.config.v4_size}")
     if auto.eot_mask_settings(collector.config) != auto.eot_mask_settings(model.config):
         raise ValueError("Student and collector must use identical EOT masking")
     if collector.config.use_deck_context and not model.config.use_deck_context:
         raise ValueError("A deck-conditioned collector requires starting decks for target reconstruction")
     args.public_collector = collector.config.public_history != "counts"
+    if getattr(args, "single_win_odds", 1) != 1:
+        init["single_win_odds"] = args.single_win_odds
+    defer_holdout = getattr(args, "defer_holdout", False)
+    if defer_holdout:
+        init["defer_holdout"] = True
     if model.config.use_deck_context:
         from multideck import load_decks
         args.decks = load_decks(args.offline_dirs, vocab)
@@ -141,7 +186,7 @@ def run(args):
 
     def full_validation():
         metrics = validate(val)
-        if holdout:
+        if holdout and not defer_holdout:
             metrics.update(validate(holdout, "holdout"))
         return metrics
 
@@ -205,16 +250,21 @@ def run(args):
         args.out.mkdir(parents=True, exist_ok=False)
         report(epoch=0, **full_validation())
 
-    def save_progress():
-        auto.save_checkpoint(resume, model, vocab, settings=settings, optimizer=optimizer.state_dict(),
-                             history=history, train_totals=(count, kl_sum), rng=torch.get_rng_state(),
-                             cuda_rng=torch.cuda.get_rng_state(args.device) if cuda else None)
-        # 从同一恢复点重写曲线，避免中途退出后追加重复记录。
+    def write_metrics():
         tmp = args.out / "metrics.jsonl.tmp"
         tmp.write_text("".join(json.dumps(row, allow_nan=False) + "\n" for row in history))
         tmp.replace(args.out / "metrics.jsonl")
 
-    if not args.resume:
+    def save_progress():
+        auto.save_checkpoint(resume, model, vocab, settings=settings, optimizer=optimizer.state_dict(),
+                             history=history, train_totals=(count, kl_sum), rng=torch.get_rng_state(),
+                             cuda_rng=torch.cuda.get_rng_state(args.device) if cuda else None)
+        write_metrics()
+
+    if args.resume:
+        # 最后一步也可能在断点替换后、指标替换前中断，此时不会再有下一次保存。
+        write_metrics()
+    else:
         save_progress()
     stop = min(steps, step + args.max_updates) if args.max_updates else steps
     for epoch in range(1, args.epochs + 1):
@@ -274,11 +324,18 @@ def main():
     parser.add_argument("--from-collector", action="store_true", help="C 自博弈从本轮采样参数和归一化统计接续更新")
     parser.add_argument("--init-v3", type=Path, help="迁移无历史 V3 的公开决策参数及归一化，搜索先验仍来自 --collector")
     parser.add_argument("--deck-readout-init", action="store_true", help="迁移时将牌表分支的零初始化移到输出投影")
+    parser.add_argument("--center-main-role", action="store_true", help="让普通主牌的单份和双份偏移在迁移初始化时互为相反数")
+    parser.add_argument("--freeze-count-weights", action="store_true",
+                        help="V3 迁移的 public_counts 对照，冻结零计数权重，保留偏置和牌表")
     parser.add_argument("--no-dropout", action="store_true", help="训练时关闭 dropout，与离线 ExIt 的前向模式一致")
+    parser.add_argument("--search-change-weight", type=float, default=1.,
+                        help="搜索目标首选与采样器先验不同时的策略损失权重，按批内权重和归一化")
     parser.add_argument("--branch-lr-scale", type=float, default=1.,
-                        help="从 V3 迁移到多牌组模型时，新增参数相对主干的学习率倍数")
+                        help="V3 迁移新增分支的学习率倍数，base + flat 仅缩放动作交互投影")
     parser.add_argument("--token-init", choices=("attributes", "positions", "both"),
                         help="仅随机学生初始化。属性投影权重乘 4、位置向量乘 0.25，或两者同时使用。默认保持原样。")
+    parser.add_argument("--v4-size", choices=auto.V4_SIZES,
+                        help="多牌组主干默认 s，V3 迁移可等价扩层到 m。评估或自更新时只核对检查点")
     parser.add_argument("--action-head", choices=auto.ACTION_HEADS, help="学生动作头，默认 v3，评估时仅核对")
     parser.add_argument("--combat-bias", action="store_true", default=None,
                         help="扁平动作头学习公开攻血差的线性偏置，评估时仅核对")
@@ -288,7 +345,11 @@ def main():
     parser.add_argument("--aux-task", choices=distill_aux.TASKS, help="单项训练辅助任务，评估时仅核对")
     parser.add_argument("--aux-weight", type=float, help="训练辅助损失权重，默认 0.1，评估时仅核对")
     parser.add_argument("--data-index", type=Path, help="两种学生共用的分片偏移、切分与训练集归一化统计")
-    parser.add_argument("--holdout-seeds", type=Path, help="近似牌组留出种子 JSON 数组，两座位均隔离")
+    parser.add_argument("--bound-attacks", action="store_true", default=None,
+                        help="随机学生仅将七列攻击特征限制在 ±50 后再归一化，评估时核对")
+    parser.add_argument("--single-win-odds", type=int, choices=(1, 2), default=1,
+                        help="仅训练时，实选为唯一一次访问且 Q=12、该回合实际获胜时的目标赔率倍数")
+    auto.add_holdout_options(parser)
     parser.add_argument("--resume", action="store_true", help="从输出目录的 resume.pt 继续相同训练")
     parser.add_argument("--save-every", type=int, default=500, help="保存进度并抽查验证集前128局的更新间隔")
     parser.add_argument("--max-updates", type=int, help="本次最多更新次数，不改变总预算或学习率曲线")
@@ -305,21 +366,38 @@ def main():
     args = parser.parse_args()
     if args.lr is None:
         args.lr = 3e-6 if args.init_v3 else 3e-4
+    if (not math.isfinite(args.search_change_weight) or args.search_change_weight <= 0
+            or (args.evaluate and args.search_change_weight != 1)):
+        parser.error("--search-change-weight requires a positive finite training weight")
     if args.deck_readout_init and (not args.init_v3 or args.student != "multideck"):
         parser.error("--deck-readout-init requires --init-v3 --student multideck")
-    if args.branch_lr_scale != 1 and (not args.init_v3 or args.student != "multideck"
+    if args.center_main_role and not args.deck_readout_init:
+        parser.error("--center-main-role requires --deck-readout-init")
+    if args.freeze_count_weights and (not args.init_v3 or args.student != "multideck"
+                                      or args.public_history != "public_counts"):
+        parser.error("--freeze-count-weights requires --init-v3 --student multideck --public-history public_counts")
+    base_flat = args.student == "base" and args.action_head == "flat" and args.init_v3 is not None
+    if args.branch_lr_scale != 1 and (not args.init_v3 or (args.student != "multideck" and not base_flat)
                                       or args.branch_lr_scale <= 0 or not math.isfinite(args.lr * args.branch_lr_scale)):
-        parser.error("--branch-lr-scale requires a positive multiplier with --init-v3 --student multideck")
+        parser.error("--branch-lr-scale requires a positive multiplier with --init-v3 and a deck or flat student")
     if args.init_v3 and (args.from_collector or args.evaluate or args.token_init or args.resource_encoder
                          or args.aux_task or args.action_head == "hierarchical"):
-        parser.error("--init-v3 supports only a base or deck student with the original or flat policy")
+        parser.error("--init-v3 supports only a base or deck student with a v3, flat or query policy")
     if args.student and args.out is None:
         parser.error("--student requires --out")
+    if args.v4_size and (args.student == "base" or (args.init_v3 and args.v4_size == "l")):
+        parser.error("--v4-size requires a multideck student and cannot widen a V3 transfer to L")
     if args.combat_bias and not args.evaluate and (args.student != "multideck" or args.action_head != "flat"
                                                    or args.from_collector or getattr(args, "init_v3", None)):
         parser.error("--combat-bias requires a random multideck student with --action-head flat")
     if args.workers < 0:
         parser.error("--workers must be non-negative")
+    if args.single_win_odds != 1 and (args.evaluate or getattr(args, "search_change_weight", 1) != 1):
+        parser.error("--single-win-odds requires training with unweighted search rows")
+    if args.bound_attacks and (args.from_collector or getattr(args, "init_v3", None)):
+        parser.error("--bound-attacks requires random initialization or a matching checkpoint for evaluation")
+    if getattr(args, "defer_holdout", False) and not args.holdout_seeds:
+        parser.error("--defer-holdout requires --holdout-seeds")
     if args.match_c_init and (args.student == "multideck" or args.from_collector or getattr(args, "init_v3", None)):
         parser.error("--match-c-init requires a randomly initialized base student or a matching checkpoint")
     if args.from_collector and args.student != "multideck":
@@ -332,9 +410,9 @@ def main():
         parser.error("--card-init cannot use transferred weights or privileged supervision")
     if args.aux_weight is not None and not args.aux_task:
         parser.error("--aux-weight requires --aux-task")
-    if (args.action_head or args.resource_encoder or args.public_history or args.aux_task) and (
+    if ((args.action_head and not base_flat) or args.resource_encoder or args.public_history or args.aux_task) and (
             args.from_collector or args.student == "base"):
-        parser.error("Specify the model variant only for a new multideck student or evaluation")
+        parser.error("These variants require a new multideck student except --init-v3 --student base --action-head flat")
     if args.save_every < 1 or (args.max_updates is not None and args.max_updates < 1):
         parser.error("Expected positive update limits")
     if args.batch_games < 1 or args.epochs < 1 or not math.isfinite(args.lr) or args.lr <= 0:

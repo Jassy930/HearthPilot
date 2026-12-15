@@ -161,6 +161,26 @@ namespace SabberStoneCore.Actions
         public static Card[] Candidates(Game game, Controller controller, string recipe, int sourceDbfId) =>
             (Card[])Table(game, controller, recipe, sourceDbfId).Candidates.Clone();
 
+        internal static Card SampleBody(Game game, Controller controller, string recipe, int seed)
+        {
+            var table = Table(game, controller, recipe, Cards.FromId(recipe).AssetId);
+            var offers = controller.Choice.Choices.Select(id => game.IdEntityDic[id].Card.Id).ToArray();
+            var random = new Random(seed ^ 0x41534D);
+            Card sampled = null;
+            double total = 0;
+            foreach (var body in table.Primaries)
+            {
+                var donors = table.Donors[body];
+                int n = donors.Length;
+                if (offers.Length != Math.Min(2, n) || !offers.All(id => donors.Any(d => d.Id == id))) continue;
+                // 本体先验均匀。TakeTwo 无放回抽取，按展示整组供体的概率加权。
+                double weight = n == 1 ? 1 : 1.0 / (n * (n - 1));
+                total += weight;
+                if (random.NextDouble() * total < weight) sampled = body;
+            }
+            return sampled ?? throw new InvalidOperationException("Incompatible Assemble donor offers: " + recipe);
+        }
+
         private static Card[] DonorOffers(Game game, Controller controller, IEntity source, string recipe, int dbfId, TaskStack stack)
         {
             if (recipe == "BE_702" && !controller.IsComboActive) return Array.Empty<Card>();

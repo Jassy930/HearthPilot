@@ -15,7 +15,7 @@ namespace SabberStoneCore.CardSets.Client.Sets
         {
             card.Implemented = true;
             card.ExcludeFromLegacyRandomPools = true;
-            card.PoweredUpWhen(DeckMinionsShareRace);
+            PoweredUp.Register(card, DeckMinionsShareRace, readsHiddenCards: true);
             card.Power = new Power { PowerTask = new CustomTask((g, c, s, t, stack) => {
                 if (!DeckMinionsShareRace((IPlayable)s)) return;
                 var ctx = new EffectContext(g, c.Id, s.Id, stack: stack);

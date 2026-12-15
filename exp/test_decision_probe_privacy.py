@@ -59,6 +59,93 @@ def test_private_choice_may_be_seen_by_owner_and_label_but_not_opponent():
     assert run(g)["violations"] == {"private_action": 1}
 
 
+@pytest.mark.parametrize("card", ["EDR_524", "CAP_401", "EDR_256", "TIME_443"])
+def test_hidden_highlights_are_distinct_from_board_attrs_and_own_deck_review(card):
+    g = fixture()
+    token = dict(Zone=3, CardId=card, Attrs=[0.] * 44)
+    g["Steps"][0]["State"]["Tokens"].append(token)
+    assert run(g)["coverage"][f"conditional_hand/{card}"] == 1
+    token["Attrs"][35] = 1.
+    report = run(g)
+    key = "violations" if card in ("EDR_524", "CAP_401") else "review"
+    assert report[key] == {f"highlight/{card}": 1}
+    token["Zone"] = 4
+    assert not run(g)[key]
+
+
+def test_gift_sources_require_adjacent_own_play_and_check_the_correct_deck_size():
+    g = fixture()
+    play, choice = g["Steps"][:2]
+    play["Actions"][0].update(ActionType=0, SourceCardId="EDR_856")
+    for seat in (1, 2):
+        g[f"EventsSeat{seat}"][1].update(EventType=1, SourceCardId="EDR_856")
+    choice["Actions"][0]["SourceCardId"] = "EDR_102t"
+    tokens = choice["State"]["Tokens"]
+    tokens.append(dict(Zone=1, CardId="own", Attrs=[0.] * 13 + [2 / 30]))
+    for i, card in enumerate(("b", "a")):
+        offer = dict(Zone=8, Slot=i, CardId=card, Attrs=[0.] * 44)
+        offer["Attrs"][10] = (i + 1) / 10
+        tokens.append(offer)
+        if i:
+            choice["Actions"].append(choice["Actions"][0].copy())
+        choice["Actions"][i].update(TargetTokenIdx=len(tokens), TargetCardId=card)
+    report = run(g)
+    assert not report["violations"]
+    assert report["review"] == {"offer_size_match/EDR_856": 1}
+    assert report["first"]["offer_size_match/EDR_856"]["offers"] == [(0, "b"), (1, "a")]
+    play["Actions"][0]["SourceCardId"] = "EDR_528"
+    report = run(g)
+    assert not report["review"] and report["coverage"]["offers/EDR_528/2"] == 1
+    play["Actions"][0]["SourceCardId"] = "other"
+    assert probe.offer_source(g["Steps"], 1) is None
+    play["Actions"][0]["SourceCardId"] = choice["Actions"][0]["SourceCardId"] = "TIME_432"
+    assert probe.offer_source(g["Steps"], 1) == "TIME_432/after_play"
+    play["Actions"][0]["ActionType"] = 4
+    assert probe.offer_source(g["Steps"], 1) == "TIME_432/after_choice"
+    play["Seat"] = 1
+    assert probe.offer_source(g["Steps"], 1) is None
+
+
+def test_short_offers_check_pointers_slots_and_visible_ties_without_treating_hand_as_deck():
+    g = fixture()
+    step = g["Steps"][1]
+    tokens = step["State"]["Tokens"]
+    step["Actions"] = []
+    for i in range(2):
+        tokens.append(dict(Zone=8, Slot=i, CardId="same", Attrs=[0.] * 44))
+        tokens[-1]["Attrs"][0] = tokens[-1]["Attrs"][10] = tokens[-1]["Attrs"][11] = .2
+        step["Actions"].append(dict(ActionType=4, SourceCardId="JAIL_303", TargetCardId="same",
+                                    TargetTokenIdx=len(tokens)))
+    assert not run(g)["violations"] and not run(g)["review"]
+    for field in (10, 0, 11, 2, 3, 4, 17):
+        tokens[-2]["Attrs"][field] += 1
+        assert run(g)["violations"] == {"offer_order/JAIL_303": 1}
+        tokens[-2]["Attrs"][field] = tokens[-1]["Attrs"][field]
+    tokens[-1]["CardId"] = step["Actions"][1]["TargetCardId"] = "a"
+    assert run(g)["violations"] == {"offer_order/JAIL_303": 1}
+    tokens[-1]["Attrs"][10] = tokens[-2]["Attrs"][10] = 3.
+    assert not run(g)["violations"]
+    step["Actions"].reverse()
+    assert run(g)["violations"] == {"offer_pointer/JAIL_303": 1}
+    step["Actions"].reverse()
+    tokens[-1]["Slot"] = 0
+    assert run(g)["violations"] == {"offer_pointer/JAIL_303": 1}
+
+
+def test_offer_definition_breaks_current_stat_ties_before_keywords():
+    left = dict(CardId="CORE_GVG_114", Attrs=[0.] * 44)
+    a = left["Attrs"]
+    a[0], a[2], a[3], a[10], a[11] = .6, .5, .7, .7, .7
+    right = deepcopy(left)
+    right["Attrs"][2] = .6
+    a[4] = 1.
+    assert not probe.inverted_offer(left, right)
+    assert probe.inverted_offer(right, left)
+    # 同一截断值不能排除原始攻击差异，后续字段不再决定顺序。
+    a[2] = right["Attrs"][2] = 10.
+    assert not probe.inverted_offer(left, right)
+
+
 @pytest.mark.parametrize("key", ["Turn0Samples", "Steps", "EotSamples"])
 @pytest.mark.parametrize("failure", ["aya_dense", "aya_token", "private_power_tag", "power_components",
                                      "named_secret", "opponent_stored_spell", "hand_age", "prior"])

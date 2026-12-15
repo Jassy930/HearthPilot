@@ -161,15 +161,17 @@ internal sealed class OwnDeckLedger
                 if (block.BlockType == BlockType.POWER && currentPlay != null && block.Source == currentPlay.EntityId
                     && currentPlay.DefinitionKnown)
                 {
-                    if (currentPlay.DbfId == 116495) effects[currentPlay.Sequence] = DeckOperationKind.Transform;
-                    if (currentPlay.DbfId == 119928) effects[currentPlay.Sequence] = AzsharaOption(playOption);
-                    if (currentPlay.DbfId == 122833 && GeneratedSlots(game.PowerHistory.Full, block, player.PlayerId).Any())
+                    // Watfin 变体共用占位号。只用打出时冻结的可见定义，不能从变形后的牌库反推。
+                    int dbf = DiscoverRealRules.VisibleBase(currentPlay.Definition.ReadDefinition())?.AssetId ?? 0;
+                    if (dbf == 116495) effects[currentPlay.Sequence] = DeckOperationKind.Transform;
+                    if (dbf == 119928) effects[currentPlay.Sequence] = AzsharaOption(playOption);
+                    if (dbf == 122833 && GeneratedSlots(game.PowerHistory.Full, block, player.PlayerId).Any())
                         effects[currentPlay.Sequence] = DeckOperationKind.ReplaceAll;
-                    if (IsSpellCopy(currentPlay.DbfId))
+                    if (IsSpellCopy(dbf))
                         foreach (int id in GeneratedSlots(game.PowerHistory.Full, block, player.PlayerId))
                         {
                             var arrival = deckMoves[id].FirstOrDefault(m => m.Entered);
-                            if (arrival != null) effects[arrival.Sequence] = CopyKind(currentPlay.DbfId);
+                            if (arrival != null) effects[arrival.Sequence] = CopyKind(dbf);
                         }
                 }
             }

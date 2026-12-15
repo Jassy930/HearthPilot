@@ -18,7 +18,7 @@ namespace SabberStoneCore.CardSets.Client.Sets
         {
             card.Implemented = true;
             card.ExcludeFromLegacyRandomPools = true;
-            card.PoweredUpWhen(DeckHasNoMinions);
+            PoweredUp.Register(card, DeckHasNoMinions, readsHiddenCards: true);
             var discover = new DiscoverThenContinueTask(TimeTravelPools.DiscoverMinion(), recipeDbfId: DbfId);
             var collect = new CustomTask((g, c, s, t, stack) => {
                 foreach (var chosen in stack.Playables)

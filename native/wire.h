@@ -19,15 +19,17 @@ constexpr int max_frame = 64 << 20;
 
 struct Masks {
     int version, vocab, events;
-    bool history, previous, deck_context;
+    bool history, previous, deck_context, skip_burns;
     std::vector<bool> global, eot;
     explicit Masks(const std::string& metadata) {
         std::istringstream in(metadata);
         std::string mode;
         if (!(in >> version >> mode >> vocab >> events) || version < 0 || version > 3 || vocab <= 0 || events <= 0 ||
-                (mode != "none" && mode != "full" && mode != "prev_turns" && mode != "deck_v1" && mode != "deck_v2"))
+                (mode != "none" && mode != "full" && mode != "prev_turns" && mode != "deck_v1" && mode != "deck_v2" &&
+                 !(version == 3 && mode == "none_v2")))
             throw std::runtime_error("Export the V3 model with exp/export_native_policy.py");
         deck_context = mode == "deck_v1" || mode == "deck_v2";
+        skip_burns = deck_context || mode == "none_v2";
         history = mode == "full" || mode == "prev_turns" || mode == "deck_v2";
         previous = mode == "prev_turns";
         for (auto* mask : {&global, &eot}) {
@@ -130,9 +132,8 @@ struct Reader {
             auto [kind, own, side, step, turn] = event;
             if (kind >= masks.events || own > 1 || side >= 7 || step >= 16 || turn >= 64)
                 throw std::invalid_argument("Invalid event metadata");
-            // 单独估值看末条事件，分组估值由根和候选的位置决定掩码。
-            // 结束回合的结算可能追加爆牌。旧模型沿用原掩码。
-            if (input == Input::value && !(masks.deck_context && kind == 13)) eot = kind == 6 && own == 1;
+            // 爆牌属于上一动作的结算。旧 none 包保留原判定，分组估值仍按根和候选位置。
+            if (input == Input::value && !(masks.skip_burns && kind == 13)) eot = kind == 6 && own == 1;
             if (masks.history) {
                 std::copy_n(event, 5, &r.ev_meta[5 * i]);
                 if (turn == 0 || (!own && kind != 13)) last_opp = std::max(last_opp, int(turn));

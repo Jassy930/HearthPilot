@@ -53,6 +53,7 @@ def test_branch_and_value():
     assert reader("<5f", q.payload, 8 + 84 * 4) == (0.,) * 5
     assert reader("<ii", q.payload, 8 + 512 + 3 * 4 + 2 * 8) == (0, 2)
     assert q.states == q.remaining == 1 and q.decks == 0
+    assert q.wire_widths == dict(deck=2, played=0, tok_ids=0, act_info=2, ev_meta=0, start_cards=0)
     out = struct.pack("<Bi", 0, 8) + struct.pack("<fi2f", 1., 2, 2., 2.) * 8
     q.validate(out)
     for invalid in (b"", b"\1", out[:-1], out + b"x", out[:1] + b"\0" + out[2:],
@@ -60,9 +61,23 @@ def test_branch_and_value():
         with pytest.raises(ValueError):
             q.validate(invalid)
     value = bench.query(2, rows, {}, None)
+    assert value.wire_widths == q.wire_widths | dict(act_info=0, ev_meta=2)
     value.validate(struct.pack("<Bi8f", 0, 8, *range(8)))
     with pytest.raises(ValueError):
         value.validate(out)
+
+
+def test_mixed_widths():
+    g = sample()
+    step = g["Steps"][0]
+    token = dict(CardId="a", Zone=2, Slot=0, Attrs=[])
+    state = dict(step["State"], OwnDeck=[], OppPlayed=[dict(Id="b", Count=1)], Tokens=[token])
+    rows = [(step, "A", []), (dict(step, State=state, Actions=step["Actions"][:1]), "B", g["EventsSeat2"])]
+    decks = {"A": ((1, 2, 0, 1), (2, 1, 0, 1)), "B": ((2, 1, 0, 1),)}
+    for order in (rows, rows[::-1]):
+        q = bench.query(3, order, {"a": 1, "b": 2}, decks, public=True)
+        assert q.wire_widths == dict(deck=2, played=1, tok_ids=1, act_info=2, ev_meta=2, start_cards=2)
+        assert sum(q.actions) == 3
 
 
 def test_public_history(monkeypatch, tmp_path):
@@ -88,6 +103,7 @@ def test_public_history(monkeypatch, tmp_path):
         x, y = bench.prepare(pools, tmp_path, info)["Steps", 2]
         assert x.payload[4:8] == b"\x83\0\x02\0"
         assert x.payload != y.payload and x.states == y.states == 2
+        assert x.wire_widths == y.wire_widths == dict(deck=2, played=0, tok_ids=0, act_info=2, ev_meta=256, start_cards=1)
         assert len(x.payload) - len(legacy[0].payload) == 2 * 256 * 37
         reader = FrameReader(x.payload, 8)
         for tail in ([6, 1], [1, 6]):
@@ -103,8 +119,37 @@ def test_public_history(monkeypatch, tmp_path):
         assert reader.offset == len(x.payload)
 
 
+def test_batch_drift_uses_same_rows_and_checks_reference(monkeypatch, tmp_path):
+    monkeypatch.setattr(bench, "SIZES", (1, 2))
+    step = sample()["Steps"][0]
+    items = [(step, "A", []), (dict(step, Actions=step["Actions"][:1]), "B", [])]
+    pools = {"Steps": items, "EotSamples": items}
+    info = dict(history_mode="none", vocab={})
+
+    def rpc(q):
+        op = q.payload[4]
+        reply = b"\0" if op == 1 else struct.pack("<Bi", 0, len(q.actions))
+        for n in q.actions:
+            if op == 2:
+                reply += struct.pack("<f", len(q.actions))
+            else:
+                reply += struct.pack(f"<fi{n}f", n, n, *([0., 1. if op == 1 else -1.][:n]))
+        return reply
+
+    rows, expected = bench.batch_drift(pools, tmp_path, info, rpc)
+    policy, reverse, value, _ = rows
+    assert policy["rows"] == 2 and policy["top1_changed"] == policy["logits_changed"] == 1
+    assert 0 < policy["kl_mean"] < policy["kl_max"]
+    assert reverse["top1_changed"] == reverse["value_changed"] == 0
+    assert value["value_mae"] == 1 and "kl_mean" not in value
+    assert bench.batch_drift(pools, tmp_path, info, rpc, expected)[0] == rows
+    expected["Steps", 1, 1] = b"wrong"
+    with pytest.raises(ValueError, match="对照不符"):
+        bench.batch_drift(pools, tmp_path, info, rpc, expected)
+
+
 def test_measure(monkeypatch):
-    pair = [bench.Query(bytes([k]), [0], 0, 1, 1) for k in (1, 2)]
+    pair = [bench.Query(bytes([k]), [0], 0, 1, 1, {"tok_ids": k}) for k in (1, 2)]
     cases = {("EotSamples", 1): pair}
     expected = {("EotSamples", 1): [b"a", b"b"]}
     clock = iter((0, 1000000, 0, 1000000, 0, 1000, 0, 3000))
@@ -121,6 +166,13 @@ def test_measure(monkeypatch):
     result, = bench.measure(cases, rpc, stats, expected, 2, 2)
     assert calls == pair * 2 and result["p50_us"] == 2 and result["rows_per_s"] == 500000
     assert result["measured"] == dict(batches=2, rows=2, graphs=0, fallback=0, ties=0)
+    assert [x["p50_us"] for x in result["inputs"]] == [1, 3]
+    clock = iter((0, 50000, 0, 50000, 0, 50000, 0, 3000, 0, 1000, 0, 5000))
+    calls.clear()
+    odd, = bench.measure(cases, rpc, stats, expected, 3, 3)
+    assert calls == pair * 3
+    assert [(x["wire_widths"], x["samples"], x["p50_us"]) for x in odd["inputs"]] == [
+        ({"tok_ids": 1}, 1, 1), ({"tok_ids": 2}, 2, 4)]
     monkeypatch.setattr(bench, "perf_counter_ns", lambda: 0)
     with pytest.raises(ValueError, match="对照不符"):
         bench.measure(cases, lambda _: b"a", stats, expected, 2, 2)
@@ -130,13 +182,14 @@ def test_measure(monkeypatch):
 
 def test_model_metadata(tmp_path):
     policy = tmp_path / "policy.pt"
-    for variants in ({}, {"token_init": "both"}, {"action_head": "flat", "resource_encoder": "mean"}):
+    for variants in ({}, {"token_init": "both"}, {"action_head": "flat", "resource_encoder": "mean"},
+                     {"v4_size": "m"}, {"v4_size": "l", "action_head": "query"}):
         info = dict(arch_version=3, vocab={"a": 1}, **variants)
         with ZipFile(policy, "w") as package:
             package.writestr("policy/extra/vocab.json", json.dumps(info))
         meta = bench.model_metadata(policy, info)
         assert meta["prepared"] is None
-        for key in ("token_init", "action_head", "resource_encoder"):
+        for key in ("token_init", "action_head", "resource_encoder", "v4_size"):
             assert meta[key] == variants.get(key)
         with pytest.raises(ValueError, match="与导出包不符"):
             bench.model_metadata(policy, info | {"token_init": "positions"})

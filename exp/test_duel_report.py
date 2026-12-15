@@ -1,4 +1,7 @@
 from collections import Counter
+from contextlib import redirect_stdout
+import csv
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -7,7 +10,9 @@ from unittest.mock import patch
 
 from deck_holdout import held_seeds, independent_pool, public_population
 from deck_pool import Deck, read_holdout, read_plan, similar_groups
-from duel_report import analyze, compare_run, exposure, paired_rates, training_pairs
+from duel_report import (analyze, check_native_result, check_paired_inputs, compare_run, exposure, main,
+                         paired_rates, training_pairs)
+from duel_table import groups, matrix, summary
 
 
 def deck(cards, hero="MAGE", sides=()):
@@ -98,6 +103,32 @@ class DuelReportTests(unittest.TestCase):
         self.assertEqual(report["class_matrix"]["MAGE"]["DRUID"]["draws"], 0)
         self.assertEqual(report["exact"]["seen_pair"], report["total"])
 
+    def test_duel_table_cross_checks_directional_results(self):
+        report = self.run_report()
+        self.assertEqual(summary("student", report)["draws"], 1)
+        exact = next(r for r in groups("student", report) if r["group"] == "exact")
+        self.assertEqual((exact["label"], exact["games"], exact["wins"]), ("seen_pair", 8, 4))
+        rows = list(matrix({"student": report}, "class"))
+        self.assertEqual((rows[0]["candidate"], rows[0]["DRUID"], rows[0]["MAGE"]), ("DRUID", "", "2/4"))
+        del report["class_matrix"]["DRUID"]
+        with self.assertRaisesRegex(ValueError, "inconsistent class games"):
+            list(matrix({"student": report}, "class"))
+
+    def test_ordinary_decks_must_alternate_initiative_within_each_seed(self):
+        for row in self.primary + self.swapped:
+            row["FirstSeat"] = 1
+        report = self.run_report()
+        self.assertEqual(report["initiative"]["first"]["games"], 4)
+        self.assertEqual(report["order_rule"]["ordinary"], report["total"])
+        # 两次交换模型仍完全一致，但同一套牌在这个种子的两座均先手。
+        self.primary[-1]["FirstSeat"] = self.swapped[-1]["FirstSeat"] = 2
+        with self.assertRaisesRegex(ValueError, "alternate initiative"):
+            self.run_report()
+        for d in self.decks.values():
+            d.main["JAIL_504"] = 1
+        with self.assertRaisesRegex(ValueError, "alternate initiative"):
+            self.run_report()
+
     def test_aya_keeps_deck_second_after_swapping_seats(self):
         self.assertNotIn("initiative", self.run_report())
         self.decks["A #1"].main["JAIL_504"] = 1
@@ -137,6 +168,247 @@ class DuelReportTests(unittest.TestCase):
         self.assertIsNone(paired_rates({1: 3}, {1: 2})["ci95"])
         with self.assertRaisesRegex(ValueError, "seeds"):
             paired_rates({1: 3}, {2: 3})
+
+    def test_compare_cli_checks_first_player_and_keeps_legacy_reports(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("deck_pool.decode_deck", side_effect=deck):
+            root = Path(tmp)
+            current, reference = root / "student", root / "ref"
+            plan = dict(First=1, Decks=[dict(Label=k, Code=c) for k, c in zip(self.decks, ("aaa", "bbb"))],
+                        Pairs=[[0, 1], [0, 1]])
+            (root / "train.json").write_text(json.dumps(dict(plan, First=5)))
+            for folder in (current, reference):
+                folder.mkdir()
+                (folder / "plan.json").write_text(json.dumps(plan))
+            cli = ["duel_report", str(current / "plan.json"), "--training", str(root / "train.json"),
+                   "--primary", str(current / "primary-0.jsonl"), "--opponent", str(current / "opponent-0.jsonl")]
+
+            def write(folder, first):
+                for name, batch in (("primary", self.primary), ("opponent", self.swapped)):
+                    lines = [json.dumps(dict(r, FirstSeat=first) if first else r) for r in batch]
+                    (folder / f"{name}-0.jsonl").write_text("\n".join(lines if folder == current else reversed(lines)))
+
+            def report(compare=True):
+                argv = cli + (["--compare-run", str(reference)] if compare else [])
+                with patch("sys.argv", argv), redirect_stdout(io.StringIO()) as stream:
+                    main()
+                    return json.loads(stream.getvalue())
+
+            for a, b in ((1, 2), (None, 1), (2, None), (None, None), (2, 2)):
+                with self.subTest(current=a, reference=b):
+                    write(current, a)
+                    write(reference, b)
+                    single = report(compare=False)
+                    self.assertEqual("initiative" in single, a is not None)
+                    if a != b:
+                        with self.assertRaisesRegex(ValueError, "initiative"):
+                            report()
+                    else:
+                        paired = report()
+                        self.assertEqual(paired["total"], single["total"])
+                        self.assertEqual(paired["paired"], {"total": dict(seeds=2, reference_winrate=.5,
+                                                                         delta=0., ci95=[0., 0.])})
+
+    def test_native_report_binds_the_two_rounds_and_checks_each_score(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("deck_pool.decode_deck", side_effect=deck):
+            root = Path(tmp)
+            current, reference = root / "student", root / "ref"
+            plan = dict(First=1, Decks=[dict(Label=k, Code=c) for k, c in zip(self.decks, ("aaa", "bbb"))],
+                        Pairs=[[0, 1], [0, 1]])
+            (root / "train.json").write_text(json.dumps(dict(plan, First=5)))
+            counts = dict(paired_seeds=2, combined=dict(games=8, wins=4, losses=3, draws=1),
+                          primary=dict(games=4, wins=2, losses=2, draws=0),
+                          opponent=dict(games=4, wins=2, losses=1, draws=1))
+            for folder in (current, reference):
+                folder.mkdir()
+                (folder / "plan.json").write_text(json.dumps(plan))
+                (folder / "duel.json").write_text(json.dumps(counts))
+                for name, batch in (("primary", self.primary), ("opponent", self.swapped)):
+                    (folder / f"{name}-0.jsonl").write_text("\n".join(map(json.dumps, batch)))
+            first, second = current / "primary-0.jsonl", current / "opponent-0.jsonl"
+
+            def run(a=first, b=second, compare=False):
+                argv = ["duel_report", str(current / "plan.json"), "--training", str(root / "train.json"),
+                        "--primary", str(a), "--opponent", str(b)]
+                if compare:
+                    argv.extend(["--compare-run", str(reference)])
+                with patch("sys.argv", argv), redirect_stdout(io.StringIO()) as out:
+                    main()
+                    return json.loads(out.getvalue())
+
+            self.assertEqual(run(compare=True)["paired"]["total"]["delta"], 0.)
+            for a, b in ((second, first), (first, reference / second.name)):
+                with self.assertRaisesRegex(ValueError, "round"):
+                    run(a, b)
+            counts["primary"], counts["opponent"] = counts["opponent"], counts["primary"]
+            for folder in (reference, current):
+                (folder / "duel.json").write_text(json.dumps(counts))
+                with self.assertRaisesRegex(ValueError, "native duel result"):
+                    run(compare=folder == reference)
+
+    def test_compare_matches_native_models_roles_and_search_conditions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            other = root / "other"
+            other.mkdir()
+            plan = root / "plan.json"
+            for folder in (root, other):
+                (folder / plan.name).write_text('{"First": 9, "Pairs": [[0, 0]]}')
+            roles = {"primary.model": "candidate", "primary.opp_model": "baseline",
+                     "opponent.model": "baseline", "opponent.opp_model": "candidate"}
+            base = dict(engine="/bin/game", policy_server="/bin/server", baseline='/r\t"12a"', candidate="/a",
+                        first=9, seeds=1, shards=1, workers=6, mulligan_only=0, search_mode="gumbel",
+                        rollout_k=16, lethal_k=64, lethal_ms=0, mull_draws=4, plan_reuse=1, candidate_port=12,
+                        baseline_port=13, AUTOSTONE_BENCH_CLIENT_CACHE=1, HEARTHPILOT_DECK_PREP=1,
+                        HEARTHPILOT_DECK_GRAPHS=0, candidate_preparation="unsupported",
+                        baseline_preparation="unsupported", **roles)
+
+            def save(folder, data):
+                with (folder / "duel-run.tsv").open("w", newline="") as f:
+                    csv.writer(f, dialect="excel-tab").writerows(data.items())
+
+            save(root, base)
+            with self.assertRaisesRegex(ValueError, "duel conditions"):
+                check_paired_inputs(plan, other)
+            second = dict(base, candidate="/b", candidate_port=14, baseline_port=15,
+                          candidate_preparation="flat_v1 recent")
+            save(other, second)
+            check_paired_inputs(plan, other)
+            for k, v in (("baseline", "/other"), ("engine", "/game2"), ("policy_server", "/server2"),
+                         ("baseline_preparation", "off"), ("rollout_k", 4), ("workers", 5),
+                         ("HEARTHPILOT_DECK_GRAPHS", 1), ("duel_turn_ms", 500)):
+                with self.subTest(key=k), self.assertRaisesRegex(ValueError, "duel conditions"):
+                    save(other, dict(second, **{k: v}))
+                    check_paired_inputs(plan, other)
+            for changes in ({"opponent.model": "candidate"}, {"first": 1}, {"seeds": 2},
+                            {"baseline_port": 12}, {"baseline": ""}):
+                with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "duel conditions"):
+                    for folder in (root, other):
+                        save(folder, base | changes)
+                    check_paired_inputs(plan, other)
+
+            # 两轮即使都误用了同一张启动表，仍要与实测时钟、换牌和分片匹配。
+            plan.write_text('{"First": 1, "Pairs": [[0, 1], [0, 1]]}')
+            base.update(first=1, seeds=2)
+            report = self.run_report()
+            counts = dict(paired_seeds=2, combined=report["total"], primary=report["round"]["candidate"],
+                          opponent=report["round"]["baseline"])
+            (root / "duel.json").write_text(json.dumps(counts))
+            for role in ("primary", "opponent"):
+                (root / f"{role}-0.jsonl").touch()
+            save(root, base)
+            report["turn_budget"] = dict(mode="posthoc", ms=500)
+            check_native_result(root, report)
+            for change in (dict(duel_turn_ms=500), dict(mulligan_only=1), dict(shards=2)):
+                save(root, base | change)
+                with self.subTest(change=change), self.assertRaisesRegex(ValueError, "duel conditions"):
+                    check_native_result(root, report)
+            report["turn_budget"]["mode"] = "scheduled"
+            save(root, base)
+            with self.assertRaisesRegex(ValueError, "duel conditions"):
+                check_native_result(root, report)
+            save(root, dict(base, duel_turn_ms=500))
+            check_native_result(root, report)
+
+    def test_compare_cli_checks_pool_unused_decks_and_both_round_directories(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("deck_pool.decode_deck", side_effect=deck):
+            root = Path(tmp)
+            current, second, reference = root / "student", root / "swap", root / "ref"
+            plan = dict(First=1, Decks=[dict(Label=k, Code=c) for k, c in zip(self.decks, ("aaa", "bbb"))],
+                        Pairs=[[0, 1], [0, 1]])
+            (root / "train.json").write_text(json.dumps(dict(plan, First=5)))
+            for folder in (current, second, reference):
+                folder.mkdir()
+                (folder / "plan.json").write_text(json.dumps(plan))
+                (folder / "population.json").write_text('{"A #1":"aaa","B #2":"bbb"}')
+            for prefix, batch, source in (("primary", self.primary, current), ("opponent", self.swapped, second)):
+                for folder in (source, reference):
+                    (folder / f"{prefix}-0.jsonl").write_text("\n".join(map(json.dumps, batch)))
+            argv = ["duel_report", str(current / "plan.json"), "--training", str(root / "train.json"),
+                    "--primary", str(current / "primary-0.jsonl"), "--opponent", str(second / "opponent-0.jsonl"),
+                    "--compare-run", str(reference)]
+
+            def report():
+                with patch("sys.argv", argv), redirect_stdout(io.StringIO()) as stream:
+                    main()
+                    return json.loads(stream.getvalue())
+
+            self.assertEqual(report()["paired"]["total"]["delta"], 0.)
+            for folder in (current, second, reference):
+                pool = folder / "population.json"
+                for changed in ('{"A #1":"aaa","B #2":"ccc"}', None):
+                    with self.subTest(folder=folder.name, pool=changed):
+                        if changed is None:
+                            pool.unlink()
+                        else:
+                            pool.write_text(changed)
+                        with self.assertRaisesRegex(ValueError, "public population"):
+                            report()
+                    pool.write_text('{"B #2":"bbb","A #1":"aaa"}')
+                schedule = folder / "plan.json"
+                for change in (dict(First=2), dict(Pairs=[[1, 0], [0, 1]]),
+                               dict(Decks=plan["Decks"] + [dict(Label="C #3", Code="ccc")])):
+                    with self.subTest(folder=folder.name, change=change):
+                        schedule.write_text(json.dumps(dict(plan, **change)))
+                        with self.assertRaisesRegex(ValueError, "evaluation plan|evaluation pairs|Invalid or duplicate duel"):
+                            report()
+                    schedule.write_text(json.dumps(plan))
+            self.assertEqual(report()["paired"]["total"]["delta"], 0.)
+
+    def test_holdout_requires_the_training_prior_even_for_one_candidate(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("deck_pool.decode_deck", side_effect=deck):
+            root = Path(tmp)
+            first, second, swap, ref = [root / name for name in ("training", "training2", "swap", "ref")]
+            student = root / "student"
+            labels = {"A #1": "aba", "B #2": "abb", "C #3": "ccc", "D #4": "ddd"}
+            cards = [dict(Label=k, Code=v) for k, v in labels.items()]
+            expected = json.dumps({k: labels[k] for k in self.decks})
+            plan = dict(First=1, Decks=cards, Pairs=[[0, 1], [0, 1]])
+            for folder in (first, second, student, swap, ref):
+                folder.mkdir()
+                (folder / "population.json").write_text(expected)
+                (folder / "plan.json").write_text(json.dumps(plan))
+            # 8、11 更新，9 留出，10 普通验证。C、D 均不能进入公开先验。
+            (first / "plan.json").write_text(json.dumps(dict(plan, First=8, Pairs=[[0, 0], [0, 2], [3, 0]])))
+            (second / "plan.json").write_text(json.dumps(dict(plan, First=11, Pairs=[[1, 0]])))
+            held = root / "held.json"
+            held.write_text("[9]")
+            for prefix, batch, source in (("primary", self.primary, student), ("opponent", self.swapped, swap)):
+                for folder in (source, ref):
+                    (folder / f"{prefix}-0.jsonl").write_text("\n".join(map(json.dumps, batch)))
+            cli = ["duel_report", str(student / "plan.json"), "--holdout-seeds", str(held), "--training",
+                   str(first / "plan.json"), str(second / "plan.json"), "--primary", str(student / "primary-0.jsonl"),
+                   "--opponent", str(swap / "opponent-0.jsonl")]
+
+            def report(compare=False):
+                argv = cli + (["--compare-run", str(ref)] if compare else [])
+                with patch("sys.argv", argv), redirect_stdout(io.StringIO()) as stream:
+                    main()
+                    return json.loads(stream.getvalue())
+
+            single = report()
+            self.assertEqual(single["training_seeds"], 2)
+            self.assertEqual(single["total"], self.run_report()["total"])
+            self.assertEqual(report(True)["paired"]["total"]["delta"], 0.)
+            with patch("duel_report.records", side_effect=AssertionError("scores read before checking prior")):
+                for folder in (first, second, student, swap, ref):
+                    pool = folder / "population.json"
+                    for wrong in (None, labels):
+                        with self.subTest(folder=folder.name, missing=wrong is None):
+                            if wrong is None:
+                                pool.unlink()
+                            else:
+                                pool.write_text(json.dumps(wrong))
+                            with self.assertRaisesRegex(ValueError, "population"):
+                                report(compare=folder == ref)
+                        pool.write_text(expected)
+                (swap / "plan.json").write_text(json.dumps(dict(plan, Decks=cards[:2])))
+                with self.assertRaisesRegex(ValueError, "evaluation plan"):
+                    report()
+                (swap / "plan.json").write_text(json.dumps(plan))
+                for folder in (first, second, student, swap, ref):
+                    (folder / "population.json").write_text(json.dumps(labels))
+                with self.assertRaisesRegex(ValueError, "training population"):
+                    report(compare=True)
 
     def test_unclassified_external_pool_does_not_claim_new_archetypes(self):
         self.decks["unclassified #1"] = deck("uvwxyz")
@@ -201,6 +473,7 @@ class DuelReportTests(unittest.TestCase):
         self.assertEqual(report["total"], self.run_report()["total"])
         clocks = report["turn_budget"]
         self.assertEqual(clocks["mode"], "posthoc")
+        self.assertNotIn("search_stop_timing", clocks["candidate"])
         self.assertEqual(clocks["candidate"]["first_timeouts"], 1)
         self.assertEqual(clocks["baseline"]["first_timeouts"], 1)
         self.assertEqual(clocks["baseline"]["p99_ms"], 20)
@@ -210,6 +483,8 @@ class DuelReportTests(unittest.TestCase):
         self.assertEqual(clocks["total"]["wins"], 4)
         self.assertEqual(clocks["total"]["draws"], 0)
         self.assertEqual(clocks["total"]["seeds"], 2)
+        self.assertEqual(clocks["exact"]["seen_pair"], clocks["total"])
+        self.assertEqual(next(groups("fixed", report, budget=True))["scoring"], "posthoc")
         self.assertNotIn("turn_budget", self.run_report())
         for row in self.primary + self.swapped:
             row["ScheduledTurnMs"] = 10
@@ -222,6 +497,19 @@ class DuelReportTests(unittest.TestCase):
         self.assertEqual(scheduled["total"], clocks["total"])
         self.assertEqual(scheduled["class_matrix"]["MAGE"]["DRUID"]["wins"], 1)
         self.assertEqual(scheduled["archetype_matrix"]["B"]["A"]["wins"], 3)
+        fixed = summary("fixed", report, budget=True)
+        self.assertEqual((fixed["search"], fixed["scoring"], fixed["draws"]), ("fixed", "posthoc", 0))
+        timed = self.run_report()
+        self.assertEqual(summary("timed", timed)["draws"], 1)
+        self.assertEqual(summary("timed", timed, budget=True)["search"], "scheduled")
+        self.assertEqual(list(matrix({"timed": timed}, "archetype", budget=True))[1]["A"], "3/4")
+        unseen = analyze(self.plan, {5: ("B #2", "B #2")}, self.decks, self.primary, self.swapped)
+        sides = {r["label"]: r for r in groups("timed", unseen, budget=True) if r["group"] == "similar_unseen_side"}
+        self.assertEqual((sides["candidate"]["wins"], sides["opponent"]["wins"]), (1, 3))
+        self.assertEqual(sides["candidate"]["scoring"], "scheduled")
+        del unseen["turn_budget"]["similar_unseen_side"]["candidate"]
+        with self.assertRaisesRegex(ValueError, "incomplete similar_unseen_side"):
+            list(groups("timed", unseen, budget=True))
         with tempfile.TemporaryDirectory() as tmp, patch("duel_report.read_plan", return_value=self.plan):
             path = Path(tmp)
             for name, rows in (("primary", self.primary), ("opponent", self.swapped)):
@@ -238,6 +526,76 @@ class DuelReportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Incomplete"):
             analyze(self.plan, self.train, self.decks, self.primary, self.swapped, 10)
 
+    def test_stop_timing_by_seat_turn_and_first_timeout(self):
+        def play(row, *moves, opening=0):
+            row["ScheduledTurnMs"] = 10
+            row["Steps"] = sum(seat == row["Seat"] for seat, _, _ in moves)
+            row["DecisionTimes"] = [dict(Seat=1, Turn=0, Ms=0), dict(Seat=2, Turn=0, Ms=opening)]
+            row["DecisionTimes"] += [dict(Seat=s, Turn=t, Ms=ms, StoppedForTime=True) for s, t, ms in moves]
+
+        for row in self.primary + self.swapped:
+            play(row, (row["Seat"], 1, 1))
+            del row["DecisionTimes"][-1]["StoppedForTime"]
+        # 恰好 10 ms 尚未超时。另一座插入选择，下一回合重开本座的钟，整局判负不重置。
+        play(self.primary[0], (1, 1, 10), (2, 1, 7), (1, 1, .5), (1, 1, 1), (2, 1, 3), (1, 2, 4))
+        play(self.primary[1], (2, 1, 7), (2, 2, 11))
+        del self.primary[1]["DecisionTimes"][-1]["StoppedForTime"]
+        play(self.swapped[0], (1, 1, 10), (2, 2, 10))
+        play(self.swapped[1], (2, 1, 11), (1, 2, 12), opening=11)
+        clock = self.run_report()["turn_budget"]
+        candidate, baseline = (clock[role]["search_stop_timing"] for role in ("candidate", "baseline"))
+        for role in ("candidate", "baseline"):
+            counts = clock[role]["search_stop_timing"]
+            for key, value in counts.items():
+                if key != "by_seat":
+                    self.assertEqual(value, sum(seat[key] for seat in counts["by_seat"].values()))
+            self.assertEqual(counts["first_timeouts"], clock[role]["first_timeouts"])
+            for keys in (("ended_within_budget", "crossed_budget", "started_over_budget"),
+                         ("no_timeout", "before_first_timeout", "at_first_timeout",
+                          "after_own_first_timeout", "after_opponent_first_timeout")):
+                self.assertEqual(sum(counts[k] for k in keys), clock[role]["search_stops"])
+        self.assertEqual(candidate["by_seat"]["1"], dict(
+            ended_within_budget=2, crossed_budget=2, started_over_budget=1,
+            no_timeout=0, before_first_timeout=1, at_first_timeout=1,
+            after_own_first_timeout=2, after_opponent_first_timeout=1,
+            first_timeouts=1, first_timeouts_with_prior_stop=1))
+        self.assertEqual(candidate["by_seat"]["2"]["no_timeout"], 1)
+        self.assertEqual(candidate["by_seat"]["2"]["first_timeouts_with_prior_stop"], 0)
+        self.assertEqual(baseline["by_seat"]["2"]["before_first_timeout"], 1)
+        self.assertEqual(baseline["by_seat"]["2"]["after_opponent_first_timeout"], 1)
+        self.assertEqual(baseline["first_timeouts_with_prior_stop"], 0)
+        self.assertEqual(baseline["at_first_timeout"], 0)
+
+    def test_both_decision_counts_and_mulligans_are_checked_without_a_deadline(self):
+        for row in self.primary + self.swapped:
+            seat = row["Seat"]
+            row["OpponentSteps"] = 1
+            row["DecisionTimes"] = [dict(Seat=s, Turn=0, Ms=1) for s in (1, 2)]
+            row["DecisionTimes"] += [dict(Seat=seat, Turn=1, Ms=2) for _ in range(row["Steps"])]
+            row["DecisionTimes"].append(dict(Seat=3 - seat, Turn=2, Ms=501))
+        report = self.run_report()
+        self.assertNotIn("turn_budget", report)
+        for side in ("candidate", "baseline"):
+            self.assertEqual(report["timing"][side], dict(decisions=10, avg_decision_ms=201.6))
+        for row in (self.primary[1], self.swapped[0]):
+            for index in (0, 1, 2, -1):
+                times = row["DecisionTimes"].copy()
+                row["DecisionTimes"].pop(index)
+                for budget in (None, 500):
+                    with self.subTest(index=index, budget=budget), self.assertRaisesRegex(ValueError, "Incomplete"):
+                        analyze(self.plan, self.train, self.decks, self.primary, self.swapped, budget)
+                row["DecisionTimes"] = times
+            for changes in ({"OpponentSteps": True}, {"OpponentSteps": 2}, {"DecisionTimes": None}):
+                with patch.dict(row, changes), self.assertRaises(ValueError):
+                    self.run_report()
+            row["DecisionTimes"].insert(0, row["DecisionTimes"][0])
+            with self.assertRaisesRegex(ValueError, "Incomplete"):
+                self.run_report()
+            row["DecisionTimes"].pop(0)
+        del self.primary[1]["OpponentSteps"]
+        with self.assertRaisesRegex(ValueError, "Mixed"):
+            self.run_report()
+
     def test_clock_rejects_legacy_incomplete_or_invalid_timing(self):
         for budget in (0, float("nan"), 10):
             with self.assertRaises(ValueError):
@@ -248,7 +606,7 @@ class DuelReportTests(unittest.TestCase):
                 analyze(self.plan, self.train, self.decks, self.primary, self.swapped, 10)
 
     def test_incomplete_or_invalid_round_is_rejected(self):
-        for field, value in (("Seat", 2), ("Error", "bad"), ("Winner", -1), ("Primary", "B #2"),
+        for field, value in (("Seat", 2), ("Error", "bad"), ("Error", ""), ("Winner", -1), ("Primary", "B #2"),
                              ("AvgDecisionMs", float("nan"))):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 self.swapped[0] = dict(self.primary[0], **{field: value})

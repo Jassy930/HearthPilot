@@ -1553,6 +1553,11 @@ public sealed class FairBotState
         bool showCarried = !exact && options?.ShowOwnCarriedCards == true;
         bool showPublic = exact || options?.ShowPublicCaptures == true;
         var displayedPayloads = new HashSet<int>();
+        SabberStoneCore.Actions.Generic.ProjectDecisionPlay(copy.Player1);
+        SabberStoneCore.Actions.Generic.ProjectDecisionPlay(copy.Player2);
+        if (copyChooser.Choice != null && SabberStoneCore.Actions.Generic.HasDecisionPlay(copyChooser))
+            foreach (var pending in PayloadRules.Entries(copyChooser, PayloadRules.GeneratedDecision))
+                if (pending.Card.Id == "CATA_470t1") displayedPayloads.Add(pending.Id);
         if (showCarried || showPublic)
             for (int id = 0; id < copy.IdEntityDic.Capacity; id++)
             {
@@ -1779,6 +1784,7 @@ public sealed class FairBotState
             if (choices != null) copyChooser.Choice.Choices = offered.ToList();
             try { copy.ProjectHistoryForFairView(owner, publicHand?.Keys); }
             finally { if (choices != null) copyChooser.Choice.Choices = choices; }
+            SabberStoneCore.CardSets.Client.Sets.AncientAugur.Project(copyChooser);
         }
         var projectedRewards = opaqueRewards.Count == 0 ? emptyQuestRewards :
             opaqueRewards.ToDictionary(p => canonicalIds != null && canonicalIds.TryGetValue(p.Key, out int id) ? id : p.Key, p => p.Value);
@@ -1852,6 +1858,14 @@ public sealed class FairBotState
                 sampled = preparedSample.Replay(seed, retained, originals, out _, out known);
             bool sharedOriginals = fixedKnown != null;
             var worldChooser = world.Player1.PlayerId == owner ? world.Player1 : world.Player2;
+            if (!exact && worldChooser.Choice != null && world.Resolution.SuspendedEffect is { NextStep: 2 } frame
+                && frame.ControllerId == worldChooser.Id && frame.RecipeKey.StartsWith("assemble/", StringComparison.Ordinal)
+                && world.IdEntityDic[frame.Restore(world).Number] is EngineUnknown body && body.Zone == worldChooser.SetasideZone)
+            {
+                var sample = SabberStoneCore.Actions.AssembleRules.SampleBody(world, worldChooser, frame.RecipeKey.Split('/')[1], seed);
+                ReplaceUnknown(world, worldChooser, body, sample.Id);
+                world.IdEntityDic[body.Id][SabberStoneCore.Actions.Generic.PrivateDecisionOfferTag] = owner;
+            }
             // Sampled own-deck slots carry the bot's belief of their origin.
             var sampledOrigins = new Dictionary<int, bool>();
             if (enemyDeckOffers != null)
