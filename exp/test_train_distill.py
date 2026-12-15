@@ -161,7 +161,8 @@ class DistillTests(unittest.TestCase):
             plan = root / "plan.json"
             plan.write_text(json.dumps(dict(First=1, Decks=[dict(Label="other"), dict(Label="mine")], Pairs=[[0, 1]])))
             out = root / "run"
-            argv = ["random_selfplay.py", "--plan", str(plan), "--out", str(out), "--native-server", "policy_server"]
+            argv = ["random_selfplay.py", "--plan", str(plan), "--out", str(out), "--native-server", "policy_server",
+                    "--full-search", "--workers", "8"]
             commands = []
 
             def run(command):
@@ -186,7 +187,12 @@ class DistillTests(unittest.TestCase):
             self.assertEqual(launcher.call_args.args[0], [Path("policy_server"), out / "policy.pt"])
             server.terminate.assert_called_once()
             self.assertEqual(len(commands), 2)
-            for command, port in zip(commands, (1001, 1002)):
+            self.assertIn("workers=1", commands[0])
+            self.assertIn("workers=8", commands[1])
+            for command, port, k, lethal, draws in zip(commands, (1001, 1002), (2, 16), (2, 64), (1, 4)):
+                self.assertIn(f"rollout_k={k}", command)
+                self.assertIn(f"lethal_k={lethal}", command)
+                self.assertIn(f"mull_draws={draws}", command)
                 self.assertIn(f"model=gpu:127.0.0.1:{port}/0", command)
                 self.assertIn("opp_model=self", command)
                 self.assertIn("include_privileged=0", command)
