@@ -39,4 +39,39 @@ internal static class SuppressedHandProof
         }
         Console.WriteLine("PASS suppressed hand: both seats, search worlds, opposite view, normal clones and snapshots");
     }
+
+    [GroupProof("suppressed-power")]
+    internal static void DelegatedPower()
+    {
+        foreach (int seat in new[] { 1, 2 })
+        {
+            var game = HistoryFactsProof.Fixture();
+            if (seat == 2) End(game);
+            var owner = game.CurrentPlayer;
+            owner.BaseMana = 10;
+            var first = Add(owner, "CS2_231");
+            var rider = Add(owner, "EDR_519");
+            var template = FairBotState.CreateTemplate(game, seat, DeckStyle.Control,
+                new FairOptions { TrackOwnDeck = true, RemoveOpponentSecrets = true, MaterializeOwnDeckTriggers = true,
+                    ShowOwnCarriedCards = true, ShowPublicCaptures = true });
+            var root = template.Instantiate(37);
+            var sibling = template.Instantiate(38).FingerprintGame;
+            var lane = root.ApplyLegal(root.Actions.First(a => a.Source == first.Id));
+            var world = lane.FingerprintGame;
+            int observed = -1, ordinary = -1;
+            world.TriggerManager.DamageTrigger += _ => observed = sibling.PowerHistory.DelegatedPowerSource;
+            var after = lane.ApplyConsumable(lane.Actions.First(a => a.Source == rider.Id), legal: true);
+            game.TriggerManager.DamageTrigger += _ => ordinary = game.PowerHistory.DelegatedPowerSource;
+            PlayEntity(game, owner, rider);
+            Core2026Proof.Check(ordinary == owner.Hero.HeroPower.Id && game.PowerHistory.DelegatedPowerSource == 0,
+                "ordinary Wisprider attribution");
+            Core2026Proof.Check(world == after.FingerprintGame && world.PowerHistory == PowerHistory.Suppressed &&
+                world.PowerHistory == sibling.PowerHistory &&
+                world.CurrentPlayer.Opponent.Hero.Damage == 1 && sibling.CurrentPlayer.Opponent.Hero.Damage == 0 &&
+                root.FingerprintGame.CurrentPlayer.Opponent.Hero.Damage == 0, "legal search branch resolution");
+            Core2026Proof.Check(observed == 0 && sibling.PowerHistory.DelegatedPowerSource == 0,
+                $"seat {seat}: sibling observed delegated hero power {observed} during damage");
+        }
+        Console.WriteLine("PASS suppressed power: both seats, legal sibling isolation and normal Wisprider attribution");
+    }
 }
