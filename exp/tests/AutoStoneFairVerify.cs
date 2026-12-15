@@ -12,6 +12,7 @@ internal static partial class TurnValueExperiment
         FairMulligan();
         FairHiddenShuffle();
         FairOpponentPlays();
+        FairImportedHistory();
         FairSearchHistory();
         Console.WriteLine("PASS AutoStone fair view: mulligan, hidden deck, opponent plays and branch history");
         return 0;
@@ -125,6 +126,38 @@ internal static partial class TurnValueExperiment
         Require(Observe("EX1_287", true) == Observe("EX1_289", true),
             "Two unrevealed Mage secrets produced different public states or histories.");
         Observe("CS2_182", false);
+    }
+
+    private static void FairImportedHistory()
+    {
+        var game = FairFixture(CardClass.WARLOCK);
+        var p = game.CurrentPlayer;
+        p.BaseMana = 10;
+        var reward = Add(p, "TLC_446t", Zone.HAND);
+        var target = Add(p, "CS2_029", Zone.HAND);
+        var trace = FairTrace(game);
+        FairMove(game, trace, t => t.Source == reward);
+        FairMove(game, trace, t => t is ActivateLocationTask && t.ActionTarget == target);
+        var own = trace.Log(1);
+        var other = trace.Log(2);
+        var action = own.All().Last();
+        var observed = other.All().Last();
+        Require(action is { TargetSide: 5, TargetCardId: "CS2_029" } &&
+            observed is { TargetSide: 5, TargetCardId: "" }, "Rift target visibility in direct logs.");
+        var reply = AutoMatchTrace.ForTruncatedRollout(game, 37, 1, own, null, trace.Brain);
+        Require(own.FromOtherSeat().Last().TargetCardId == "" && reply.Log(2).All().Last().TargetCardId == "" &&
+            own.CloneForSampledReply(other).All().Last().TargetCardId == "",
+            "A simulated opponent learned the private Rift target.");
+
+        var imported = new AutoEventLog(2);
+        var minion = observed with { TargetCardId = "CS2_182", TargetSide = 3 };
+        var future = observed with { Turn = game.Turn + 1 };
+        imported.SeedHistory(new[] { action, action with { IsOwn = false }, minion }
+            .Concat(Enumerable.Repeat(future, 257)), game.Turn);
+        var prefix = imported.All();
+        Require(prefix.Length == 3 && imported.TurnStep == 3 && prefix[0].TargetCardId == "CS2_029" &&
+            prefix[1].TargetCardId == "" && prefix[1].SourceCardId == "TLC_446t1" &&
+            prefix[2].TargetCardId == "CS2_182", "Future history displaced the prefix or target masking crossed seats.");
     }
 
     private static void FairSearchHistory()
