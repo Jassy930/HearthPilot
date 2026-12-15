@@ -8,6 +8,7 @@ from unittest.mock import patch
 from deck_holdout import held_seeds, independent_pool, public_population
 from deck_pool import Deck, read_holdout, read_plan, similar_groups
 from duel_report import analyze, compare_run, exposure, paired_rates, training_pairs
+from duel_table import groups, matrix, summary
 
 
 def deck(cards, hero="MAGE", sides=()):
@@ -97,6 +98,17 @@ class DuelReportTests(unittest.TestCase):
         self.assertEqual(report["archetype_matrix"]["B"]["A"]["draws"], 1)
         self.assertEqual(report["class_matrix"]["MAGE"]["DRUID"]["draws"], 0)
         self.assertEqual(report["exact"]["seen_pair"], report["total"])
+
+    def test_duel_table_cross_checks_directional_results(self):
+        report = self.run_report()
+        self.assertEqual(summary("student", report)["draws"], 1)
+        exact = next(r for r in groups("student", report) if r["group"] == "exact")
+        self.assertEqual((exact["label"], exact["games"], exact["wins"]), ("seen_pair", 8, 4))
+        rows = list(matrix({"student": report}, "class"))
+        self.assertEqual((rows[0]["candidate"], rows[0]["DRUID"], rows[0]["MAGE"]), ("DRUID", "", "2/4"))
+        del report["class_matrix"]["DRUID"]
+        with self.assertRaisesRegex(ValueError, "inconsistent class games"):
+            list(matrix({"student": report}, "class"))
 
     def test_aya_keeps_deck_second_after_swapping_seats(self):
         self.assertNotIn("initiative", self.run_report())
@@ -222,6 +234,12 @@ class DuelReportTests(unittest.TestCase):
         self.assertEqual(scheduled["total"], clocks["total"])
         self.assertEqual(scheduled["class_matrix"]["MAGE"]["DRUID"]["wins"], 1)
         self.assertEqual(scheduled["archetype_matrix"]["B"]["A"]["wins"], 3)
+        fixed = summary("fixed", report, budget=True)
+        self.assertEqual((fixed["search"], fixed["scoring"], fixed["draws"]), ("fixed", "posthoc", 0))
+        timed = self.run_report()
+        self.assertEqual(summary("timed", timed)["draws"], 1)
+        self.assertEqual(summary("timed", timed, budget=True)["search"], "scheduled")
+        self.assertEqual(list(matrix({"timed": timed}, "archetype", budget=True))[1]["A"], "3/4")
         with tempfile.TemporaryDirectory() as tmp, patch("duel_report.read_plan", return_value=self.plan):
             path = Path(tmp)
             for name, rows in (("primary", self.primary), ("opponent", self.swapped)):
