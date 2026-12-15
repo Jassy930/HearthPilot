@@ -4,6 +4,51 @@ using static Core2026Proof;
 
 internal static class LegacySpellProof
 {
+    [GroupProof("ancestors-call")]
+    internal static void AncestorsCall()
+    {
+        foreach (bool second in new[] { false, true })
+        foreach (int own in new[] { 0, 1, 3 })
+        foreach (int enemy in new[] { 1, 0, 3 })
+        foreach (int full in new[] { 0, 1, 2, 3 })
+        {
+            var g = CorpseProof.NewGame(CardClass.SHAMAN, enabled: false);
+            if (second) End(g);
+            foreach (var p in new[] { g.CurrentPlayer, g.CurrentOpponent })
+            {
+                PoolPilotProof.EmptyHand(p);
+                Add(p, "CS2_008");
+                for (int i = 0; i < (p == g.CurrentPlayer ? own : enemy); ++i) Add(p, "CS2_182");
+                if ((full & (p == g.CurrentPlayer ? 1 : 2)) != 0)
+                    while (!p.BoardZone.IsFull) Summon(p, "CS2_231");
+            }
+            PoolPilotProof.Resume(g, branch =>
+            {
+                var caster = branch.CurrentPlayer;
+                var rng = branch.Random.Clone();
+                var summoned = new List<int>();
+                foreach (var p in new[] { caster, caster.Opponent })
+                {
+                    var minions = p.HandZone.Where(c => c.Card.Id == "CS2_182").ToArray();
+                    if (minions.Length == 0) continue;
+                    var pick = minions[minions.Length == 1 ? 0 : rng.Next(minions.Length)];
+                    if (!p.BoardZone.IsFull) summoned.Add(pick.Id);
+                }
+                Play(branch, caster, "GVG_029");
+                string label = $"Ancestor's Call P{caster.PlayerId} {own}/{enemy} full={full}";
+                foreach (var p in new[] { caster, caster.Opponent })
+                {
+                    var board = p.BoardZone.Where(m => m.Card.Id == "CS2_182").ToArray();
+                    Core2026Proof.Check(board.All(m => summoned.Contains(m.Id) && m.Controller == p) &&
+                        board.Length + p.HandZone.Count == 1 + (p == caster ? own : enemy) &&
+                        p.HandZone.All(c => !summoned.Contains(c.Id)), label + " transfer the selected minion only");
+                }
+                Core2026Proof.Check(branch.Random.CaptureState().Equals(rng.CaptureState()), label + " per-hand RNG");
+            });
+        }
+        Console.WriteLine("PASS Ancestor's Call: both seats, zero, one and three minions, either board full");
+    }
+
     [GroupProof("raiding-party")]
     internal static void RaidingParty()
     {

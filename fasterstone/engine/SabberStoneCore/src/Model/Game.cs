@@ -1102,8 +1102,14 @@ namespace SabberStoneCore.Model
 			var ordinary = _gameConfig.StartPlayer < 0
 				? _players[Random.Next(0, 2)]
 				: _players[_gameConfig.StartPlayer - 1];
-			// 先处理开局规则，避免在历史中短暂记录错误的先手方。
-			FirstPlayer = CardSets.Client.Sets.AyaLotusKingpin.FirstPlayer(this, ordinary);
+			var assigned = CardSets.Client.Sets.AyaLotusKingpin.FirstPlayer(this, ordinary);
+			if (OfflinePools.Replay370 && ordinary != assigned)
+			{
+				// 37.0 录制时艾雅改先手未清除原标记，换牌和终局指纹都依赖这两个标记。
+				ordinary[GameTag.FIRST_PLAYER] = 1;
+				assigned[GameTag.FIRST_PLAYER] = 1;
+			}
+			else FirstPlayer = assigned;
 			CurrentPlayer = FirstPlayer;
 
 			Log(LogLevel.INFO, BlockType.PLAY, "Game", !Logging ? "" : $"Starting Player is {CurrentPlayer.Name}.");
