@@ -24,10 +24,10 @@ internal sealed class OwnDeckLedger
     private readonly WeakReference<EngineGame> observedGame;
     private readonly Dictionary<int, string> definitions;
     private readonly Dictionary<long, string> moveDefinitions;
-    private readonly HashSet<long> neutralTransforms;
+    private readonly Dictionary<long, DeckOperationKind> effects;
     internal bool Observed(int id) => definitions.ContainsKey(id);
     private OwnDeckLedger(EngineGame game, EngineController player, HistoryFact first, HistoryFact last,
-        Dictionary<int, string> definitions, Dictionary<long, string> moveDefinitions, HashSet<long> neutralTransforms)
+        Dictionary<int, string> definitions, Dictionary<long, string> moveDefinitions, Dictionary<long, DeckOperationKind> effects)
     {
         this.first = first;
         this.last = last;
@@ -37,7 +37,7 @@ internal sealed class OwnDeckLedger
         observedGame = new WeakReference<EngineGame>(game);
         this.definitions = definitions;
         this.moveDefinitions = moveDefinitions;
-        this.neutralTransforms = neutralTransforms;
+        this.effects = effects;
     }
 
     internal static OwnDeckLedger Observe(EngineGame game, EngineController player, OwnDeckLedger previous)
@@ -65,8 +65,8 @@ internal sealed class OwnDeckLedger
                 definitions[pair.Key] = pair.Value;
         var frozen = same ? new Dictionary<long, string>(previous.moveDefinitions) : new Dictionary<long, string>();
         if (inherited != null) foreach (var pair in inherited.moveDefinitions) if (!frozen.ContainsKey(pair.Key)) frozen.Add(pair.Key, pair.Value);
-        var transforms = same ? new HashSet<long>(previous.neutralTransforms) : new HashSet<long>();
-        if (inherited != null) transforms.UnionWith(inherited.neutralTransforms);
+        var effects = same ? new Dictionary<long, DeckOperationKind>(previous.effects) : new Dictionary<long, DeckOperationKind>();
+        if (inherited != null) foreach (var pair in inherited.effects) effects[pair.Key] = pair.Value;
         var plays = facts.OfType<CardPlayedFact>().Where(f => f.ControllerId == player.Id).ToLookup(f => f.EntityId);
         var playCounts = new Dictionary<int, int>();
         CardPlayedFact currentPlay = null;
@@ -136,7 +136,16 @@ internal sealed class OwnDeckLedger
                 // for this dbf.
                 // Observe activation, not CHANGE_ENTITY targets/definitions or an unsuccessful play.
                 if (block.BlockType == BlockType.POWER && currentPlay != null && block.Source == currentPlay.EntityId
-                    && currentPlay.DefinitionKnown && currentPlay.DbfId == 116495) transforms.Add(currentPlay.Sequence);
+                    && currentPlay.DefinitionKnown)
+                {
+                    if (currentPlay.DbfId == 116495) effects[currentPlay.Sequence] = DeckOperationKind.Transform;
+                    if (IsSpellCopy(currentPlay.DbfId))
+                        foreach (int id in CopiedSlots(game.PowerHistory.Full, block, player.PlayerId))
+                        {
+                            var arrival = deckMoves[id].FirstOrDefault(m => m.Entered);
+                            if (arrival != null) effects[arrival.Sequence] = CopyKind(currentPlay.DbfId);
+                        }
+                }
             }
             var snapshot = (entry as PowerHistoryShowEntity)?.Entity ?? (entry as PowerHistoryFullEntity)?.Entity
                 ?? (entry as PowerHistoryChangeEntity)?.Entity;
@@ -212,7 +221,7 @@ internal sealed class OwnDeckLedger
                     && previous.definitions.TryGetValue(move.EntityId, out string definition)) frozen.Add(move.Sequence, definition);
             }
         }
-        var result = new OwnDeckLedger(game, player, first, last, definitions, frozen, transforms);
+        var result = new OwnDeckLedger(game, player, first, last, definitions, frozen, effects);
         if (remembered != null) lock (remembered) remembered[player.Id] = result;
         return result;
     }
@@ -240,7 +249,7 @@ internal sealed class OwnDeckLedger
                 operations.Add(move);
                 moved.Add(move.EntityId);
             }
-            else if (fact is CardPlayedFact && neutralTransforms.Contains(fact.Sequence)) operations.Add(fact);
+            else if (fact is CardPlayedFact && effects.ContainsKey(fact.Sequence)) operations.Add(fact);
             else if (fact is TurnStartedFact && openingEnd == long.MaxValue) openingEnd = fact.Sequence;
         }
         var residences = moved.Count == 0 ? null : facts.OfType<ResidenceChangedFact>().Where(f => moved.Contains(f.EntityId)).ToLookup(f => f.EntityId);
@@ -266,6 +275,11 @@ internal sealed class OwnDeckLedger
             var move = (ResidenceChangedFact)operation;
             if (move.Entered)
             {
+                if (effects.TryGetValue(move.Sequence, out var kind))
+                {
+                    prepared.Add(new DeckOperation(kind, default, false));
+                    continue;
+                }
                 Slot slot;
                 if (startCopies?.Contains(move.Sequence) == true) slot = new Slot(copies[copy++], Original(move.EntityId));
                 else
@@ -295,12 +309,59 @@ internal sealed class OwnDeckLedger
                 && actor.Zone == player.SetasideZone && SabberStoneCore.Actions.PayloadRules.IsStored(actor);
             prepared.Add(new DeckOperation(DeckOperationKind.Remove, new Slot(known ? departure : null, departed), retained));
         }
-        var druidPool = neutralTransforms.Count == 0 ? null : OfflineCardPools.Candidates(game, player.BaseClass,
+        var druidPool = !effects.ContainsValue(DeckOperationKind.Transform) ? null : OfflineCardPools.Candidates(game, player.BaseClass,
             new OfflinePoolFilter(classMode: PoolClassMode.Exact, exactClass: CardClass.DRUID), 116495);
         return new PreparedDeckSample(initialBag, prepared.ToArray(), player.DeckZone.Count, druidPool);
     }
 
-    internal enum DeckOperationKind { Add, Remove, Transform }
+    internal enum DeckOperationKind { Add, Remove, Transform, CopySpells, CopyHoly }
+    internal static bool IsSpellCopy(int dbf) => dbf is 126425 or 130327; // JAIL_882、BE_143
+    internal static DeckOperationKind CopyKind(int dbf) =>
+        dbf == 130327 ? DeckOperationKind.CopyHoly : DeckOperationKind.CopySpells;
+
+    // 只数当前效果直接生成的己方匿名槽，不读取卡号、位置或嵌套触发产生的卡。
+    internal static IEnumerable<int> CopiedSlots(List<IPowerHistoryEntry> packets, PowerHistoryBlockStart power, int seat)
+    {
+        int depth = 0;
+        for (int i = packets.IndexOf(power) + 1; i < packets.Count; i++)
+        {
+            if (packets[i] is PowerHistoryBlockStart) depth++;
+            if (packets[i] is PowerHistoryBlockEnd && --depth < 0) yield break;
+            if (depth == 0 && packets[i] is PowerHistoryFullEntity full &&
+                full.Entity.Tags.TryGetValue(GameTag.ZONE, out int zone) && zone == (int)EngineZone.DECK &&
+                full.Entity.Tags.TryGetValue(GameTag.CONTROLLER, out int controller) && controller == seat)
+                yield return full.Entity.Id;
+        }
+    }
+
+    internal static List<string> KnownCopies(IEnumerable<string> known, int size, int added, DeckOperationKind kind)
+    {
+        var spells = new List<string>();
+        int unknown = size;
+        foreach (string id in known)
+        {
+            unknown--;
+            var card = Cards.FromId(id);
+            if (card.Type == CardType.SPELL && (kind == DeckOperationKind.CopySpells || card[GameTag.SPELL_SCHOOL] == 5))
+                spells.Add(id);
+        }
+        var result = new List<string>();
+        // 连续触发会再次复制上轮的副本。满库时不猜测哪一张排在前面。
+        while (spells.Count > 0 && added >= spells.Count &&
+            (size + added < SabberStoneCore.Model.Zones.DeckZone.DeckMaximumCapcity || added >= spells.Count + unknown))
+        {
+            result.AddRange(spells);
+            if (unknown > 0) return result;
+            added -= spells.Count;
+            size += spells.Count;
+            if (added > 0) spells.AddRange(spells);
+        }
+        // 每种牌至多漏掉未容纳的槽数，即使不知道隐藏部分和原始顺序也能确定下界。
+        if (added > 0 && size + added == SabberStoneCore.Model.Zones.DeckZone.DeckMaximumCapcity)
+            foreach (var group in spells.GroupBy(id => id))
+                result.AddRange(group.Skip(Math.Max(0, spells.Count + unknown - added)));
+        return result;
+    }
     internal readonly struct DeckOperation
     {
         internal readonly DeckOperationKind Kind;
@@ -357,10 +418,21 @@ internal sealed class OwnDeckLedger
                 bag.RemoveAt(index);
                 return definition == DruidSlot ? SampleDruid() : definition;
             }
-            foreach (var operation in operations)
+            for (int index = 0; index < operations.Length; index++)
             {
+                var operation = operations[index];
                 switch (operation.Kind)
                 {
+                    case DeckOperationKind.CopySpells:
+                    case DeckOperationKind.CopyHoly:
+                        int start = index;
+                        while (index + 1 < operations.Length && operations[index + 1].Kind == operation.Kind) index++;
+                        int added = index - start + 1;
+                        var copies = KnownCopies(bag.Select(s => s.Definition).Where(id => id != null && id != DruidSlot),
+                            bag.Count, added, operation.Kind);
+                        foreach (string id in copies) bag.Add(new Slot(id, false));
+                        for (int i = copies.Count; i < added; i++) bag.Add(default);
+                        break;
                     case DeckOperationKind.Transform:
                         for (int i = 0; i < bag.Count; i++)
                             if (bag[i].Definition != null && bag[i].Definition != DruidSlot && Cards.FromId(bag[i].Definition).Class == CardClass.NEUTRAL)

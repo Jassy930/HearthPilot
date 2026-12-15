@@ -15,6 +15,7 @@ internal static partial class TurnValueExperiment
         FairOpponentPlays();
         FairImportedHistory();
         FairDeckChanges();
+        FairCopySpells();
         FairSearchHistory();
         Console.WriteLine("PASS AutoStone fair view: mulligan, hidden deck, opponent plays and branch history");
         return 0;
@@ -266,6 +267,45 @@ internal static partial class TurnValueExperiment
                     $"{id}: simulated deck or endpoint encoding.");
             Require(root.Facts.OwnDeckKnowledge.Single() is { Key: "CS2_182", Value: 26 },
                 $"{id}: a branch changed the root ledger.");
+        }
+    }
+
+    private static void FairCopySpells()
+    {
+        Check("BE_143", 12, 5, 6, 6);
+        Check("JAIL_882", 12, 5, 6, 11);
+        Check("BE_143", 12, 5, 0, 0);
+        Check("BE_143", 12, 5, 6, 18, doubled: true);
+        // 留四个空位，不能从真实顺序推断先复制了哪一种法术。
+        Check("JAIL_882", 88, 5, 6, 4);
+        Check("JAIL_882", 88, 11, 0, 4);
+
+        static void Check(string id, int minions, int fire, int holy, int added, bool doubled = false)
+        {
+            var deck = Enumerable.Repeat("CS2_182", minions).Concat(Enumerable.Repeat("CS2_029", fire))
+                .Concat(Enumerable.Repeat("CS2_004", holy)).ToArray();
+            var game = FairFixture(CardClass.DRUID, deck);
+            var p = game.CurrentPlayer;
+            p.BaseMana = 10;
+            if (doubled) Add(p, "LOE_077", Zone.PLAY);
+            var source = Add(p, id, Zone.HAND);
+            var trace = FairTrace(game);
+            var root = SrbFair(game, 1, 37, trace.Ledger(1));
+            var consume = SrbFair(game, 1, 37, trace.Ledger(1));
+            var move = BotAction.From(Legal(game, 0).First(t => t.Source == source));
+            var branch = root.ApplyLegal(move);
+            consume = consume.ApplyConsumable(move, true);
+            int before = p.DeckZone.Count;
+            FairMove(game, trace, t => t.Source == source);
+            Require(p.DeckZone.Count == before + added, $"{id}: copy count.");
+            var initial = deck.Skip(4).ToArray();
+            var copies = initial.Where(card => card == "CS2_004" || card == "CS2_029" && id == "JAIL_882").ToArray();
+            var expected = AutoCounts(initial.Concat(added == copies.Length || copies.Distinct().Count() == 1
+                ? Enumerable.Repeat(copies, 3).SelectMany(group => group).Take(added) : []));
+            Require(SrbEncode(game, trace, 1).State.OwnDeck.SequenceEqual(expected), $"{id}: live spell ledger.");
+            Require(EncodeOwnDeck(root.Facts.OwnDeckKnowledge, true).SequenceEqual(AutoCounts(initial)), $"{id}: root changed.");
+            foreach (var view in new[] { branch, consume, SrbFair(game, 1, 53, trace.Ledger(1)) })
+                Require(EncodeOwnDeck(view.Facts.OwnDeckKnowledge, true).SequenceEqual(expected), $"{id}: fair spell ledger.");
         }
     }
 

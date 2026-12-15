@@ -2339,6 +2339,28 @@ public sealed class FairBotState
         return offers;
     }
 
+    private SortedOwnDeckKnowledge AfterSpellCopies(EngineController player, int source, int dbf, int size,
+        SortedOwnDeckKnowledge known)
+    {
+        var packets = player.Game.PowerHistory.Full;
+        int added = 0;
+        foreach (var packet in packets)
+            if (packet is SabberStoneCore.Kettle.PowerHistoryBlockStart { BlockType: BlockType.POWER } power &&
+                power.Source == source)
+                added += OwnDeckLedger.CopiedSlots(packets, power, player.PlayerId).Count();
+        if (added == 0) return known;
+        var copies = OwnDeckLedger.KnownCopies(ownDeckKnowledge.SelectMany(p => Enumerable.Repeat(p.Key, p.Value)),
+            size, added, OwnDeckLedger.CopyKind(dbf));
+        if (copies.Count == 0) return known;
+        var updated = new Dictionary<string, int>(known ?? ownDeckKnowledge, StringComparer.Ordinal);
+        foreach (string id in copies)
+        {
+            updated.TryGetValue(id, out int count);
+            updated[id] = count + 1;
+        }
+        return new SortedOwnDeckKnowledge(updated);
+    }
+
     private SortedOwnDeckKnowledge AfterReturns(EngineController player, long cursor, Dictionary<int, string> offers,
         int nab, SortedOwnDeckKnowledge known)
     {
@@ -2607,9 +2629,12 @@ public sealed class FairBotState
 #if ENGINE_SOURCE
         // CloneForSimulation already retained the candidate and removed its transaction/offer.
         if (RewindKeep != null && RewindKeep.Equals(action)) return WithDeckKnowledge(game.CloneExact(), null);
-        consume = consume && !game._hasLazyChildren && (allowEndTurn || action.Type != PlayerTaskType.END_TURN) && RewindKeep == null && opaqueQuestRewards.Count == 0
+        int dbf = deckRoots != null && action.Type == PlayerTaskType.PLAY_CARD &&
+            game.IdEntityDic.TryGetValue(action.Source, out var played) ? played.Card.AssetId : 0;
+        bool observe = opaqueQuestRewards.Count != 0 || OwnDeckLedger.IsSpellCopy(dbf);
+        consume = consume && !game._hasLazyChildren && (allowEndTurn || action.Type != PlayerTaskType.END_TURN) && RewindKeep == null && !observe
             && (game.PowerHistory == null || !game.PowerHistory.CapturesPackets);
-        var clone = consume ? game : opaqueQuestRewards.Count != 0 ? game.CloneExact(history: true) :
+        var clone = consume ? game : observe ? game.CloneExact(history: true) :
             game.CloneExact(history: false, suppressPowerHistory: true, lazyDormant: true);
 #else
         consume = false;
@@ -2703,6 +2728,7 @@ public sealed class FairBotState
         if (!consume) known = AfterDepartures(clone);
 #if ENGINE_SOURCE
         if (offers != null || nab != 0) known = AfterReturns(player, cursor, offers, nab, known);
+        if (OwnDeckLedger.IsSpellCopy(dbf)) known = AfterSpellCopies(player, action.Source, dbf, Bot.DeckZone.Count, known);
 #endif
         var result = WithDeckKnowledge(clone, known);
 #if ENGINE_SOURCE
