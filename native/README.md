@@ -203,6 +203,16 @@ uv run --active python native/bench_policy_service.py native/build/policy_server
 
 改动服务时追加 `--reference "$baseline_server"`，先用相同导出包在旧服务生成期望响应并关闭旧进程。省略时只验证本服务重复请求的一致性。各批先预热再计时，每帧对照全部输出，校验行数、合法动作数和有限值。失败返回非零，按模型已完成的行会保留。两种对照都不能替代上文的训练前向和导出核对。
 
+固定形状的 `deck_v1` 请求可按需设置 `HEARTHPILOT_DECK_GRAPHS=1`，默认关闭。R12a 与 E1 不受此选项影响。以同一个服务程序分别关闭、开启开关作逐帧对照，参考端始终关闭。
+
+```sh
+svc=native/build/policy_server
+HEARTHPILOT_DECK_GRAPHS=1 uv run --active python native/bench_policy_service.py "$svc" "$shard" \
+  "V4-S=$v4" --reference "$svc" --warmup 12 --repeat 100 > "$out/deck-graphs.jsonl"
+```
+
+录图要求此前 8 批中至少 4 批的行数、牌库、对手公开出牌、实体、动作、去重后起始牌组数量和宽度都相同。只用实际请求预热。每批照常更新静态牌表表示、行索引和动态特征，保持原始尺寸。每服务最多 24 个图，牌表等宽度限制为 64，行数乘最大宽度累计不超过 65,536。此限制不直接等于显存上限。基准中的 `requested_deck_graphs` 表示请求开启，实际命中看 `graphs` 和 `measured.fallback`。真实搜索的形状可能很少重复，见[固定形状与实际形状的区别](../docs/experiments/perf.md#2026-12-15--多牌组固定形状的-cuda-图)。
+
 每模型一行 JSON。核对服务返回的元数据与导出包 `vocab.json` 完全相同后，在 `metadata` 中列出 `history_mode`、`public_history`、`token_init`、`action_head` 和 `resource_encoder`。未声明的字段为 `null`，旧包可能缺少区分 D1 和 C 的信息。模型名只作标签。
 
 策略和回合末估值各取 256 条真实输入，按分片顺序每局最多各取 8 条，批量 1、8、32、128、256，交替发送前端顺序和末端逆序两组。单行策略走根请求，多行策略按固定权重客户端的批量格式发送。若声明公开历史，额外核对包内 `preprocess` 使用 `deck_v2`。输入统一屏蔽手牌年龄，`source_age_nonzero` 为采样到的原始非零行数，不能单凭零值确定采集版本。显存为每 100 毫秒按服务 PID 采样的峰值。各批报告请求字节、延时分位、总往返秒数与行/秒、图缓存数、服务统计增量，以及起始牌表、剩余牌库和完整输入的不同条数。不同条数仅说明可复用程度。这里不含搜索、并发排队或完整写盘。
