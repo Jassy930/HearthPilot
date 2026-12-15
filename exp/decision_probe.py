@@ -11,7 +11,7 @@ import torch
 
 from check_matchups import offline_rollout_shards, read_shard
 from deck_pool import read_holdout, read_plan
-from multideck import add_context, deck_tokens
+from multideck import add_context, deck_tokens, public_kind
 import train_autostone as auto
 
 
@@ -107,13 +107,18 @@ def public_batch(game, samples, config, vocab, decks):
             events = game[f"EventsSeat{seat}"]
             if type(cursor) is not int or not 0 <= cursor <= len(events):
                 raise ValueError("Invalid event cursor")
-            prefix = [(e["EventType"], int(e["IsOwn"])) for e in events[:cursor]]
-            histories.append(torch.tensor(prefix, dtype=torch.long).reshape(-1, 2))
+            prefix = events[:cursor]
+            if config.public_history != "counts" and any(
+                    public_kind(e["EventType"]) and e["Turn"] > sample["State"]["Turn"] for e in prefix):
+                raise ValueError("Future public event before cursor")
+            meta = [(e["EventType"], int(e["IsOwn"]), 0, 0, max(0, min(63, e["Turn"]))) for e in prefix]
+            histories.append(torch.tensor(meta, dtype=torch.long).reshape(-1, 5))
         rows.append(row)
     batch = auto.pack_states(rows, "cpu", config=config)
     if histories:
         history = dict(ev_meta=torch.nn.utils.rnn.pad_sequence(histories, batch_first=True))
-        add_context((batch, history, torch.arange(len(rows)), torch.tensor(list(map(len, histories)))), rows)
+        add_context((batch, history, torch.arange(len(rows)), torch.tensor(list(map(len, histories)))), rows,
+                    public_history=config.public_history)
     return batch
 
 

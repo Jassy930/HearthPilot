@@ -6,6 +6,7 @@ import pytest
 import torch
 
 from distill_probe import DistillProbe, groups, scores, value_metrics
+from decision_probe import public_batch
 from test_distill_resume import tiny
 from test_train_distill import VOCAB, game
 import train_autostone as auto
@@ -64,6 +65,34 @@ def test_full_report_uses_acting_deck_and_distinct_value_phases():
     assert "class_ROGUE" not in report["segments"]
     assert report["segments"]["deck_0_5"]["top3"] == 1.
     assert {k: r["rows"] for k, r in report["values"].items()} == {"decision": 1, "eot": 1, "opening": 1}
+
+
+@pytest.mark.parametrize("modes", [("recent", "counts"), ("counts", "turns"), ("public_counts", "counts")])
+def test_mixed_history_probes_match_each_training_prefix(modes):
+    g = game()
+    g["EventsSeat1"][1].update(EventType=12, IsOwn=True)
+    decks = {"mine": ((2, 2, 0, 1),)}
+    models = {"collector": (tiny(5, 1).eval(), VOCAB, {})}
+    for mode in modes:
+        models[mode] = tiny(5, 2, True, public_history=mode).eval(), VOCAB, decks
+    probe = DistillProbe(models, mask_hand_age=True)
+    received = {}
+    for mode in modes:
+        net = models[mode][0]
+        net.register_forward_pre_hook(lambda _, args, name=mode: received.update({name: args[0]}))
+    probe.add(g)
+    for mode in modes:
+        cfg = models[mode][0].config
+        ref = auto.trajectory_batch([g], VOCAB, "cpu", probe.args, config=cfg)[0][0]
+        public = public_batch(g, g["Steps"] + g["Turn0Samples"], cfg, VOCAB, decks)
+        torch.testing.assert_close(received[mode], ref, rtol=0, atol=0)
+        torch.testing.assert_close(public, ref, rtol=0, atol=0)
+        assert bool(public["event_counts"][0, 28]) == (mode == "counts")
+    g["EventsSeat1"][0]["Turn"] = 99
+    with pytest.raises(ValueError, match="future"):
+        probe.add(g)
+    with pytest.raises(ValueError, match="Future"):
+        public_batch(g, g["Steps"], probe.config, VOCAB, decks)
 
 
 def test_same_visited_rows_as_training_no_privileged_or_future_information():

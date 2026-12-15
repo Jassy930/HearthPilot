@@ -13,6 +13,7 @@ import torch
 
 from decision_probe import public_batch, run, search_scores
 from eval_opponent import paired_gain
+from multideck import add_history
 import train_autostone as auto
 
 
@@ -89,7 +90,7 @@ class DistillProbe:
         self.rows = defaultdict(list)
         self.strict = mask_hand_age or any(net.config.mask_hand_age for net, _, _ in models.values())
         teacher, vocab, decks = models["collector"]
-        self.config = teacher.config
+        self.config = replace(teacher.config, mask_hand_age=self.strict)
         for net, mapping, cards in models.values():
             if mapping != vocab or auto.eot_mask_settings(net.config) != auto.eot_mask_settings(teacher.config):
                 raise ValueError("Different vocabularies or EOT preprocessing")
@@ -97,7 +98,7 @@ class DistillProbe:
                 raise ValueError("Expected a V3 feature layout without sequence history")
             if self.strict:
                 net.config = replace(net.config, mask_hand_age=True)
-            if net.config.use_deck_context or not self.config.use_deck_context:
+            if not self.config.use_deck_context or net.config.public_history != "counts":
                 self.config, decks = net.config, cards
         self.args = SimpleNamespace(in_turn_vf_weight=.25, turn0_weight=1.5, decks=decks, gumbel_cvisit=10.,
                                     gumbel_cscale=.5, q_norm="none", q_norm_eps=.01)
@@ -110,8 +111,18 @@ class DistillProbe:
         teacher, vocab, _ = self.models["collector"]
         inputs, labels = auto.trajectory_batch([game], vocab, "cpu", self.args, config=self.config)
         batch = inputs[0]
-        # 只向网络传入可见状态与前缀摘要，完整事件、排表和监督留在评估器。
-        outputs = {name: model(batch) for name, (model, _, _) in self.models.items()}
+        # E1 先过滤开局触发。旧 C 仍需按旧口径计数，不能复用 E1 的窗口或计数。
+        legacy = None
+        outputs = {}
+        for name, (model, _, _) in self.models.items():
+            if (self.config.public_history != "counts" and model.config.public_history == "counts"
+                    and model.config.use_deck_context):
+                if legacy is None:
+                    legacy = {k: v for k, v in batch.items() if k not in ("ev_meta", "ev_lengths")}
+                    add_history(legacy, inputs[1]["ev_meta"], inputs[2], inputs[3])
+                outputs[name] = model(legacy)
+            else:
+                outputs[name] = model(batch)
         if self.pool is not None:
             self.values["kind"].append(labels["kind"])
             self.values["outcome"].append(labels["outcome"])
