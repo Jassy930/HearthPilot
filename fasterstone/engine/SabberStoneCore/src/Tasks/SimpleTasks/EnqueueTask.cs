@@ -37,7 +37,7 @@ namespace SabberStoneCore.Tasks.SimpleTasks
 			in IPlayable target,
 			in TaskStack stack = null)
 		{
-			int times = _spellDmg ? _amount + SabberStoneCore.Actions.SpellDamageRules.Bonus(source as SabberStoneCore.Model.Entities.IPlayable) : _amount;
+			int times = _spellDmg ? SpellDamageRules.Amount((IPlayable)source, _amount) : _amount;
 
 			for (int i = 0; i < times; i++)
 				game.TaskQueue.Enqueue(in _task, in controller, source, target);
