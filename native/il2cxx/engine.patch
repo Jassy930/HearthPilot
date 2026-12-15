@@ -3374,7 +3374,7 @@ diff --git a/IL2CXX.Console/Program.cs b/IL2CXX.Console/Program.cs
 +            GenerateReflection = t => reflection.Contains(t) || (t.IsConstructedGenericType && reflection.Contains(t.GetGenericTypeDefinition()))
          };
          var definition = TextWriter.Null;
-@@ -303,4 +379,12 @@
+@@ -303,4 +379,15 @@
  target_include_directories({name} PRIVATE src .)
  target_link_libraries({name} recyclone  $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:dl>)
 +if(UNIX)
@@ -3383,7 +3383,10 @@ diff --git a/IL2CXX.Console/Program.cs b/IL2CXX.Console/Program.cs
 +  target_include_directories({name} PRIVATE ""${{GC_INCLUDE_DIR}}"")
 +  target_link_libraries({name} ""${{GC_LIBRARY}}"")
 +  target_link_libraries({name} ""${{PAL}}/libSystem.Native.a"" ""${{PAL}}/libSystem.Globalization.Native.a""
-+    ""${{PAL}}/libSystem.Security.Cryptography.Native.OpenSsl.a"" ""${{PAL}}/libSystem.IO.Compression.Native.a"" ""${{PAL}}/libaotminipal.a"" z)
++    ""${{PAL}}/libSystem.Security.Cryptography.Native.OpenSsl.a"" ""${{PAL}}/libaotminipal.a"")
++  if(TARGET EngineProof)
++    target_link_libraries(EngineProof ""${{PAL}}/libSystem.IO.Compression.Native.a"" z)
++  endif()
 +endif()
  ")}");
      return 0;
