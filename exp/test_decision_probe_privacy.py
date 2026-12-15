@@ -82,21 +82,54 @@ def test_gift_sources_require_adjacent_own_play_and_check_the_correct_deck_size(
     choice["Actions"][0]["SourceCardId"] = "EDR_102t"
     tokens = choice["State"]["Tokens"]
     tokens.append(dict(Zone=1, CardId="own", Attrs=[0.] * 13 + [2 / 30]))
-    tokens.extend(dict(Zone=8, Slot=i, CardId=c, Attrs=[]) for i, c in enumerate(("b", "a")))
+    for i, card in enumerate(("b", "a")):
+        offer = dict(Zone=8, Slot=i, CardId=card, Attrs=[0.] * 44)
+        offer["Attrs"][10] = (i + 1) / 10
+        tokens.append(offer)
+        if i:
+            choice["Actions"].append(choice["Actions"][0].copy())
+        choice["Actions"][i].update(TargetTokenIdx=len(tokens), TargetCardId=card)
     report = run(g)
+    assert not report["violations"]
     assert report["review"] == {"offer_size_match/EDR_856": 1}
     assert report["first"]["offer_size_match/EDR_856"]["offers"] == [(0, "b"), (1, "a")]
     play["Actions"][0]["SourceCardId"] = "EDR_528"
     report = run(g)
     assert not report["review"] and report["coverage"]["offers/EDR_528/2"] == 1
     play["Actions"][0]["SourceCardId"] = "other"
-    assert probe.deck_offer_source(g["Steps"], 1) is None
+    assert probe.offer_source(g["Steps"], 1) is None
     play["Actions"][0]["SourceCardId"] = choice["Actions"][0]["SourceCardId"] = "TIME_432"
-    assert probe.deck_offer_source(g["Steps"], 1) == "TIME_432/after_play"
+    assert probe.offer_source(g["Steps"], 1) == "TIME_432/after_play"
     play["Actions"][0]["ActionType"] = 4
-    assert probe.deck_offer_source(g["Steps"], 1) == "TIME_432/after_choice"
+    assert probe.offer_source(g["Steps"], 1) == "TIME_432/after_choice"
     play["Seat"] = 1
-    assert probe.deck_offer_source(g["Steps"], 1) is None
+    assert probe.offer_source(g["Steps"], 1) is None
+
+
+def test_short_offers_check_pointers_slots_and_visible_ties_without_treating_hand_as_deck():
+    g = fixture()
+    step = g["Steps"][1]
+    tokens = step["State"]["Tokens"]
+    step["Actions"] = []
+    for i in range(2):
+        tokens.append(dict(Zone=8, Slot=i, CardId="same", Attrs=[0.] * 44))
+        tokens[-1]["Attrs"][0] = tokens[-1]["Attrs"][10] = tokens[-1]["Attrs"][11] = .2
+        step["Actions"].append(dict(ActionType=4, SourceCardId="JAIL_303", TargetCardId="same",
+                                    TargetTokenIdx=len(tokens)))
+    assert not run(g)["violations"] and not run(g)["review"]
+    for field in (10, 0, 11, 4, 17):
+        tokens[-2]["Attrs"][field] += 1
+        assert run(g)["violations"] == {"offer_order/JAIL_303": 1}
+        tokens[-2]["Attrs"][field] = tokens[-1]["Attrs"][field]
+    tokens[-1]["CardId"] = step["Actions"][1]["TargetCardId"] = "a"
+    assert run(g)["violations"] == {"offer_order/JAIL_303": 1}
+    tokens[-1]["Attrs"][10] = tokens[-2]["Attrs"][10] = 3.
+    assert not run(g)["violations"]
+    step["Actions"].reverse()
+    assert run(g)["violations"] == {"offer_pointer/JAIL_303": 1}
+    step["Actions"].reverse()
+    tokens[-1]["Slot"] = 0
+    assert run(g)["violations"] == {"offer_pointer/JAIL_303": 1}
 
 
 @pytest.mark.parametrize("key", ["Turn0Samples", "Steps", "EotSamples"])
