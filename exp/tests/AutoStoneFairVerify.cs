@@ -26,6 +26,7 @@ internal static partial class TurnValueExperiment
         FairBoardReturns();
         FairRewind();
         VerifyRewindBurn(() => FairFixture(CardClass.DEMONHUNTER, seed: 1));
+        VerifyAutonomousBurn();
         FairDeckChanges();
         FairCopySpells();
         FairNabSource();
@@ -67,6 +68,50 @@ internal static partial class TurnValueExperiment
         Apply(game, task);
         trace.AfterTask(game);
         trace.BeforeDecision(game);
+    }
+
+    private static void VerifyAutonomousBurn()
+    {
+        foreach (int burns19 in new[] { 1, 2 })
+        foreach (int burns20 in new[] { 0, 1 })
+        {
+            var deck = Enumerable.Repeat("CS2_182", 30).ToArray();
+            deck[0] = "BE_009";
+            // 硬币和尤格腾出两格，次回合首抽和第一张法术补满手牌。
+            for (int i = 1; i <= burns19 + 1; i++) deck[^i] = "CATA_785";
+            var game = FairFixture(enemy: deck);
+            var trace = FairTrace(game);
+            void End() => FairMove(game, trace, t => t is EndTurnTask);
+            void Play(string id) => FairMove(game, trace, t => t is PlayCardTask && t.Source.Card.Id == id);
+            while (game.Turn < 17) End();
+            if (burns20 == 0) Play("CS2_182");
+            End();
+            Play("GAME_005");
+
+            // 尤格在第 19 回合自主抽取法术，下一次外部决策已是第 20 回合。
+            int cursor = trace.Log(1).Count;
+            Play("BE_009");
+            Require(game.Turn == 20 && game.CurrentPlayer == game.Player1, "Expected Yogg to finish turn 19.");
+            foreach (int seat in new[] { 1, 2 })
+            {
+                var log = trace.Log(seat);
+                var added = log.Since(cursor);
+                Require(added.Length == 1 + burns19 + burns20 &&
+                    added[0] is { Turn: 18, SourceCardId: "BE_009" }, "Unexpected autonomous turn history.");
+                for (int i = 1; i <= burns19; i++)
+                    Require(added[i] is { Turn: 19, EventType: AutoCardBurnedEventType, SourceCardId: "CATA_785" } &&
+                        added[i].TurnStep == i && added[i].IsOwn == (seat == 2), "Lost an autonomous turn burn.");
+                if (burns20 == 1)
+                    Require(added[^1] is { Turn: 20, TurnStep: 1, EventType: AutoCardBurnedEventType, SourceCardId: "CS2_182" }
+                        && added[^1].IsOwn == (seat == 1), "Opening draw did not start a new turn.");
+                Require(log.TurnStep == burns20 && SrbEncode(game, trace, seat).State.Dense128[107] == burns20 / 10f,
+                    $"Seat {seat}: expected {burns20} burns on turn 20, got step {log.TurnStep}.");
+            }
+            End();
+            var step = trace.Steps[^1];
+            Require(step.Turn == 20 && step.EventCursor == cursor + 1 + burns19 + burns20 &&
+                step.State.Dense128[107] == burns20 / 10f, "Turn 20 sample inherited a previous turn's burn.");
+        }
     }
 
     private static void FairMulligan()
