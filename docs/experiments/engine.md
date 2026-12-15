@@ -113,6 +113,39 @@ done
 
 维伦同时提供法术倍率和英雄技能倍率，技能治疗与技能伤害都读取原有的 `HERO_POWER_DOUBLE`。法术治疗仍用 `SPELL_HEALING_DOUBLE`。移除按 `TIME_890t` 牌号扣除一层的特判，埃提耶什仅加倍法术。13:10:54–13:11:56 使用同一测试程序集换入修复引擎，48 个场景全部通过。另测 `legacy-spell-damage`、`spell-healing`、`b15-heropowers`、`b14-f4-combat-cards`、`class-heroes`、`imbue`、`lifesteal`、`rewind`、`clone`、`snapshot-schema-ids`、`snapshot`。共 12 组退出码均为 0，标准错误为空。保留既有埃提耶什与维伦叠加、移除的断言。该改动晚于本轮集成包的转译起点，尚无 C++ 对照。
 
+## 2026-12-15 · 按录制版本核对原始 EngineProof 回放
+
+13:16–13:19，dt 上使用 `6ef7646` 的普通版 Release、nice 18、单核、无模型，复现四组退出 134。输入为 [SoloStone 固定版本 8f58654](https://github.com/KeyStarr/SoloStone/tree/8f586547d7b5050a39c3f19c9685c47c98913b07) 的公开 `tests/goldens`、`tests/fixtures`、`tests/transport-invariants/replays`。按 `native/check_proofs.sh` 复制到独立的 fasterstone 目录。两类回放都用 schema 3、random 策略与录制的动作索引。复查 18 局 Core 所在的原文件、17 份回放和三套池的 XML、校验文件，均与上游原件逐字节相同。
+
+| 入口 | 牌池摘要前缀 | 种子与规模 | 使用 37.2.2 | 仅恢复旧池费用 | 按录制版本 |
+| --- | --- | --- | ---: | ---: | ---: |
+| `core-reprints` 内 Core 2026 | `29ea592977`，offline-standard/1 | 0、1，三套牌两两对阵，1,572 步 | 17/18 | 18/18 | 18/18 |
+| `pinned-replays` | `0fc0a8e9de` 与 `0ffc85941d`，offline-standard/2 | 0–9，6 + 11 局，2,069 步 | 9/17 | 13/17 | 17/17 |
+
+**差异定位**
+
+- `core-reprints` 和 `after-admission` 在同一局停下。第三套 Core 镜像、种子 1，`CORE_TID_931` 生成实体 83 `CATA_581`。第 72 步打出它，旧版需 6 费，当前需 5 费。第 74 步剩余法力从 1 变成 2，合法序列多出一个英雄技能 `4:3:::0:0:`。步骤从 0 起计。
+- 固定回放中，`TLC_100t3`、`reset-13-vs-31-s0`、`reset-35-vs-31-s5`、`seed-6` 分别在第 24、30、110、54 步偏离。恢复费用后这四份通过。`TIME_876e` 的首个差异从第 19 步移至 79，涉及 `DINO_402` 原来允许的友方传说目标。`seed-2` 从第 58 步移至 71，`seed-5` 仍在 115。后两局涉及 `BE_012` 需两次暗影施法、`BE_013t5` 的 3 点生命和克苏恩之怒的七次伤害。
+- 亡语局 21 对 25、种子 4，135 步动作都通过，终局状态与随机数的合并指纹从 `9cd59e25` 变为 `9274c89a`。第 134 步的上游和现行状态逐行比较只多出 `consumer:EDR_892`。现行邪蝠查询死亡历史，旧版从留在墓地的实体中选择。旧版按原任务召唤和复制，未从指纹中删字段。
+
+**隔离范围**
+
+旧池和当前池都写有 `37.0.0.254477`。仅在 EngineProof 的这两处串行回放入口，按原有三套完整池标识及旧记录缺少变形年龄版本的条件选用旧规则。仍验证整份 XML、清单摘要、策略、每步合法动作、动作数、18 个 Core 决策与终局判据、8 个状态与随机数指纹。沿用旧池的 Standard 和 Inactive 成员费用与暗影触发标签，保留 Past 的独立定义。原始池不含的衍生牌与亡语按固定上游实现。期间会临时修改进程内共享卡牌定义，退出和异常均恢复，仅供串行验收。此时不可在同一进程并发跑其他对局。日常采样、HsSim、重录工具以及普通固定种子测试仍用当前规则。
+
+13:27:51–13:29:11 完成费用对照。13:31:09–13:36:00 首轮完整恢复通过 17 份回放和 `after-admission`。额外通过 `cthun`、`b14-k6-rogue-warlock-cards`、`b16-old-gods`、`b16-old-gods-cards`、`retail-3722` 与 `snapshot-schema-ids`。综合组保留公平手牌推断上限提示、回放工具拒写自测以及缺客户端时原有的跳过报告。13:35:26–13:36:35 改为精确绑定原池标识后，两个独立回放组与新隔离检查全部通过。`--recorded-rules-only` 用种子 3 交替校验同一池的当前和历史规则，检查原局、克隆、快照恢复，以及错误策略拒绝后的定义复原。该检查需要第二套历史池，独立注册以保持 `check_offline.sh` 只需一套历史池。C++ 验收待集成版重编。
+
+13:38:41–13:38:49 独立注册后再测 `recorded-rules`、`pinned-replays`、`cthun-cards`、`snapshot-schema-ids`，四组均退出 0，标准错误为空。从上面准备好的独立目录复核各组，每个命令单独运行。
+
+```bash
+for suite in recorded-rules pinned-replays core-reprints after-admission; do
+    dotnet tests/engine-proof/bin/Release/net10.0/EngineProof.dll "--$suite-only" || exit 1
+done
+```
+
+**仍失败的客户端核对**
+
+`--card-facts-only` 在 [CardFactsProof.Run](../../fasterstone/tests/engine-proof/CardFactsProof.cs) 加载 `CardDefs.xml` 时终止。同目录的 `ClientOverlay.xml` 和 `data/carddb/37.0.0.254477/cards.json.gz` 也不存在。13:19:54 比较公开的 `facts/violet-hold-2026-09.json`，按 `ClientOverlay.AddTo` 排除 8 个局部衍生定义，原版为 8,333 + 2,389 − 8 = 10,714，符合固定断言。当前为 8,333 + 2,438 − 8 = 10,763，新增 49 个定义，变化 26 个，未删除。即使补齐旧导出，当前公开输入也不符合原计数。此处统计加载器原始行数，与采样工具导出行数口径不同。`RunWithoutClient` 通过了嵌入文件、文本和坏输入检查。保留私有数据比较的原断言及非零退出。
+
 ## 2026-12-15 · 新种子、跨版本重放与克隆续打
 
 本节两版都是修复前的 `69465e8`，分别为 .NET 10 Release 和独立 C++20 包，在同一台 dt 上以 nice 15 运行，最多两个逻辑核。使用 HsSim 随机策略，无神经网络或对战日志输入。牌池为内置 `offline-standard/2`，匹配随机池 `match-random/1`。结果独立于原有 2,250 局与 339 组验收。

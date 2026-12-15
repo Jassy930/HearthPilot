@@ -149,7 +149,8 @@ internal static class Core2026Proof
             var expected = row.Deserialize<GameRecord>(options);
             Check(expected.ReplaySchema == 3, "current Core golden replay schema");
             var actual = new GameRecord();
-            Simulation.Finish(actual, Simulation.Run(expected, replay: true));
+            using var rules = RecordedRules.Open(expected);
+            Simulation.Finish(actual, Simulation.Run(expected, replay: true, pools: rules?.Pools));
             Check(expected.DecisionsSha != null && expected.DecisionsSha == actual.DecisionsSha && expected.StateSha == actual.StateSha
                 && expected.Turns == actual.Turns && expected.Winner == actual.Winner, "current Core golden " + expected.Id);
             count++;

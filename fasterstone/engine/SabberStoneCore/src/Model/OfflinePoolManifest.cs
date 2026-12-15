@@ -24,6 +24,8 @@ namespace SabberStoneCore.Model
         public string SamplingVersion { get; }
         public IReadOnlyList<string> Sets { get; }
         [field: NonSerialized] public int NewestSetId { get; }
+        // 只由旧基准回放显式指定，使用旧池生成新对局仍按当前规则。
+        [field: NonSerialized] internal bool Replay370 { get; set; }
         public IReadOnlyList<string> PackEligibleSets => Array.AsReadOnly(Sets.Where(s => s != "CORE").ToArray());
         public IReadOnlyList<OfflinePoolPolicy.Member> Standard { get; }
         public IReadOnlyList<OfflinePoolPolicy.Member> Past { get; }

@@ -22,7 +22,9 @@ public static class PoolSnapshots
         return Path.Combine("tests/goldens/pools", hash + ".xml");
     }
 
-    public static OfflinePoolManifest Read(string path, string hash)
+    public static OfflinePoolManifest Read(string path, string hash) => Read(path, hash, out _);
+
+    internal static OfflinePoolManifest Read(string path, string hash, out OfflinePoolPolicy policy)
     {
         try
         {
@@ -30,7 +32,8 @@ public static class PoolSnapshots
             // The legacy manifest digest omits some persisted metadata; check every XML byte too.
             if (File.ReadAllText(path + ".sha256").Trim() != ContentHash(bytes))
                 throw new InvalidDataException("pool snapshot content checksum mismatch");
-            var manifest = OfflinePoolPolicy.Parse(XDocument.Load(new MemoryStream(bytes))).BuildManifest();
+            policy = OfflinePoolPolicy.Parse(XDocument.Load(new MemoryStream(bytes)));
+            var manifest = policy.BuildManifest();
             if (manifest.Hash != hash) throw new InvalidDataException("pool snapshot hash mismatch");
             return manifest;
         }

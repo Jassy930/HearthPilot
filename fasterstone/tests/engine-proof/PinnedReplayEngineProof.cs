@@ -77,7 +77,8 @@ internal static partial class PinnedReplayEngineProof
     {
         var record = replay.Game;
         if (record.Policy != "random") throw new ArgumentException("transport policy must be random");
-        var game = Simulation.Create(record, replay: true, playerDeck: replay.PlayerDeck, opponentDeck: replay.OpponentDeck);
+        using var rules = RecordedRules.Open(record);
+        var game = Simulation.Create(record, replay: true, pools: rules?.Pools, playerDeck: replay.PlayerDeck, opponentDeck: replay.OpponentDeck);
         int step = 0;
         while (game.State != State.COMPLETE)
         {
