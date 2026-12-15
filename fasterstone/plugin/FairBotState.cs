@@ -2680,6 +2680,9 @@ public sealed class FairBotState
         game.IdEntityDic[old.Id] = hidden;
 #if ENGINE_SOURCE
         ForgetAuraTarget(game, old.Id);
+        // 遮罩已移除临时属性，回合末不能再按可能被复用的旧编号撤销。
+        for (int i = game.OneTurnEffects.Count - 1; i >= 0; i--)
+            if (game.OneTurnEffects[i].entityId == old.Id) game.OneTurnEffects.RemoveAt(i);
         if (fires.Length != 0)
         {
             if (player.AppliedEnchantments == null) player.AppliedEnchantments = new List<Enchantment>();
