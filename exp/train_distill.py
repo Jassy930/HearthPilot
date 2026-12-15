@@ -122,7 +122,7 @@ def run(args):
         model = initialize(args.init_v3, vocab, args.seed, args.student == "multideck", **options)
         if args.deck_readout_init:
             from transfer_deck_init import initialize_deck_readout
-            initialize_deck_readout(model)
+            initialize_deck_readout(model, center_main_role=args.center_main_role)
         if size == "m":
             expand_to_m(model)
         model = model.to(args.device)
@@ -146,6 +146,8 @@ def run(args):
         init["from_v3"] = True
         if args.deck_readout_init:
             init["deck_readout_init"] = True
+        if args.center_main_role:
+            init["center_main_role"] = True
     if args.no_dropout:
         init["no_dropout"] = True
     if args.branch_lr_scale != 1:
@@ -318,6 +320,7 @@ def main():
     parser.add_argument("--from-collector", action="store_true", help="C 自博弈从本轮采样参数和归一化统计接续更新")
     parser.add_argument("--init-v3", type=Path, help="迁移无历史 V3 的公开决策参数及归一化，搜索先验仍来自 --collector")
     parser.add_argument("--deck-readout-init", action="store_true", help="迁移时将牌表分支的零初始化移到输出投影")
+    parser.add_argument("--center-main-role", action="store_true", help="让普通主牌的单份和双份偏移在迁移初始化时互为相反数")
     parser.add_argument("--no-dropout", action="store_true", help="训练时关闭 dropout，与离线 ExIt 的前向模式一致")
     parser.add_argument("--search-change-weight", type=float, default=1.,
                         help="搜索目标首选与采样器先验不同时的策略损失权重，按批内权重和归一化")
@@ -362,6 +365,8 @@ def main():
         parser.error("--search-change-weight requires a positive finite training weight")
     if args.deck_readout_init and (not args.init_v3 or args.student != "multideck"):
         parser.error("--deck-readout-init requires --init-v3 --student multideck")
+    if args.center_main_role and not args.deck_readout_init:
+        parser.error("--center-main-role requires --deck-readout-init")
     if args.branch_lr_scale != 1 and (not args.init_v3 or args.student != "multideck"
                                       or args.branch_lr_scale <= 0 or not math.isfinite(args.lr * args.branch_lr_scale)):
         parser.error("--branch-lr-scale requires a positive multiplier with --init-v3 --student multideck")

@@ -31,9 +31,9 @@ def same_features(left, right):
             and all(torch.equal(getattr(left, k), getattr(right, k)) for k in ("dense_mean", "dense_std", "sem_emb")))
 
 
-def initial_model(path, seed, final, vocab):
+def initial_model(path, seed, final, vocab, *, center_main_role=False):
     net = initialize(path, vocab, seed, True, action_head="query", public_history="recent")
-    initialize_deck_readout(net)
+    initialize_deck_readout(net, center_main_role=center_main_role)
     if final.config.v4_size == "m":
         expand_to_m(net)
     if net.config != final.config or not same_features(net, final):
@@ -210,13 +210,18 @@ def main(argv=None):
             raise ValueError("Expected matched V3 distillation")
         args.model.append(f"base={args.base_run / 'final.pt'}")
 
+    center = settings.get("center_main_role", False)
+
     def create(models, _):
         if args.initial_from:
             final, vocab, tokens = models["full"]
-            models["full"] = initial_model(args.initial_from, settings["seed"], final, vocab), vocab, tokens
+            net = initial_model(args.initial_from, settings["seed"], final, vocab, center_main_role=center)
+            models["full"] = net, vocab, tokens
         return ModuleProbe(models, args.device)
 
     result = probe.run(args, create)
+    if center:
+        result["center_main_role"] = True
     result.update(device=args.device, seed=settings["seed"], step=0 if args.initial_from else history[-1]["step"],
                   lr=settings["lr"], branch_lr_scale=settings.get("branch_lr_scale", 1),
                   holdout_excluded=len(source["held"]), wall_seconds=time.perf_counter() - start)
