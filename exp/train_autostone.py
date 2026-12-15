@@ -2767,6 +2767,10 @@ def train_value_ft(args):
                                    mask_hand_age=getattr(args, "mask_hand_age", False),
                                    mask_eot_dead_features=mask_override,
                                    eot_mask_version=eot_mask_version)
+    if model.config.use_deck_context:
+        from multideck import load_decks
+        directories = dict.fromkeys(row.path.parent for group in (train_index, val_index) for row in group)
+        args.decks = load_decks(directories, vocab)
     if args.omniscient_critic is True and model.priv_critic is None:
         raise ValueError("--omniscient-critic requires a checkpoint with the auxiliary head")
     init_policy = deepcopy(model).eval().requires_grad_(False)
@@ -2776,8 +2780,7 @@ def train_value_ft(args):
                 parameter.requires_grad_(False)
     elif args.freeze_policy_delta:
         for name, parameter in model.named_parameters():
-            if name.startswith(("pol_act.", "pol_head1.", "pol_head2.", "pol_interaction.", "pol_hierarchy.",
-                                "delta_head.", "delta_adv_head.", "delta_xattn.")):
+            if name.startswith(("pol_", "delta_")) or name == "combat_bias":
                 parameter.requires_grad_(False)
     privileged = model.priv_critic is not None and args.omniscient_critic is not False
     use_policy_kl = not args.freeze_trunk and args.policy_kl_weight > 0

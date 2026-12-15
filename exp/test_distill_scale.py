@@ -199,3 +199,24 @@ def test_value_ft_excludes_both_seats_from_updates_and_selection(tmp_path, held)
     held.write_text("[10,20]")
     with patch.object(sys, "argv", argv), pytest.raises(ValueError, match="after holdout"):
         auto.main()
+
+
+@pytest.mark.parametrize("head", ["query", "flat"])
+def test_value_ft_loads_multideck_shards_and_freezes_all_policy_parameters(tmp_path, head):
+    train = write_games(tmp_path / "train", .1)
+    val = write_games(tmp_path / "val", .2)
+    init, out = tmp_path / "v4.pt", tmp_path / "fit"
+    model = tiny(5, 42, True, public_history="recent", action_head=head, combat_bias=head == "flat")
+    auto.save_checkpoint(init, model, VOCAB)
+    argv = ["train", "value-ft", "--device", "cpu", "--init", str(init), "--out", str(out),
+            "--data-dirs", str(train.parent), "--val-dirs", str(val), "--epochs", "1",
+            "--freeze-policy-delta", "--mask-hand-age", "--no-omniscient-critic"]
+    with patch.object(sys, "argv", argv), patch("multideck.load_decks", return_value=DECKS) as load:
+        auto.main()
+    assert set(load.call_args.args[0]) == {train.parent, val.parent}
+    fitted, _ = auto.load_checkpoint(out / "final.pt", "cpu")
+    assert fitted.config.mask_hand_age and fitted.config.public_history == "recent"
+    for key, before in model.named_parameters():
+        if key.startswith(("pol_", "delta_")) or key == "combat_bias":
+            assert torch.equal(before, fitted.get_parameter(key)), key
+    assert not torch.equal(model.value_head[-1].weight, fitted.value_head[-1].weight)
