@@ -17,6 +17,10 @@ using SabberStoneCore.Enums;
 using SabberStoneCore.Model;
 using SabberStoneCore.Model.Entities;
 using SabberStoneCore.Tasks.PlayerTasks;
+#if ENGINE_SOURCE
+using PayloadRules = SabberStoneCore.Actions.PayloadRules;
+using PayloadPolicy = SabberStoneCore.Actions.PayloadPolicy;
+#endif
 
 public sealed class FairOptions
 {
@@ -72,6 +76,9 @@ public sealed class FairCard
 #if ENGINE_SOURCE
     private readonly EngineZone? snapshotZone;
     private readonly bool silenced;
+    internal readonly bool HasEntityReference;
+    internal static bool UsesEntityNumber(Card card) =>
+        PayloadRules.ReferencesEntity(card, GameTag.TAG_SCRIPT_DATA_NUM_1) && !PayloadRules.UsesReferenceTag(card);
     private static readonly FairCard[] MaskedHandSlots = new FairCard[20];
     private static readonly IReadOnlyList<FairCard>[] MaskedHands = new IReadOnlyList<FairCard>[22];
     [ThreadStatic] private static (int[] Tags, long First, long Second, Card Definition, FairCard Card)[] fairCardCache;
@@ -128,7 +135,7 @@ public sealed class FairCard
                     ReferenceEquals(slotCache.Definition, card.Card) && slotCache.Card.Matches(card))
                 {
                     created = slotCache.Card;
-                    data.CachedFairTags = created.Tags;
+                    if (!created.HasEntityReference) data.CachedFairTags = created.Tags;
                 }
                 else
                 {
@@ -289,6 +296,14 @@ public sealed class FairCard
         }
 #endif
         bool quest = card.Card.IsQuest;
+#if ENGINE_SOURCE
+        // 文本引用需要实体号，模型只观察可见数值。不能改写实体或共享的标签数组。
+        HasEntityReference = card.NativeTags.TryGetValue(GameTag.TAG_SCRIPT_DATA_NUM_1, out int reference) &&
+            reference != 0 && UsesEntityNumber(card.Card);
+        if (HasEntityReference)
+            Tags = new FairTags(card.NativeTags.Where(t => t.Key != GameTag.TAG_SCRIPT_DATA_NUM_1), 0, 0, false);
+        else
+#endif
         Tags = quest ? new FairTags(card.NativeTags, card[GameTag.QUEST_PROGRESS], card[GameTag.QUEST_PROGRESS_TOTAL], true)
             : FairTags.For(card);
         ScriptData1 = ReadTag(GameTag.TAG_SCRIPT_DATA_NUM_1);
@@ -1325,6 +1340,7 @@ public sealed class FairBotState
                     || !copy.IdEntityDic.TryGetValue(card[SabberStoneCore.Actions.PayloadRules.Owner], out var host)
                     || host.Controller.PlayerId != owner) continue;
                 if ((host.Zone?.Type == EngineZone.HAND || host.Zone?.Type == EngineZone.PLAY
+                    || host is Spell aura && SabberStoneCore.Actions.AuraSpellRules.IsActive(aura) && PayloadRules.SharedWith(card, owner)
                     || host is EngineWeapon && ReferenceEquals(host.Controller.Hero.Weapon, host))
                     && (DisplayTags.Any(tag => host[tag] == card.Card.AssetId)
                     // Entity-reference hosts display the stored entity's id instead of its dbfId.
@@ -1337,8 +1353,8 @@ public sealed class FairBotState
             var actor = copy.IdEntityDic.RawAt(id);
             if (actor != null && !(actor is Enchantment)
                 && (actor.Zone?.Type == EngineZone.SETASIDE || actor[GameTag.ZONE] == (int)EngineZone.REMOVEDFROMGAME)
-                && (!exact || actor.Controller.PlayerId != owner
-                    && actor[SabberStoneCore.Actions.PayloadRules.Key] == SabberStoneCore.Actions.PayloadRules.WeaponSpell)
+                && (!exact || actor.Controller.PlayerId != owner && (actor[PayloadRules.Key] == PayloadRules.WeaponSpell
+                    || (actor[PayloadRules.Policy] & (int)PayloadPolicy.ShowOwner) != 0 && !PayloadRules.SharedWith(actor, owner)))
                 && !offered.Contains(id) && !knownCrew.Contains(id) && !displayedPayloads.Contains(id)
                 && (SabberStoneCore.Actions.PayloadRules.IsStored(actor) || !visibleOffboard.Contains(id)))
                 privateActors.Add(id);
@@ -1447,9 +1463,6 @@ public sealed class FairBotState
                 && (actor.Zone?.Type == EngineZone.SETASIDE || actor[GameTag.ZONE] == (int)EngineZone.REMOVEDFROMGAME))
                 MaskInBatch(actor.Controller, actor);
 #if ENGINE_SOURCE
-        // The opponent's equipped Hammer stays public, but its displayed spell reference is private.
-        var opponentWeapon = copyChooser.Opponent.Hero.Weapon;
-        if (opponentWeapon?.Card.Id == "BE_055t") opponentWeapon[GameTag.TAG_SCRIPT_DATA_NUM_1] = 0;
         var projectedChooser = copy.Player1.PlayerId == owner ? copy.Player1 : copy.Player2;
         for (var next = projectedChooser.Choice?.NextChoice; next != null; next = next.NextChoice)
             foreach (int id in next.Choices.Where(id => !offered.Contains(id)))
@@ -1465,6 +1478,11 @@ public sealed class FairBotState
         {
             var actor = copy.IdEntityDic.At(id);
             if (actor == null) continue;
+            // 隐藏的存储项随后会重新编号，原宿主不能继续指向该号码。
+            if (actor.NativeTags.TryGetValue(GameTag.TAG_SCRIPT_DATA_NUM_1, out int reference) && reference != 0 &&
+                FairCard.UsesEntityNumber(actor.Card) && (!copy.IdEntityDic.TryGetValue(reference, out var stored) ||
+                    stored is EngineUnknown || stored[PayloadRules.Owner] != actor.Id))
+                actor.NativeTags.Remove(GameTag.TAG_SCRIPT_DATA_NUM_1);
             // Tome forms are sampled from the artificial RNG. Guesses in a fair view count as misses.
             actor.NativeTags.Remove(SabberStoneCore.Actions.TurnQueueRules.TomeSelection);
             actor.NativeTags.Remove(SabberStoneCore.Actions.DiscoverRealRules.CorrectAnswer);
