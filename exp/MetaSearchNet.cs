@@ -875,7 +875,9 @@ internal static partial class TurnValueExperiment
             CardClass ownClass, CardClass oppClass, int seed, int drawsPerMask, Func<string, bool, double> mullBonus,
             Func<MetaSample[], float[]> predictBatch = null)
         {
-            var toggleable = offered.Where(c => c.CardId != "GAME_005").OrderBy(c => c.EntityId).ToArray();
+            // 实体号决定保留组合及其随机种子，实际换牌按手牌槽位进行。
+            var slots = offered.Where(c => c.CardId != "GAME_005").ToArray();
+            var toggleable = slots.OrderBy(c => c.EntityId).ToArray();
             if (toggleable.Length == 0) return Array.Empty<int>();
 
             var forcedIds = new HashSet<int>(
@@ -891,6 +893,13 @@ internal static partial class TurnValueExperiment
             pool.RemoveAll(id => SabberStoneCore.Actions.StartOfGameRules.LeavesBeforeFirstDraw(TryCard(id)));
 
             var forcedCards = toggleable.Where(c => forcedIds.Contains(c.EntityId)).ToArray();
+            // 无序输入也遵循 BeginDraw 的首格主任务约定。支线只保留，不前移。
+            static bool OpeningQuest(MulliganCard c) => Cards.FromId(c.CardId) is { IsQuest: true } card && card[(GameTag)1192] == 0;
+            if (forcedCards.Length != 0 && !OpeningQuest(slots[0]) && forcedCards.FirstOrDefault(OpeningQuest) is { } quest)
+            {
+                int i = Array.IndexOf(slots, quest);
+                (slots[0], slots[i]) = (slots[i], slots[0]);
+            }
             var bestKeep = Array.Empty<int>();
             double bestScore = double.NegativeInfinity;
             int totalMasks = 1 << free.Length;
@@ -934,15 +943,20 @@ internal static partial class TurnValueExperiment
                     }
 
                     var handCards = new List<(string Id, int Cost)>(toggleable.Length + (hasCoin || drawTurn1 ? 1 : 0));
-                    foreach (var kc in kept) handCards.Add((kc.CardId, kc.Cost));
-                    // Return swapped-out entities only after sampling all replacements.
-                    for (int k = 0; k < numReplace; k++)
+                    int next = 0;
+                    foreach (var c in slots)
                     {
-                        handCards.Add((workPool[k], GetPrintedCost(workPool[k], 3)));
-                        workPool[k] = rejected[k].CardId;
+                        if (next == numReplace || kept.Contains(c))
+                            handCards.Add((c.CardId, c.Cost));
+                        else
+                        {
+                            var replacement = workPool[next];
+                            handCards.Add((replacement, GetPrintedCost(replacement, 3)));
+                            // 正常牌库保持原种子下的首抽。短库只退回实际换掉的槽。
+                            workPool[next] = numReplace == rejected.Count ? rejected[next].CardId : c.CardId;
+                            next++;
+                        }
                     }
-                    for (int k = numReplace; k < rejected.Count; k++)
-                        handCards.Add((rejected[k].CardId, rejected[k].Cost));
 
                     int turn1Index = drawTurn1 ? rng.Next(workPool.Length) : -1;
                     if (drawTurn1)
