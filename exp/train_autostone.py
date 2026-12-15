@@ -1245,25 +1245,35 @@ def compute_hierarchical_matchup_offsets(games):
     return offset
 
 
+def dense_moments(game, config):
+    for key in ("Steps", "EotSamples", "Turn0Samples"):
+        values = np.asarray([feature_vector(dense_features(s["State"]), config.dense_dim)
+                             for s in game.get(key, ())], dtype=np.float64)
+        if not len(values):
+            continue
+        if config.mask_hand_age:
+            values[:, HAND_AGE] = 0
+        if key == "EotSamples" and config.mask_eot_dead_features:
+            values[:, 76] = 0
+            if config.eot_mask_version in (2, 3):
+                values[:, 107] = 0
+        yield values.sum(0), np.square(values).sum(0), len(values)
+
+
 def set_dense_stats(model, games):
-    width = model.config.dense_dim
-    total = np.zeros(width, dtype=np.float64)
+    apply_dense_moments(model, (part for game in games for part in dense_moments(game, model.config)))
+
+
+def apply_dense_moments(model, moments):
+    total = np.zeros(model.config.dense_dim, dtype=np.float64)
     squares = np.zeros_like(total)
     count = 0
-    for game in games:
-        for key in ("Steps", "EotSamples", "Turn0Samples"):
-            values = np.asarray([feature_vector(dense_features(s["State"]), width)
-                                 for s in game.get(key, ())], dtype=np.float64)
-            if len(values):
-                if model.config.mask_hand_age:
-                    values[:, HAND_AGE] = 0
-                if key == "EotSamples" and model.config.mask_eot_dead_features:
-                    values[:, 76] = 0
-                    if model.config.eot_mask_version in (2, 3):
-                        values[:, 107] = 0
-                total += values.sum(0)
-                squares += np.square(values).sum(0)
-                count += len(values)
+    for sums, squared, n in moments:
+        total += sums
+        squares += squared
+        count += n
+    if not count:
+        raise ValueError("No training samples for dense statistics")
     mean = total / count
     std = np.sqrt(np.maximum(0, squares / count - mean**2))
     model.dense_mean.copy_(torch.from_numpy(mean))

@@ -44,6 +44,33 @@ class DistillTests(unittest.TestCase):
                                     in_turn_vf_weight=0.25, turn0_weight=1.5, gumbel_cvisit=10.,
                                     gumbel_cscale=0.5, q_norm="none", q_norm_eps=0.01)
 
+    def test_parallel_index_preserves_order_and_training_only_moments(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            held = root / "held.json"
+            held.write_text("[2]")
+            for i, seeds in enumerate(((1, 2, 10), (3, 4, 20))):
+                with (root / f"rollout-{i}.jsonl").open("w") as shard:
+                    for seed in seeds:
+                        g = dict(game(), Seed=seed)
+                        g["Steps"][0]["State"]["Dense128"] = [float(seed)] * 128
+                        g["EotSamples"] = g["Turn0Samples"]
+                        shard.write(json.dumps(g) + "\n")
+            config = auto.AutoConfig(mask_hand_age=True, mask_eot_dead_features=True, eot_mask_version=3)
+            def build(workers):
+                stats = SimpleNamespace(config=config, dense_mean=torch.zeros(128), dense_std=torch.zeros(128))
+                args = SimpleNamespace(offline_dirs=[root], data_index=root / f"{workers}.pt", holdout_seeds=held,
+                                       evaluate=None)
+                return prepare_data(args, stats, index_workers=workers), stats.dense_mean, stats.dense_std
+            expected, mean, std = build(0)
+            actual, got_mean, got_std = build(2)
+            self.assertEqual(expected, actual)
+            self.assertEqual([[g.seed for g in split] for split in actual[:3]], [[1, 3, 4], [10, 20], [2]])
+            self.assertTrue(torch.equal(mean, got_mean) and torch.equal(std, got_std))
+            self.assertAlmostEqual(mean[0].item(), 8/3, places=6)
+            self.assertAlmostEqual(mean[76].item(), 16/9, places=6)
+            self.assertEqual(mean[84].item(), 0.)
+
     def test_set_and_causal_visibility(self):
         tokens = self.args.decks["mine"]
         self.assertEqual(tokens, ((1, 1, 0, 1), (2, 2, 0, 1), (3, 1, 1, 2), (4, 1, 2, 3)))
