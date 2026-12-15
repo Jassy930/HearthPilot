@@ -87,6 +87,7 @@ internal sealed class OwnDeckLedger
         var deckArrivals = new Dictionary<int, int>();
         var revealedArrivals = new Dictionary<int, long>();
         var tentativeArrivals = new HashSet<long>();
+        long openingEnd = 0;
         void ObserveDeck(int id, bool entered, bool visible)
         {
             int index = deckArrivals.TryGetValue(id, out int count) ? count : 0;
@@ -127,6 +128,22 @@ internal sealed class OwnDeckLedger
         {
             if (entry is PowerHistoryBlockStart block)
             {
+                if (block.OpeningCardId is "TIME_875t" or "TIME_020" or "CATA_EVENT_110")
+                {
+                    if (openingEnd == 0)
+                        openingEnd = facts.OfType<TurnStartedFact>().FirstOrDefault()?.Sequence ?? long.MaxValue;
+                    var move = deckMoves[block.Source].LastOrDefault(f => f.Sequence < openingEnd);
+                    if (move != null) frozen[move.Sequence] = block.OpeningCardId;
+                    if (block.OpeningCardId == "CATA_EVENT_110")
+                    {
+                        int part = 2;
+                        foreach (int id in GeneratedSlots(game.PowerHistory.Full, block, player.PlayerId))
+                        {
+                            var arrival = deckMoves[id].FirstOrDefault(m => m.Entered);
+                            if (arrival != null) frozen[arrival.Sequence] = "CATA_EVENT_110t" + part++;
+                        }
+                    }
+                }
                 // An automatic play (Fyrakk's casts, autoplay) is not one of the deck's card plays.
                 if (block.BlockType == BlockType.PLAY && !(block is PowerHistoryEffectPlayStart))
                 {
@@ -242,11 +259,8 @@ internal sealed class OwnDeckLedger
         Dictionary<string, int> originals = null)
         => Prepare(game, player).Replay(seed, retained, originals, out _, out _);
 
-    internal Dictionary<string, int> Known(EngineGame game, EngineController player, int seed)
-    {
-        Prepare(game, player).Replay(seed, null, null, out _, out var known);
-        return known;
-    }
+    internal Dictionary<string, int> Known(EngineGame game, EngineController player)
+        => Prepare(game, player).Known();
 
     internal PreparedDeckSample Prepare(EngineGame game, EngineController player)
     {
@@ -261,6 +275,14 @@ internal sealed class OwnDeckLedger
             if (fact is ResidenceChangedFact move && move.ControllerId == player.Id && move.Zone == EngineZone.DECK)
             {
                 if (move.Entered && move.Turn == 0 && initial > 0) { initial--; continue; }
+                // 同一实体立即回到原牌库只是置顶或置底，不能再随机扣掉一张牌。
+                if (move.Entered && move.EntityId != 0 && operations.Count > 0 &&
+                    operations[operations.Count - 1] is ResidenceChangedFact prior && !prior.Entered &&
+                    prior.EntityId == move.EntityId && prior.Sequence + 1 == move.Sequence)
+                {
+                    operations.RemoveAt(operations.Count - 1);
+                    continue;
+                }
                 operations.Add(move);
                 moved.Add(move.EntityId);
             }
@@ -270,11 +292,22 @@ internal sealed class OwnDeckLedger
         var residences = moved.Count == 0 ? null : facts.OfType<ResidenceChangedFact>().Where(f => moved.Contains(f.EntityId)).ToLookup(f => f.EntityId);
         var publicCards = moved.Count == 0 ? null : facts.OfType<HistoryCardFact>()
             .Where(f => f.ControllerId == player.Id && f.DefinitionKnown && moved.Contains(f.EntityId)).ToLookup(f => f.EntityId);
-        // Hogger's declared copies are known from the decklist, including originals already drawn at game start.
-        var copies = player.DeckCards.Where(c => c.Id == "JAIL_384").SelectMany(_ =>
-            player.DeckCards.Where(c => c.Id != "JAIL_384" && c[GameTag.ELITE] == 1)).Select(c => c.Id).OrderBy(id => id, StringComparer.Ordinal).ToArray();
-        var startCopies = copies.Length == 0 ? null : new HashSet<long>(operations.OfType<ResidenceChangedFact>()
-            .Where(f => f.Entered && f.Sequence < openingEnd).Reverse().Take(copies.Length).Select(f => f.Sequence));
+        string[] copies = null;
+        HashSet<long> startCopies = null;
+        if (player.DeckCards.Any(c => c.Id == "JAIL_384"))
+        {
+            // 霍格最后触发，计入对面移来的莱恩和碎裂后的精华。满库只复制一部分时不猜顺序。
+            var arrivals = operations.OfType<ResidenceChangedFact>().Where(f => f.Entered && f.Sequence < openingEnd);
+            var eligible = player.DeckCards.Where(c => c.Id is not ("JAIL_384" or "TIME_020" or "TIME_875t" or "CATA_EVENT_110")).ToList();
+            startCopies = new HashSet<long>();
+            foreach (var arrival in arrivals)
+                if (moveDefinitions.TryGetValue(arrival.Sequence, out string id) &&
+                    (id == "TIME_875t" || id.StartsWith("CATA_EVENT_110t", StringComparison.Ordinal)))
+                    eligible.Add(Cards.FromId(id));
+                else if (residences[arrival.EntityId].First() == arrival) startCopies.Add(arrival.Sequence);
+            copies = eligible.Where(c => c[GameTag.ELITE] == 1).Select(c => c.Id).OrderBy(id => id, StringComparer.Ordinal).ToArray();
+            if (startCopies.Count != copies.Length) startCopies.Clear();
+        }
         int copy = 0;
         var prepared = new List<DeckOperation>(operations.Count);
         // The owner sees whether its own observed cards were created; unobserved cards never read an origin.
@@ -405,9 +438,19 @@ internal sealed class OwnDeckLedger
         internal Dictionary<string, int> Replay(int seed, List<string> retained, Dictionary<string, int> originals,
             out bool randomized, out Dictionary<string, int> known)
         {
+            var sampled = Replay(seed, retained, originals, false, out randomized);
+            known = randomized ? Known() : sampled;
+            return sampled;
+        }
+
+        internal Dictionary<string, int> Known() => Replay(0, null, null, true, out _);
+
+        private Dictionary<string, int> Replay(int seed, List<string> retained, Dictionary<string, int> originals,
+            bool knownOnly, out bool randomized)
+        {
             var bag = new List<Slot>(initialBag);
             Random random = null;
-            string SampleDruid() => druidPool == null || druidPool.Count == 0 ? null
+            string SampleDruid() => knownOnly || druidPool == null || druidPool.Count == 0 ? null
                 : druidPool[(random ??= new Random(seed)).Next(druidPool.Count)].Id;
             bool Remove(string definition, bool original)
             {
@@ -427,6 +470,15 @@ internal sealed class OwnDeckLedger
             string RemoveUnknown()
             {
                 if (bag.Count == 0) return null;
+                if (knownOnly)
+                {
+                    // 任何一种牌都可能少一张。保留每种牌的确定下界，其余槽位保持未知。
+                    var seen = new HashSet<string>(StringComparer.Ordinal);
+                    for (int i = 0; i < bag.Count; i++)
+                        if (seen.Add(bag[i].Definition)) bag[i] = default;
+                    Remove(null, false);
+                    return null;
+                }
                 bag.Sort(Slot.Order);
                 int index = (random ??= new Random(seed)).Next(bag.Count);
                 string definition = bag[index].Definition;
@@ -465,7 +517,11 @@ internal sealed class OwnDeckLedger
                         bool original = operation.Slot.Original;
                         if (definition != null && (Remove(definition, original)
                             || druidPool != null && druidPool.Any(c => c.Id == definition) && Remove(DruidSlot, original)
-                            || Remove(null, original))) break;
+                            || Remove(null, original)))
+                        {
+                            if (operation.Retained) retained?.Add(definition);
+                            break;
+                        }
                         var removed = RemoveUnknown();
                         if (operation.Retained) retained?.Add(removed);
                         break;
@@ -474,19 +530,12 @@ internal sealed class OwnDeckLedger
             // Counts remain observable even when a restored snapshot has no definition witness.
             while (bag.Count > deckCount) RemoveUnknown();
             var sampled = new Dictionary<string, int>(StringComparer.Ordinal);
-            // 德鲁伊替换结果仅供模拟世界抽样，不能作为已知牌输入决策。
-            known = druidPool == null ? sampled : new Dictionary<string, int>(StringComparer.Ordinal);
             foreach (var slot in bag)
             {
                 string definition = slot.Definition == DruidSlot ? SampleDruid() : slot.Definition;
                 if (definition == null) continue;
                 sampled.TryGetValue(definition, out int count);
                 sampled[definition] = count + 1;
-                if (druidPool != null && slot.Definition != DruidSlot)
-                {
-                    known.TryGetValue(definition, out int seen);
-                    known[definition] = seen + 1;
-                }
                 if (slot.Original && originals != null)
                 {
                     originals.TryGetValue(definition, out int originalCount);

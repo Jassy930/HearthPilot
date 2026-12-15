@@ -186,10 +186,8 @@ public sealed class GoldenPilot : IFrameSlicedGoldenPilot, IGoldenPilotHost
         foreach (var pair in f.OwnDeckKnowledge.OrderBy(p => p.Key, StringComparer.Ordinal)) b.Append('|').Append(pair.Key).Append('=').Append(pair.Value);
         return b.ToString();
     }
-    // plan-reuse: the public key less its sampled own-deck prior. OwnDeckKnowledge is OwnDeckLedger.Sample with each
-    // decision's artificial seed, not an observation: live 2026-11-01 (tater96) it differed between the planned child and
-    // the next real view at every decision once the own deck had unidentified slots, so no plan was ever reused. Real deck
-    // changes still show in deck count, hands, boards and actions. The segment sits right before the single "|effects:"
+    // plan-reuse 最初用于排除随抽样种子变化的余牌。现在根节点使用确定下界，模拟分支仍可能不同。
+    // The segment sits right before the single "|effects:"
     // marker; when that check fails the full key is kept (a miss, never a false hit).
     internal static string WithoutDeckPrior(string key, FairFacts facts)
     {
@@ -199,7 +197,7 @@ public sealed class GoldenPilot : IFrameSlicedGoldenPilot, IGoldenPilotHost
         if (marker < prior.Length || string.CompareOrdinal(key, marker - prior.Length, prior, 0, prior.Length) != 0) return key;
         return key.Remove(marker - prior.Length, prior.Length);
     }
-    // The key this pilot compares: plan-reuse strips the sampled own-deck prior, off keeps the base key exactly.
+    // The key this pilot compares: plan-reuse strips the own-deck prior, off keeps the base key exactly.
     // carried-reuse: an entity-reference host (carved Treant, ...) shows only its payload's entity id, equal in every simulated world, so
     // a plan built on rolled spells also matched the real, different ones. The owner sees the payload, so its identity joins the key.
     internal string PlanKey(FairBotState view) => (PlanReuseFix ? WithoutDeckPrior(ReuseKey(view), view.Facts) : ReuseKey(view))

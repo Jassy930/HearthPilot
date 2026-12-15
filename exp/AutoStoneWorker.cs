@@ -1472,7 +1472,7 @@ internal static partial class TurnValueExperiment
             var ctrl = Seat(game, seat);
             var enemy = ctrl.Opponent;
             var hand = ctrl.HandZone.Where(c => c is not Unknown).Select(c => (c.Card.Id, c.Cost)).ToArray();
-            var deck = ledgers[seat].Known(game, ctrl, Salt(seed, seat, 0));
+            var deck = ledgers[seat].Known(game, ctrl);
             var sample = MetaSearchEnsemble.BuildTurn0MetaSample(seat, decks[seat].Label, decks[3 - seat].Label,
                 game.FirstPlayer != ctrl, ctrl.BaseClass, enemy.BaseClass, hand, deck, enemy.HandZone.Count, enemy.DeckZone.Count);
             return new AutoOpening(seat, AutoTurn0State(sample, ctrl.BaseClass, enemy.BaseClass, ctrl.Hero.Card.Id, enemy.Hero.Card.Id));
@@ -1482,7 +1482,7 @@ internal static partial class TurnValueExperiment
         {
             int seat = ctrl.PlayerId;
             return new FairFacts(game, ctrl, ctrl.Opponent.SecretZone.Count(c => c.IsSecret),
-                ledgers[seat].Known(game, ctrl, Salt(seed, seat, game.Turn)), hideOpponentHand: true);
+                ledgers[seat].Known(game, ctrl), hideOpponentHand: true);
         }
 
         public double[] TemporalBase(Game game, Controller ctrl, string[] played)

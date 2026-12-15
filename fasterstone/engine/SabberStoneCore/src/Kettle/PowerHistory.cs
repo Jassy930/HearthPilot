@@ -1012,7 +1012,8 @@ namespace SabberStoneCore.Kettle
                 var start = frame.Start;
                 var copy = new BlockFrame { HasEffects = frame.HasEffects, Appendages = frame.Appendages, Targeted = frame.Targeted, DamageTargeted = frame.DamageTargeted, Start = new PowerHistoryBlockStart {
                     BlockType = start.BlockType, Index = start.Index, EffectIndex = start.EffectIndex,
-                    TriggerKeyword = start.TriggerKeyword, Source = start.Source, Target = start.Target, EffectCardId = start.EffectCardId
+                    TriggerKeyword = start.TriggerKeyword, Source = start.Source, Target = start.Target, EffectCardId = start.EffectCardId,
+                    OpeningCardId = start.OpeningCardId
                 } };
                 copy.Targets.AddRange(frame.Targets);
                 copy.SelectedTargets.UnionWith(frame.SelectedTargets);
@@ -1465,6 +1466,8 @@ namespace SabberStoneCore.Kettle
 		public int Source { get; set; }
 		public int Target { get; set; }
 		public string EffectCardId { get; set; } = "";
+        // 只保存已公开的开局触发来源，之后可能换边、变形或移出牌库。
+        public string OpeningCardId { get; internal set; }
         // History only, never published: the block this block's queued continuations join (itself until one could not;
         // JoinQueuedContinuation).
         internal PowerHistoryBlockStart ContinuationHome;

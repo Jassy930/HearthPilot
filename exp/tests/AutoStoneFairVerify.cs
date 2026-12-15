@@ -21,6 +21,7 @@ internal static partial class TurnValueExperiment
         FairAyaCoins();
         FairOpponentPlays();
         FairImportedHistory();
+        FairKnownResources();
         FairDeckChanges();
         FairCopySpells();
         FairNabSource();
@@ -321,15 +322,15 @@ internal static partial class TurnValueExperiment
             var shuffled = game.CloneExact(history: true);
             var player = shuffled.CurrentPlayer;
             var ledger = OwnDeckLedger.Observe(shuffled, player, null);
-            int before = ledger.Known(shuffled, player, 37).GetValueOrDefault(original.Id);
+            int before = ledger.Known(shuffled, player).GetValueOrDefault(original.Id);
             var returned = shuffled.IdEntityDic[chosen.Id];
             Generic.ShuffleIntoDeck(player, player.Hero, player.HandZone.Remove(returned));
             ledger = OwnDeckLedger.Observe(shuffled, player, ledger);
-            var deck = ledger.Known(shuffled, player, 37);
+            var deck = ledger.Known(shuffled, player);
             Require(!deck.ContainsKey(WatfinAnswer) && deck.GetValueOrDefault(original.Id) == before + 1,
                 "A shuffled Watfin card must be tracked by its visible definition.");
             Generic.Draw(player, returned);
-            var after = OwnDeckLedger.Observe(shuffled, player, ledger).Known(shuffled, player, 37);
+            var after = OwnDeckLedger.Observe(shuffled, player, ledger).Known(shuffled, player);
             Require(!after.ContainsKey(WatfinAnswer) && after.GetValueOrDefault(original.Id) == before,
                 "Drawing the card must remove the visible definition.");
             owner.HandZone.Remove(chosen);
@@ -473,6 +474,70 @@ internal static partial class TurnValueExperiment
                 window.Length == 256 && window.All(e => (e & 31) == code),
                 "A private or future event displaced a public event when changing seats.");
         }
+    }
+
+    private static void FairKnownResources()
+    {
+        static void Verify(Game game, AutoMatchTrace trace, int seat, string[] expected, string position)
+        {
+            var p = Seat(game, seat);
+            var known = AutoCounts(expected);
+            var ledger = trace.Ledger(seat);
+            Require(EncodeOwnDeck(ledger.Known(game, p)).SequenceEqual(known), $"OwnDeck {position} {seat}.");
+            foreach (int seed in new[] { 37, 53 })
+            {
+                var view = SrbFair(game, seat, seed, ledger);
+                Require(EncodeOwnDeck(view.Facts.OwnDeckKnowledge).SequenceEqual(known), $"Fair OwnDeck {position} {seat} {seed}.");
+            }
+        }
+
+        string[] initial = ["CS2_182", "CS2_182", "CS2_182", "CS2_182", "CS2_029", "CS2_004", "CS2_231", "CS2_231"];
+        var game = FairFixture(own: [.. initial, "TIME_875t", "TIME_020"], enemy: initial, mulligan: true);
+        var trace = FairTrace(game, opening: true);
+        for (int seat = 2; seat >= 1; seat--)
+            FairMove(game, trace, t => t.Controller.PlayerId == seat && t is ChooseTask c && c.Choices.Count == 0);
+        foreach (int seat in new[] { 1, 2 })
+        {
+            var rest = initial.ToList();
+            if (seat == 2) rest.Add("TIME_875t");
+            foreach (var card in Seat(game, seat).HandZone) rest.Remove(card.Card.Id);
+            Verify(game, trace, seat, rest.ToArray(), "public opening move");
+            Require(trace.Openings.Single(s => s.Seat == seat).State.OwnDeck.SequenceEqual(AutoCounts(rest)),
+                "Start-of-game transfers must precede opening features.");
+        }
+
+        foreach (string[] opening in new string[][] {
+            ["JAIL_384", "TIME_875t", "TIME_020", .. initial],
+            ["CATA_EVENT_110", .. initial],
+            [.. initial, "CATA_EVENT_110", "JAIL_384"]
+        })
+        {
+            game = FairFixture(own: opening, enemy: ["JAIL_384", .. initial]);
+            trace = FairTrace(game);
+            foreach (int seat in new[] { 1, 2 })
+                Verify(game, trace, seat, Seat(game, seat).DeckZone.Select(p => p.Card.Id).ToArray(), "opening copies");
+        }
+
+        game = FairFixture(CardClass.DRUID, initial);
+        var player = game.Player1;
+        player.BaseMana = 10;
+        var source = Add(player, "TIME_701", Zone.HAND);
+        trace = FairTrace(game);
+        FairMove(game, trace, task => task.Source == source);
+        int pick = player.Choice.Choices[0];
+        var expected = initial.Skip(4).ToList();
+        expected.Remove(game.IdEntityDic[pick].Card.Id);
+        FairMove(game, trace, t => t is ChooseTask choice && choice.Choices.Contains(pick));
+        Verify(game, trace, 1, expected.ToArray(), "rejected cards stay in deck");
+
+        game = FairFixture(own: initial);
+        player = game.Player1;
+        trace = FairTrace(game);
+        player.DeckZone.Remove(player.DeckZone[0]);
+        trace.BeforeDecision(game);
+        Verify(game, trace, 1, ["CS2_231"], "one unseen removal");
+        Require(trace.Ledger(1).Sample(game, player, 37).Values.Sum() == 3,
+            "A sampled search world must still allocate all remaining slots.");
     }
 
     private static void FairDeckChanges()

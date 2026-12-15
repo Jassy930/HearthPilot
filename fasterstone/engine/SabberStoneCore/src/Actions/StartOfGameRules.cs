@@ -80,8 +80,13 @@ namespace SabberStoneCore.Actions
             foreach (var source in sources)
             {
                 source[Pending] = -1;
-                if (game.History) game.PowerHistory.Add(SabberStoneCore.Kettle.PowerHistoryBuilder.BlockStart(
-                    BlockType.TRIGGER,source.Id,"",-1,0,effectIndex:-1));
+                if (game.History)
+                {
+                    var block = SabberStoneCore.Kettle.PowerHistoryBuilder.BlockStart(
+                        BlockType.TRIGGER,source.Id,"",-1,0,effectIndex:-1);
+                    block.OpeningCardId = source.Card.Id;
+                    game.PowerHistory.Add(block);
+                }
                 Definitions[source.Card.AssetId].Effect(source);
                 game.ProcessTasks();
                 if (game.History) game.PowerHistory.Add(SabberStoneCore.Kettle.PowerHistoryBuilder.BlockEnd());
