@@ -757,7 +757,6 @@ internal static partial class TurnValueExperiment
                 var card = aura ? player.Auras[i - player.PlayerEffects.Count] : player.PlayerEffects[i];
                 if (!AutoKnown(card)) continue;
                 // 实况仅同步本人的绑定。对手仍可见打出的随从和公开行动。
-                bool pair = card.CardId == "BE_EVENT_103e";
                 bool handBinding = FairCard.IsHandBinding(card.CardId);
                 if (handBinding && !isOwn) continue;
                 int s1 = card.ScriptData1;
@@ -783,19 +782,7 @@ internal static partial class TurnValueExperiment
                 }
                 if (slot == AutoMaxEffects) continue;
                 var entity = Entity(card);
-                if (handBinding)
-                {
-                    // 实体号在洗牌前分配。只编码当前手牌位置，0 表示已离手。
-                    // 地图的第二个参数是未选择的候选，不能当作手牌。
-                    int first = 0, second = 0;
-                    for (int j = 0; j < player.Hand.Count; j++)
-                    {
-                        if (player.Hand[j].EntityId == s1) first = j + 1;
-                        if (pair && player.Hand[j].EntityId == s2) second = j + 1;
-                    }
-                    s1 = pair ? Math.Min(first, second) : first;
-                    s2 = pair ? Math.Max(first, second) : 0;
-                }
+                if (handBinding) (s1, s2) = card.HandBindingSlots(player.Hand);
                 float val3 = aura ? Math.Clamp(entity is Spell spell ? AuraSpellRules.Remaining(spell) : 0, 0, 10) / 5f
                     : Math.Clamp(AutoSignedLog(s3), -10, 10);
                 Emit(card.CardId, 1, AutoSignedLog(s1), AutoSignedLog(s2), val3, flag11: aura, entityId: card.EntityId,
