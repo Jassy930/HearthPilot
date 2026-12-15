@@ -16,7 +16,41 @@ namespace CoreLegacy;
 // Tier D: pinned data/carddb/37.0.0.254477/cards.json.gz (identity and current text).
 internal static class ExplosiveRunesProof
 {
-    internal static void Run() => StandardSetsProof.Case("CORE_LOOT_101", (g, p, id) => {
+    internal static void Run() => StandardSetsProof.Case("CORE_LOOT_101", Verify, legacyPoolMember: true);
+
+    [GroupProof("legacy-explosive-runes")]
+    internal static void Legacy()
+    {
+        var failures = new List<string>();
+        foreach (string id in new[] { "LOOT_101", "CORE_LOOT_101" })
+        foreach (bool second in new[] { false, true })
+        foreach (bool ownerBuff in new[] { false, true })
+        {
+            var game = HeraldProof.New(CardClass.MAGE, 41);
+            if (second) End(game);
+            var owner = game.CurrentPlayer;
+            Play(game, owner, id);
+            var buffed = ownerBuff ? owner : owner.Opponent;
+            Summon(buffed, "CS2_197");
+            Summon(buffed, "EX1_350");
+            End(game);
+            PoolPilotProof.Resume(game, branch =>
+            {
+                var actor = branch.CurrentPlayer;
+                var body = Play(branch, actor, "CS2_182");
+                int expected = (ownerBuff ? (6 + 1) * 2 : 6) - 5;
+                if (actor.Hero.Damage != expected || body.Zone != actor.GraveyardZone || actor.Opponent.SecretZone.Count != 0)
+                    failures.Add($"{id} second={second} ownerBuff={ownerBuff} expected={expected} actual={actor.Hero.Damage}");
+            });
+        }
+        Core2026Proof.Check(failures.Count == 0, string.Join("\n", failures.Distinct()));
+        var legacy = HeraldProof.New(CardClass.MAGE, 41);
+        Verify(legacy, legacy.Player1, "LOOT_101");
+        Console.WriteLine("PASS Explosive Runes: both printings and seats, owner scaling, shield, removed target, clone/load");
+    }
+
+    private static void Verify(Game g, Controller p, string id)
+    {
         var secret = Play(g, p, id); Play(g, p, "CS2_182"); Core2026Proof.Check(p.SecretZone.Count == 1, "own minion never triggers secret");
         Summon(p, "CS2_142"); Summon(p.Opponent, "EX1_012"); Summon(p.Opponent, "CS2_142");
         End(g); Play(g, p.Opponent, "GAME_005"); var summoned = Summon(p.Opponent, "CS2_182");
@@ -46,5 +80,5 @@ internal static class ExplosiveRunesProof
             Core2026Proof.Check(next.Player1.SecretZone.Count == 0 && next.Player2.Hero.Damage == heroDamage + 5,
                 "preserved secret triggers normally on next board minion");
         });
-    }, legacyPoolMember: true);
+    }
 }
