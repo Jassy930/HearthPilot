@@ -69,7 +69,7 @@ internal static class DecisionProof
         int entity = legacy.Source?.Id ?? (legacy.PlayerTaskType == PlayerTaskType.HERO_ATTACK ? legacy.Controller.Hero.Id :
             legacy.PlayerTaskType == PlayerTaskType.HERO_POWER ? legacy.Controller.Hero.HeroPower.Id : 0);
         var option = view.Options.Single(o => o.TaskType == legacy.PlayerTaskType && o.EntityId == entity &&
-            o.TargetId == (legacy.Target?.Id ?? 0) && o.BranchIndex == legacy.ChooseOne &&
+            o.TargetId == (legacy.ActionTarget?.Id ?? 0) && o.BranchIndex == legacy.ChooseOne &&
             o.ZonePosition == (legacy is PlayCardTask play ? play.ZonePosition : -1));
         return new DecisionAnswer(view.Id, view.ControllerId, new[] { option.OptionId });
     }
@@ -246,6 +246,47 @@ internal static class DecisionProof
         var immutable = new DecisionAnswer(1, 2, detached);
         detached[0] = 99;
         Check(immutable.SelectedOptionIds[0] == 0 && ((IList<int>)immutable.SelectedOptionIds).IsReadOnly, "answer owns immutable selections");
+    }
+
+    [GroupProof("decision-targets")]
+    internal static void ActionTargets()
+    {
+        var game = B15HeroPowersProof.Make(CardClass.WARLOCK, 37);
+        var p = game.Player1;
+        Core2026Proof.Play(game, p, "TLC_446t");
+        var god = Core2026Proof.Summon(p, "BE_013");
+        var body = Core2026Proof.Summon(p, "CS2_182");
+        var first = LocationProofs.Location(p.Opponent);
+        var second = LocationProofs.Location(p.Opponent, "JAIL_877");
+        var renovator = Core2026Proof.Add(p, "CORE_REV_023");
+        var coin = Core2026Proof.Add(p, "GAME_005");
+        var power = SabberStoneCore.Actions.BasicHeroPowerRules.InstallSecondary(p, p.Hero, "JAIL_446hp");
+        p[GameTag.CORPSES] = 6;
+        p.UsedMana = 0;
+        var tasks = p.Options();
+        var view = Views(game).Single();
+        var bytes = game.SaveSnapshot();
+        foreach (var task in new[] {
+            tasks.First(t => t.Source == renovator && t.ActionTarget == first),
+            tasks.First(t => t.Source == renovator && t.ActionTarget == second),
+            tasks.Single(t => t is ActivateLocationTask && t.ActionTarget == coin),
+            tasks.Single(t => t is ActivateOldGodTask && t.Source == god),
+            tasks.Single(t => t.Source == power && t.ActionTarget == body)
+        })
+        {
+            string text = task.ToString();
+            Check(text.Contains(task.Source.ToString()) && (!task.HasTarget || text.Contains(task.ActionTarget.ToString())),
+                "task text omits source or target: " + text);
+            var answer = Answer(view, task);
+            var restored = Game.LoadSnapshot(bytes);
+            var clone = game.CloneExact(history: true);
+            Accept(restored, answer);
+            Accept(clone, answer);
+            Same(restored, clone, fullHistory: false);
+            Reject(restored, answer, "stale " + text);
+        }
+        Check(bytes.SequenceEqual(game.SaveSnapshot()), "answering branches changed source");
+        Console.WriteLine("PASS decisions: location and hand targets, Old God activation, secondary power, clone/load");
     }
 
     private static void ChoiceChains()

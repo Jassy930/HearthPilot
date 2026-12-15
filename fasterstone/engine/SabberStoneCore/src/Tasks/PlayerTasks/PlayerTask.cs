@@ -82,7 +82,7 @@ namespace SabberStoneCore.Tasks.PlayerTasks
 					sb.Append($"[ATTACK] {Controller.Hero} => {Target}");
 					break;
 				case HeroPowerTask _:
-					sb.Append($"[HEROPOWER]{Controller.Hero.HeroPower}");
+					sb.Append($"[HEROPOWER]{Source ?? Controller.Hero.HeroPower}");
 					if (Target != null)
 						sb.Append($" => {Target}");
 					break;
@@ -91,8 +91,8 @@ namespace SabberStoneCore.Tasks.PlayerTasks
 					break;
 				case PlayCardTask playCard:
 					sb.Append($"[PLAY_CARD] {playCard.Source}");
-					if (playCard.Target != null)
-						sb.Append($" => {playCard.Target}");
+					if (playCard.HasTarget)
+						sb.Append($" => {playCard.ActionTarget}");
 					if (playCard.Source.Card.Type == Enums.CardType.MINION)
 						sb.Append($"(Pos {playCard.ZonePosition})");
 					if (playCard.ChooseOne > 0)
@@ -100,6 +100,9 @@ namespace SabberStoneCore.Tasks.PlayerTasks
 					break;
                 case ActivateLocationTask activation:
                     sb.Append($"[ACTIVATE_LOCATION] {activation.Source} => {activation.ActionTarget}");
+                    break;
+                case ActivateOldGodTask god:
+                    sb.Append($"[ACTIVATE_OLD_GOD] {god.Source}");
                     break;
                 case PrepareCardTask prepare:
                     sb.Append($"[PREPARE_CARD] {prepare.Source}");
