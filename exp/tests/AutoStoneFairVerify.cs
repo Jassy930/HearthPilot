@@ -18,6 +18,7 @@ internal static partial class TurnValueExperiment
         FairCapturedSpell();
         FairStoredComponents();
         FairWatfinOffers();
+        FairAyaCoins();
         FairOpponentPlays();
         FairImportedHistory();
         FairDeckChanges();
@@ -337,6 +338,39 @@ internal static partial class TurnValueExperiment
                 !held.CompIds.Contains(WatfinAnswer), "Captured minion must retain only its visible identity.");
         }
         Require(seen.Count == 5, "Missing Watfin mutations.");
+    }
+
+    private static void FairAyaCoins()
+    {
+        string baseline = null;
+        foreach (string coin in new[] { "JAIL_504t", "JAIL_504t2", "JAIL_504t3" })
+        {
+            var game = FairFixture(CardClass.ROGUE);
+            var owner = game.CurrentPlayer;
+            owner.BaseMana = 10;
+            var aya = Add(owner, "JAIL_504", Zone.HAND);
+            var trace = FairTrace(game, privileged: true);
+            FairMove(game, trace, t => t.Source == aya);
+            int id = owner.Choice.Choices.Single(n => game.IdEntityDic[n].Card.Id == coin);
+            FairMove(game, trace, t => t is ChooseTask task && task.Choices.Contains(id));
+            int dbf = Cards.FromId(coin).AssetId;
+            var own = SrbEncode(game, trace, 1).State;
+            Require(own.Dense128[96] == MetaSearchNet.EncodeCoinReplacement(dbf) &&
+                own.Tokens.Any(t => t.Zone == 6 && t.CardId == coin) && owner.HandZone.Count(c => c.Card.Id == coin) == 3,
+                "Aya owner lost their coin policy.");
+            var enemy = SrbEncode(game, trace, 2).State;
+            Require(enemy.Dense128[98] == 0 && !enemy.Tokens.Any(t => t.Zone == 7 && t.CardId == coin),
+                "Private Aya choice in the other seat's dense or effect tokens.");
+            string view = JsonSerializer.Serialize(enemy, AutoJson);
+            baseline ??= view;
+            Require(view == baseline, "Opponent could distinguish private Aya choices.");
+            var root = SrbFair(game, 2, 37, trace.Ledger(2));
+            Require(root.FingerprintGame.Player1[PayloadRules.CoinReplacement] == 0 &&
+                !root.Facts.Opponent.PublicTags.ContainsKey(PayloadRules.CoinReplacement) &&
+                owner[PayloadRules.CoinReplacement] == dbf, "Aya leaked to a search clone or changed the real game.");
+            FairMove(game, trace, t => t.Source?.Card.Id == coin);
+            Require(trace.Log(2).Recent().Last().SourceCardId == coin, "Playing the coin must reveal its identity.");
+        }
     }
 
     private static void FairOpponentPlays()

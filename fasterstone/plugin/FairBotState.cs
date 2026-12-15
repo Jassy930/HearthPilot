@@ -500,7 +500,7 @@ public sealed class FairPlayer
         Fatigue = player[GameTag.FATIGUE];
         Corpses = player[GameTag.CORPSES];
 #if ENGINE_SOURCE
-        CoinReplacement = player[SabberStoneCore.Actions.PayloadRules.CoinReplacement];
+        CoinReplacement = own ? player[PayloadRules.CoinReplacement] : 0;
         JadeGolem = player.JadeGolem;
 #endif
         Class = player.BaseClass;
@@ -533,6 +533,9 @@ public sealed class FairPlayer
 
         PublicTags = SnapshotPublicTags(player);
 #if ENGINE_SOURCE
+        // 两个视角共用控制者的快照。硬币私选只对本人开放，公开打出的硬币由事件记录。
+        if (!own && PublicTags.ContainsKey(PayloadRules.CoinReplacement))
+            PublicTags = new FairTags(PublicTags.Where(t => t.Key != PayloadRules.CoinReplacement), 0, 0, false);
         // A full hand defers a publicly specified payout. Read only its public creator link, never queued card data.
         if (player.PendingQuestRewards.Count == 0) PendingQuestRewards = Array.Empty<string>();
         else {
@@ -1503,6 +1506,7 @@ public sealed class FairBotState
                     }
 #if ENGINE_SOURCE
                 SabberStoneCore.Actions.TurnQueueRules.RedactOpening(player);
+                player.NativeTags.Remove(PayloadRules.CoinReplacement);
 #endif
                 foreach (var card in player.HandZone.ToArray()) if (!offered.Contains(card.Id)) MaskInBatch(player, card);
 #if ENGINE_SOURCE
