@@ -1002,7 +1002,7 @@ namespace SabberStoneCore.Kettle
         public bool TryGetPublicHandReveal(int entity, int controller, out string cardId, out int cost)
         {
             cardId = null; cost = 0;
-            if (!PublicHandReveals.TryGetValue(entity, out var snapshot)
+            if (_suppressPackets || !PublicHandReveals.TryGetValue(entity, out var snapshot)
                 || snapshot.Tags[GameTag.CONTROLLER] != controller) return false;
             cardId = snapshot.Name; cost = snapshot.Tags[GameTag.COST]; return true;
         }
@@ -1153,6 +1153,8 @@ namespace SabberStoneCore.Kettle
 
 		public void Add(IPowerHistoryEntry entry)
 		{
+            // 静态 Suppressed 由搜索分支共享。普通无日志克隆仍需维护各自的手牌观察。
+            if (_suppressPackets) return;
             if (_poisonCapture != null) { _poisonCapture.Add(entry); return; }
             if (_damageWave.HasValue && (_damageReactionDepth > 0 || _damageDepth <= _damageWave.Value.Depth)) FlushPoisonous();
             ObservePublicHand(entry);
