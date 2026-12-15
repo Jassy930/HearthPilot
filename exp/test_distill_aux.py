@@ -1,0 +1,228 @@
+from copy import deepcopy
+import json
+import sys
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+import torch
+
+import distill_aux as aux
+import distill_data
+import eval_distill_aux as calibration
+import export_native_policy as exporter
+from test_distill_resume import tiny
+from test_train_distill import VOCAB, game
+import train_autostone as auto
+import train_distill as distill
+
+
+DECKS = {"mine": ((3, 2, 0, 1),), "other": ((1, 2, 0, 1), (2, 1, 1, 2), (4, 1, 1, 3))}
+COLUMNS = {i: i - 1 for i in VOCAB.values()}
+PAIRS = {seed: ("other", "mine") for seed in (1, 2, 3, 4, 10)}
+
+
+def example():
+    g = game()
+    step = g["Steps"][0]
+    for cursor, cards in ((1, "a"), (3, "ac")):
+        state = dict(step["State"], OppPlayed=[dict(Id=c, Count=1) for c in cards])
+        g["Steps"].append(dict(step, State=state, EventCursor=cursor))
+    g["Steps"].pop(0)
+    return g
+
+
+def options(task):
+    return SimpleNamespace(training_aux=task, columns=COLUMNS, pairs=PAIRS, decks=DECKS,
+                           in_turn_vf_weight=.25, turn0_weight=1.5, device="cpu", bf16=False,
+                           gumbel_cvisit=10., gumbel_cscale=.5, q_norm="none", q_norm_eps=.01)
+
+
+def pack(g, model, args):
+    return auto.trajectory_batch([g], VOCAB, "cpu", args, config=model.config)
+
+
+@pytest.mark.parametrize("task", ["opponent-public", "opponent-privileged"])
+def test_labels_only_use_the_designated_source_and_seat(task):
+    g = example()
+    args = options(task)
+    model = tiny(5, 42, True, aux_task=task).eval()
+    inputs, targets = pack(g, model, args)
+    normal, base = pack(g, model, options(None))
+    torch.testing.assert_close(inputs, normal, rtol=0, atol=0)
+    assert targets.keys() - base.keys() == {"aux_labels", "aux_rows"}
+    assert not any("aux" in key or "priv" in key for key in inputs[0])
+    public = task == "opponent-public"
+    assert targets["aux_rows"] == (2 if public else 3)
+    assert targets["aux_labels"].tolist() == (
+        [[-1, 0, 1, 0], [-1] * 4, [1, 0, 1, 0]] if public else
+        [[-1, 1, 0, 0], [-1, 1, -1, 0], [1, 1, 0, 0]])
+    changed = deepcopy(g)
+    changed["Steps"][0].update(OppHandIds=["b"], OppDeckCounts=[dict(Id="s", Count=8)])
+    changed["EventsSeat1"][1]["SourceCardId"] = "s"
+    changed["Steps"][1]["State"]["OppPlayed"][-1]["Id"] = "b"
+    changed["Winner"] = 2
+    new_inputs, modified = pack(changed, model, args)
+    assert torch.equal(targets["aux_labels"][0], modified["aux_labels"][0]) == (not public)
+    a, b = (model.forward_game_trajectory(*x) for x in (inputs, new_inputs))
+    for k in a:
+        torch.testing.assert_close(a[k][[0, 2]], b[k][[0, 2]], rtol=0, atol=0)
+    args.decks = dict(DECKS, other=((4, 2, 0, 1),))
+    renamed, modified = pack(g, model, args)
+    torch.testing.assert_close(inputs, renamed, rtol=0, atol=0)
+    assert torch.equal(targets["aux_labels"], modified["aux_labels"]) == public
+    if public:
+        del args.pairs
+        args.decks = {"mine": DECKS["mine"]}
+        torch.testing.assert_close(targets, pack(g, model, args)[1])
+    else:
+        g["EventsSeat2"] = g["EventsSeat1"]
+        g["Steps"].append(dict(g["Steps"][0], Seat=2))
+        assert pack(g, model, args)[1]["aux_labels"][2].tolist() == [-1, 0, 1, 0]
+        with pytest.raises(ValueError, match="recorded pair"):
+            pack(dict(g, Seed=99), model, args)
+
+
+def test_no_later_observation_skips_the_head_and_weight_decay():
+    student = tiny(5, 42, True, aux_task="opponent-public")
+    teacher = tiny(5, 1)
+    args = options("opponent-public")
+    before = deepcopy(student.aux_head.state_dict())
+    optimizer = auto.online_optimizer(student, 3e-4)
+    inputs, targets = pack(dict(game(), Turn0Samples=[]), student, args)
+    assert targets["aux_rows"] == 0 and (targets["aux_labels"] == -1).all()
+    distill.update(student, teacher, optimizer, inputs, targets, args)
+    torch.testing.assert_close(student.aux_head.state_dict(), before, rtol=0, atol=0)
+    assert all(p.grad is None for p in student.aux_head.parameters())
+    distill.update(student, teacher, optimizer, *pack(example(), student, args), args)
+    assert all(p.grad.abs().sum() > 0 for p in student.aux_head.parameters())
+
+
+@pytest.mark.parametrize("task", aux.TASKS)
+def test_prefetch_pack_keeps_label_order_and_out_of_model_inputs(task):
+    model = tiny(5, 42, True, aux_task=task, public_history="turns")
+    args = options(task)
+    group = [example(), dict(game(), Seed=2, Turn0Samples=[])]
+    expected = auto.trajectory_batch(group, VOCAB, "cpu", args, config=model.config)
+    with patch.object(auto, "load_indexed_games", return_value=group):
+        inputs, targets = distill_data._pack_cpu([], args=args, vocab=VOCAB, config=model.config)
+    inputs[0]["event_counts"] = inputs[0]["event_counts"].log1p()
+    torch.testing.assert_close((inputs, targets), expected, atol=0, rtol=0)
+    assert targets["aux_labels"].dtype == torch.int8
+
+
+def test_missing_full_epoch_and_invalid_weight_fail_explicitly(tmp_path, monkeypatch):
+    monkeypatch.setattr(aux, "card_columns", lambda _: COLUMNS)
+    monkeypatch.setattr("multideck.load_decks", lambda *_: DECKS)
+    monkeypatch.setattr(distill, "random_model", tiny)
+    auto.save_checkpoint(tmp_path / "teacher.pt", tiny(5, 1), VOCAB)
+    path = tmp_path / "rollout-0.jsonl"
+    path.write_text("".join(json.dumps(dict(game(), Seed=i, Turn0Samples=[])) + "\n" for i in (1, 10)))
+    argv = ["train_distill.py", "--student", "multideck", "--collector", str(tmp_path / "teacher.pt"),
+            "--offline-dirs", str(tmp_path), "--aux-task", "opponent-public", "--out", str(tmp_path / "run")]
+    with patch.object(sys, "argv", argv + ["--aux-weight", "0"]), pytest.raises(ValueError, match="positive"):
+        distill.main()
+    with patch.object(sys, "argv", argv), pytest.raises(ValueError, match="No labeled rows"):
+        distill.main()
+    assert not (tmp_path / "run/final.pt").exists()
+
+
+def test_calibration_ignores_missing_and_accumulates_without_batch_bias():
+    scores = calibration.Calibration("cpu")
+    scores.add(torch.logit(torch.tensor([.9])), torch.tensor([-1]))
+    assert scores.metrics()["brier"] is None
+    scores.add(torch.logit(torch.tensor([.25, .75])), torch.tensor([0, 1]))
+    scores.add(torch.logit(torch.tensor([.25])), torch.tensor([1]))
+    result = scores.metrics()
+    assert result["count"] == 3 and result["positives"] == 2
+    assert result["brier"] == pytest.approx((.25 ** 2 * 2 + .75 ** 2) / 3)
+    assert result["ece10"] == pytest.approx(.25)
+
+
+@pytest.mark.parametrize("task", aux.TASKS)
+def test_training_identity_and_isolated_inference(tmp_path, monkeypatch, capsys, task):
+    monkeypatch.setattr(aux, "card_columns", lambda _: COLUMNS)
+    monkeypatch.setattr(aux, "read_plans", lambda *_: PAIRS)
+    monkeypatch.setattr("multideck.load_decks", lambda *_: DECKS)
+    monkeypatch.setattr(calibration, "load_decks", lambda *_: DECKS)
+    monkeypatch.setattr(exporter, "load_decks", lambda *_: DECKS)
+    monkeypatch.setattr(distill, "random_model", tiny)
+    teacher = tmp_path / "collector.pt"
+    auto.save_checkpoint(teacher, tiny(5, 1), VOCAB)
+    shard = tmp_path / "rollout-0.jsonl"
+    shard.write_text("".join(json.dumps(dict(example(), Seed=i)) + "\n" for i in PAIRS))
+    held = tmp_path / "held.json"
+    held.write_text("[3,4]")
+    baseline = tiny(5, 42, True)
+    rng = torch.get_rng_state()
+    random = tiny(5, 42, True, aux_task=task)
+    assert torch.equal(rng, torch.get_rng_state())
+    for name, value in baseline.state_dict().items():
+        assert torch.equal(value, random.state_dict()[name]), name
+
+    def run(*more):
+        argv = ["train_distill.py", "--collector", str(teacher), "--offline-dirs", str(tmp_path),
+                "--batch-games", "1", "--holdout-seeds", str(held), *more]
+        with patch.object(sys, "argv", argv):
+            distill.main()
+
+    def fit(folder, *more):
+        run("--student", "multideck", "--out", str(tmp_path / folder), *more)
+        return tmp_path / folder / "final.pt"
+
+    options = ["--aux-task", task, "--aux-weight", ".2", "--token-init", "both", "--public-history", "public_counts"]
+    fit("part", *options, "--max-updates", "1")
+    with pytest.raises(ValueError, match="Resume requires"):
+        fit("part", *options, "--aux-weight", ".3", "--resume")
+    final = fit("part", *options, "--resume")
+    full = fit("full", *options)
+    model, _ = auto.load_checkpoint(final, "cpu")
+    trained, _ = auto.load_checkpoint(full, "cpu")
+    torch.testing.assert_close(model.state_dict(), trained.state_dict(), rtol=0, atol=0)
+    assert not torch.equal(model.aux_head[-1].weight, random.aux_head[-1].weight)
+    metrics = json.loads((final.parent / "metrics.jsonl").read_text().splitlines()[-1])
+    assert 0 < metrics["aux_rows"] <= metrics["aux_states"] == 6
+    assert metrics["privileged_supervision"] == (task == "opponent-privileged")
+    with pytest.raises(ValueError, match="aux_weight"):
+        run("--evaluate", str(final), "--aux-task", task, "--aux-weight", ".1")
+    with (patch.object(aux, "labels", side_effect=AssertionError("unexpected labels")),
+          patch.object(aux, "logits", side_effect=AssertionError("unexpected head")),
+          patch.object(aux, "read_plans", side_effect=AssertionError("unexpected schedule"))):
+        run("--evaluate", str(final), "--aux-task", task)
+        with pytest.raises(ValueError, match="auxiliary task"):
+            exporter.export(final, shard, tmp_path, device="cpu", expect_aux_task="none")
+        example_batch = example()
+        example_batch["Steps"] *= 4
+        trace_shard = tmp_path / "trace.jsonl"
+        trace_shard.write_text(json.dumps(example_batch))
+        serve = exporter._serving_model
+
+        def check_stripped(net, device):
+            assert not hasattr(net, "aux_head")
+            return serve(net, device)
+
+        with patch.object(exporter, "_serving_model", check_stripped):
+            exporter.export(final, trace_shard, tmp_path, device="cpu", expect_aux_task=task)
+        metadata = {"vocab.json": ""}
+        traced = torch.jit.load(str(tmp_path / "policy.pt"), _extra_files=metadata)
+        assert model.config.variants().items() <= json.loads(metadata["vocab.json"]).items()
+        assert "aux_head" not in str(traced.inlined_graph)
+        assert "aux_labels" not in torch.load(tmp_path / "batch-8.pt", weights_only=True)
+    capsys.readouterr()
+    argv = ["eval_distill_aux.py", "--checkpoint", str(final), "--offline-dirs", str(tmp_path),
+            "--holdout-seeds", str(held)]
+    with patch.object(sys, "argv", argv):
+        calibration.main()
+    report = json.loads(capsys.readouterr().out)
+    assert report["games"] == 1 and report["states"] == 3 and report["labeled"] == metrics["aux_rows"] // 2
+    with patch.object(sys, "argv", argv + ["--split", "holdout"]):
+        calibration.main()
+        held.write_text("[1,2]")
+        with pytest.raises(ValueError, match="holdout seeds"):
+            calibration.main()
+        held.write_text("[3,4]")
+    assert json.loads(capsys.readouterr().out)["games"] == 2
+    auto.save_checkpoint(teacher, model, VOCAB)
+    updated, _ = auto.load_checkpoint(fit("self", "--from-collector"), "cpu")
+    assert updated.config == model.config
+    assert not torch.equal(updated.aux_head[-1].weight, model.aux_head[-1].weight)

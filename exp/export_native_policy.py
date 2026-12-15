@@ -10,6 +10,7 @@ import torch
 from autostone_fast_inference import _serving_model, prepare_policy_rows
 from autostone_gpu_server import prev_turns_prefix_length
 from check_matchups import read_shard
+from distill_aux import TASKS
 from multideck import add_context, check_public_turns, load_decks
 from train_autostone import (
     ACTION_HEADS, PUBLIC_HISTORIES, RESOURCE_ENCODERS, add_hand_age_option, clock_metrics_from_logits,
@@ -65,7 +66,7 @@ class Policy(torch.nn.Module):
 
 @torch.no_grad()
 def export(checkpoint, rollout, out, *, device="cuda", expect_student=None, mask_hand_age=False,
-           expect_action_head=None, expect_resource_encoder=None, expect_public_history=None):
+           expect_action_head=None, expect_resource_encoder=None, expect_public_history=None, expect_aux_task=None):
     model, vocab = load_checkpoint(checkpoint, device, mask_hand_age=mask_hand_age)
     model.eval().requires_grad_(False)
     cfg = model.config
@@ -75,6 +76,10 @@ def export(checkpoint, rollout, out, *, device="cuda", expect_student=None, mask
         raise ValueError(f"Expected resource encoder {expect_resource_encoder}, got {cfg.resource_encoder}")
     if expect_public_history is not None and cfg.public_history != expect_public_history:
         raise ValueError(f"Expected public history {expect_public_history}, got {cfg.public_history}")
+    if expect_aux_task is not None and (cfg.aux_task or "none") != expect_aux_task:
+        raise ValueError(f"Expected auxiliary task {expect_aux_task}, got {cfg.aux_task}")
+    if cfg.aux_task:
+        del model.aux_head
     if expect_student is not None:
         actual = "multideck" if cfg.use_deck_context else "base"
         if actual != expect_student or cfg.use_omniscient_critic or cfg.use_delta_head or cfg.history_mode != "none":
@@ -223,7 +228,8 @@ if __name__ == "__main__":
     parser.add_argument("--expect-action-head", choices=ACTION_HEADS, help="核对训练检查点的动作头")
     parser.add_argument("--expect-resource-encoder", choices=RESOURCE_ENCODERS, help="核对剩余牌库编码方式")
     parser.add_argument("--expect-public-history", choices=PUBLIC_HISTORIES, help="核对公开历史编码方式")
+    parser.add_argument("--expect-aux-task", choices=("none", *TASKS), help="核对仅训练使用的辅助监督")
     args = parser.parse_args()
     export(args.checkpoint, args.rollout, args.out, expect_student=args.expect_student, mask_hand_age=args.mask_hand_age,
            expect_action_head=args.expect_action_head, expect_resource_encoder=args.expect_resource_encoder,
-           expect_public_history=args.expect_public_history)
+           expect_public_history=args.expect_public_history, expect_aux_task=args.expect_aux_task)

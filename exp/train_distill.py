@@ -12,17 +12,19 @@ import time
 import torch
 from torch.nn import functional as F
 
+import distill_aux
 from distill_data import file_stamp, prepare_data, training_batches
 import train_autostone as auto
 
 
 def random_model(vocab_size, seed, multideck=False, *, action_head="v3", resource_encoder="mean",
-                 public_history="counts"):
+                 public_history="counts", aux_task=None, aux_weight=.1):
     torch.manual_seed(seed)
     config = auto.AutoConfig(history_mode="none", mask_eot_dead_features=True, eot_mask_version=3,
                              use_omniscient_critic=False, use_deck_context=multideck,
                              history_layers=1 if multideck else 3, action_head=action_head,
-                             resource_encoder=resource_encoder, public_history=public_history)
+                             resource_encoder=resource_encoder, public_history=public_history,
+                             aux_task=aux_task, aux_weight=aux_weight)
     model = auto.AutoStoneNet(vocab_size, config)
     # V3 默认把语义表和可学习残差都置零。独立随机码使不同卡牌从第一步就可区分。
     model.sem_emb[1:].normal_(std=config.sem_dim ** -0.5)
@@ -41,10 +43,17 @@ def update(model, collector, optimizer, inputs, targets, args):
             prior_batch = {k: v for k, v in prior_batch.items() if k not in ("ev_meta", "ev_lengths")}
             add_history(prior_batch, inputs[1]["ev_meta"], inputs[2], inputs[3], public_history=prior_mode)
         prior = collector.forward_game_trajectory(prior_batch, *inputs[1:])
+    supervised = model.config.aux_task and targets["aux_rows"]
     with auto.autocast(args):
-        output = model.forward_game_trajectory(*inputs)
+        if supervised:
+            output = model(inputs[0], return_rep=True)
+            prediction = distill_aux.logits(model, output["state_rep"], args)
+        else:
+            output = model.forward_game_trajectory(*inputs)
     vf = F.binary_cross_entropy_with_logits(output["value_logit"], targets["outcome"], reduction="none")
     loss = auto.weighted_mean(vf + 0.1 * auto.auxiliary_loss(output, targets), targets["weights"])
+    if supervised:
+        loss = loss + model.config.aux_weight * distill_aux.loss(prediction, targets["aux_labels"])
     kl = 0.
     if len(rows):
         target = auto.search_policy_target(prior, inputs[0], targets, select, args)
@@ -57,7 +66,8 @@ def update(model, collector, optimizer, inputs, targets, args):
 
 def run(args):
     started = time.perf_counter()
-    options = {k: getattr(args, k) for k in ("action_head", "resource_encoder", "public_history") if getattr(args, k, None)}
+    variants = ("action_head", "resource_encoder", "public_history", "aux_task", "aux_weight")
+    options = {k: getattr(args, k) for k in variants if getattr(args, k, None) is not None}
     collector, vocab = auto.load_checkpoint(args.collector, args.device)
     if args.evaluate:
         model, saved_vocab = auto.load_checkpoint(args.evaluate, args.device)
@@ -131,6 +141,8 @@ def run(args):
     if args.evaluate:
         report(**full_validation())
         return
+    task = model.config.aux_task
+    train_args = distill_aux.label_args(args, task, vocab) if task else args
     settings = dict(**init, student=args.student, seed=args.seed, batch_games=args.batch_games, epochs=args.epochs,
                     lr=args.lr, bf16=args.bf16, device=args.device, source=source, collector=file_stamp(args.collector))
     if args.from_collector:
@@ -143,6 +155,7 @@ def run(args):
     resume = args.out / "resume.pt"
     cuda = torch.device(args.device).type == "cuda"
     count = kl_sum = 0
+    aux_rows = aux_states = 0
     if args.resume:
         saved = torch.load(resume, map_location="cpu", weights_only=True)
         if saved.get("settings") != settings or saved["vocab"] != vocab:
@@ -152,6 +165,8 @@ def run(args):
         history = saved["history"]
         step, elapsed = history[-1]["step"], history[-1]["seconds"]
         count, kl_sum = saved["train_totals"]
+        if task and step:
+            aux_rows, aux_states = history[-1]["aux_rows"], history[-1]["aux_states"]
         torch.set_rng_state(saved["rng"])
         if cuda:
             torch.cuda.set_rng_state(saved["cuda_rng"], args.device)
@@ -180,29 +195,38 @@ def run(args):
         start = step % per_epoch
         if not start:
             count = kl_sum = 0
+            aux_rows = aux_states = 0
         model.train()
-        for inputs, targets in training_batches(train[start * args.batch_games:], args, vocab, model.config):
+        for inputs, targets in training_batches(train[start * args.batch_games:], train_args, vocab, model.config):
             step += 1
             lr = (args.lr * step / warmup if step <= warmup else
                   auto.schedule(args.lr, args.lr * 0.1, (step - warmup) / (steps - warmup)))
             for group in optimizer.param_groups:
                 group["lr"] = lr
-            n, kl = update(model, collector, optimizer, inputs, targets, args)
+            n, kl = update(model, collector, optimizer, inputs, targets, train_args)
+            if task:
+                aux_rows += targets["aux_rows"]
+                aux_states += len(targets["outcome"])
             count += n
             kl_sum += kl
             complete = step % per_epoch == 0
             if complete or step == stop or step % args.save_every == 0:
                 if complete and not count:
                     raise ValueError("No visited multi-action policy targets")
+                if complete and task and not aux_rows:
+                    raise ValueError("No labeled rows for the requested auxiliary task")
                 metrics = full_validation() if complete else validate(val[:128], "probe")
+                if task:
+                    metrics.update(aux_rows=aux_rows, aux_states=aux_states)
                 report(epoch=epoch, lr=lr, train_policy_kl=kl_sum / count if count else None,
                        search_policy_steps=count, **metrics)
                 save_progress()
                 if step == stop and step < steps:
                     return
                 model.train()
+    split = {"aux_holdout": source["held"]} if task else {}
     auto.save_checkpoint(args.out / "final.pt", model, vocab, epoch=args.epochs, seed=args.seed,
-                         student=args.student, step=step, lr=args.lr, from_collector=args.from_collector, **init)
+                         student=args.student, step=step, lr=args.lr, from_collector=args.from_collector, **init, **split)
 
 
 def main():
@@ -220,6 +244,8 @@ def main():
     parser.add_argument("--action-head", choices=auto.ACTION_HEADS, help="学生动作头，默认 v3，评估时仅核对")
     parser.add_argument("--resource-encoder", choices=auto.RESOURCE_ENCODERS, help="剩余牌库编码，默认 mean，评估时仅核对")
     parser.add_argument("--public-history", choices=auto.PUBLIC_HISTORIES, help="公开历史消融，默认 counts，评估时仅核对")
+    parser.add_argument("--aux-task", choices=distill_aux.TASKS, help="单项训练辅助任务，评估时仅核对")
+    parser.add_argument("--aux-weight", type=float, help="训练辅助损失权重，默认 0.1，评估时仅核对")
     parser.add_argument("--data-index", type=Path, help="两种学生共用的分片偏移、切分与训练集归一化统计")
     parser.add_argument("--holdout-seeds", type=Path, help="近似牌组留出种子 JSON 数组，两座位均隔离")
     parser.add_argument("--resume", action="store_true", help="从输出目录的 resume.pt 继续相同训练")
@@ -246,7 +272,10 @@ def main():
         parser.error("Evaluation does not update or resume training")
     if args.token_init and (args.from_collector or args.evaluate):
         parser.error("--token-init requires a randomly initialized student")
-    if (args.action_head or args.resource_encoder or args.public_history) and (args.from_collector or args.student == "base"):
+    if args.aux_weight is not None and not args.aux_task:
+        parser.error("--aux-weight requires --aux-task")
+    if (args.action_head or args.resource_encoder or args.public_history or args.aux_task) and (
+            args.from_collector or args.student == "base"):
         parser.error("Specify the model variant only for a new multideck student or evaluation")
     if args.save_every < 1 or (args.max_updates is not None and args.max_updates < 1):
         parser.error("Expected positive update limits")

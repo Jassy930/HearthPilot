@@ -83,8 +83,16 @@ class AutoConfig:
     resource_encoder: str = "mean"
     public_history: str = "counts"
     token_init: str | None = None
+    aux_task: str | None = None
+    aux_weight: float = .1
 
     def __post_init__(self):
+        if self.aux_task is not None:
+            from distill_aux import TASKS
+            if not self.use_deck_context or self.aux_task not in TASKS:
+                raise ValueError("Distillation supervision requires a supported task and deck context")
+            if not math.isfinite(self.aux_weight) or self.aux_weight <= 0:
+                raise ValueError("Expected a finite positive auxiliary weight")
         if self.public_history not in PUBLIC_HISTORIES or (
                 self.public_history != "counts" and (not self.use_deck_context or self.max_events != 256)):
             raise ValueError("Expected deck context and a 256-event wire window for public history")
@@ -124,6 +132,9 @@ class AutoConfig:
             fields["public_history"] = self.public_history
         if self.token_init:
             fields["token_init"] = self.token_init
+        if self.aux_task:
+            fields.update(aux_task=self.aux_task, aux_weight=self.aux_weight,
+                          privileged_supervision=self.aux_task == "opponent-privileged")
         return fields
 
 
@@ -414,6 +425,11 @@ class AutoStoneNet(nn.Module):
                 torch.random.default_generator.manual_seed(torch.initial_seed() ^ 0xE1)
                 self.public_events = (RecentEvents(c) if c.public_history == "recent" else
                                       nn.Linear(256 if c.public_history == "turns" else 32, d, bias=False))
+        if c.aux_task:
+            from distill_aux import make_head
+            with torch.random.fork_rng(devices=[]):
+                torch.random.default_generator.manual_seed(torch.initial_seed() ^ 0xE2)
+                self.aux_head = make_head(c)
 
     def predict_clock(self, state_rep):
         if self.clock_head is None:
@@ -766,6 +782,8 @@ def save_checkpoint(path, model, vocab, **extra):
         del config["public_history"]
     if model.config.token_init is None:
         del config["token_init"]
+    if model.config.aux_task is None:
+        del config["aux_task"], config["aux_weight"]
     if model.config.history_mode == "full":
         del config["history_mode"]
     if model.unknown_card_id_start is not None:
@@ -1380,6 +1398,9 @@ def encode_trajectory(game, vocab, args, offsets=None, privileged=False, config=
             rows.append((state, seat, cursor, outcome(game, seat), hp, turns, weight,
                          max(0, sample["State"].get("Turn", 0)),
                          offset, kind, step_index, chosen, soft, delta6, search))
+    if getattr(args, "training_aux", None):
+        from distill_aux import labels
+        return histories, rows, labels(game, rows, args)
     return histories, rows
 
 
@@ -1525,7 +1546,11 @@ def pack_trajectories(games, device, privileged=False, config=AutoConfig(), *, d
     searches = []
     delta_rows, delta_chosen, delta_targets = [], [], []
     row_offsets = [0]
-    for game_index, (game_histories, game_rows) in enumerate(games):
+    aux = []
+    for game_index, encoded in enumerate(games):
+        game_histories, game_rows = encoded[:2]
+        if len(encoded) == 3:
+            aux.append(encoded[2])
         history_base = len(histories)
         histories.extend(game_histories)
         for (state, seat, cursor, target, hp_target, turn_target, weight, state_turn, offset, kind,
@@ -1582,7 +1607,7 @@ def pack_trajectories(games, device, privileged=False, config=AutoConfig(), *, d
     if config.use_deck_context:
         from multideck import add_context
         add_context(inputs, rows, defer_log=defer_event_log, public_history=config.public_history)
-    return inputs, {
+    packed = {
         "outcome": tensor(targets), "hp": tensor(hp), "turns": tensor(turns),
         "state_turns": tensor(state_turns, torch.long), "weights": tensor(weights),
         "offsets": tensor(offsets_by_row), "kind": tensor(kinds, torch.long),
@@ -1596,6 +1621,13 @@ def pack_trajectories(games, device, privileged=False, config=AutoConfig(), *, d
         "delta_rows": tensor(delta_rows, torch.long), "delta_chosen": tensor(delta_chosen, torch.long),
         "delta6": tensor(np.asarray(delta_targets, dtype=np.float32).reshape(-1, 6)),
     }
+    if aux:
+        labels = np.concatenate(aux)
+        if len(labels) != len(rows):
+            raise ValueError("Missing auxiliary labels in a training batch")
+        packed["aux_labels"] = tensor(labels, torch.int8)
+        packed["aux_rows"] = int((labels >= 0).any(axis=1).sum())
+    return inputs, packed
 
 
 def weighted_mean(values, weights):
