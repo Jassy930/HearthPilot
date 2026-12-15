@@ -340,9 +340,10 @@ namespace SabberStoneCore.CardSets.Standard
 			cards.Add("BOT_404", new CardDef(new Power
 			{
 				PowerTask = ComplexTask.Create(
-					ComplexTask.DrawFromDeck(1, SelfCondition.IsCost(7)),
-					ComplexTask.DrawFromDeck(1, SelfCondition.IsCost(8)),
-					ComplexTask.DrawFromDeck(1, SelfCondition.IsCost(9)))
+					ComplexTask.DrawFromDeck(1, SelfCondition.IsMinion, SelfCondition.IsCost(7)),
+					ComplexTask.DrawFromDeck(1, SelfCondition.IsMinion, SelfCondition.IsCost(8)),
+					ComplexTask.DrawFromDeck(1, SelfCondition.IsMinion, SelfCondition.IsCost(9)),
+					ComplexTask.DrawFromDeck(1, SelfCondition.IsMinion, SelfCondition.IsCost(10)))
 			}));
 
 			// ------------------------------------------ SPELL - DRUID
