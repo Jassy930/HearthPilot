@@ -3407,7 +3407,8 @@ def offline_resume_settings(args, pairs):
                  *(prior for _, prior in pairs)):
         if path is not None:
             files.append(file_stamp(path))
-    options = {k: v for k, v in vars(args).items() if k not in ("out", "resume", "save_every", "validation_workers")}
+    output_options = ("out", "resume", "save_every", "validation_workers", "skip_epoch_copies")
+    options = {k: v for k, v in vars(args).items() if k not in output_options}
     if args.bc_aux_weight:
         options["exclude_eval_from_bc"] = 10
         for path in args.bc_aux_dirs:

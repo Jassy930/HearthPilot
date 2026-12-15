@@ -449,12 +449,40 @@ def test_exit_skip_epoch_copies_preserves_tail_recovery_and_evaluation(tmp_path,
     assert (full / "exit-log.jsonl").read_bytes() == (light / "exit-log.jsonl").read_bytes()
     a, b = (torch.load(path / "resume.pt", weights_only=True) for path in (full, light))
     assert len(b["updates"]) == 2 and len(b["ids"]) == 6
-    for key in ("state_dict", "optimizer", "rng", "updates", "ids"):
-        torch.testing.assert_close(a[key], b[key], rtol=0, atol=0)
     for path in [*full.glob("*.pt"), light / "final.pt"]:
         saved = torch.load(path, weights_only=True)
         assert saved["epoch"] == 1 and saved["vocab"] == VOCAB
         torch.testing.assert_close(b["state_dict"], saved["state_dict"], rtol=0, atol=0)
+
+    # 原来仅有一个滚动恢复点时，允许在第二批前改为精简落盘。
+    update = auto.online_update
+    split = tmp_path / "split"
+
+    def interrupt(*args, **kwargs):
+        if (split / "resume.pt").exists():
+            raise InterruptedError
+        return update(*args, **kwargs)
+
+    with patch.object(auto, "online_update", interrupt), pytest.raises(InterruptedError):
+        run("split", "--save-every", "1")
+    assert {p.name for p in split.glob("*.pt")} == {"resume.pt"}
+    stopped = torch.load(split / "resume.pt", weights_only=True)
+    assert len(stopped["updates"]) == 1 and "skip_epoch_copies" not in json.loads(stopped["settings"])["options"]
+    with pytest.raises(ValueError, match="Resume requires"):
+        run("split", skip, "--resume", "--lr", ".001")
+    with patch.object(auto, "online_update", wraps=update) as resumed:
+        run("split", skip, "--resume")
+        assert resumed.call_count == 1 and len(resumed.call_args.args[4]) == 2
+    assert {p.name for p in split.glob("*.pt")} == {"final.pt", "resume.pt"}
+    assert (split / "exit-log.jsonl").read_bytes() == (full / "exit-log.jsonl").read_bytes()
+    c = torch.load(split / "resume.pt", weights_only=True)
+    assert a["settings"] == b["settings"] == c["settings"]
+    for key in ("state_dict", "optimizer", "rng", "updates", "ids"):
+        torch.testing.assert_close(a[key], b[key], rtol=0, atol=0)
+        torch.testing.assert_close(a[key], c[key], rtol=0, atol=0)
+    for name in ("resume.pt", "final.pt"):
+        loaded, _ = auto.load_checkpoint(split / name, "cpu")
+        torch.testing.assert_close(loaded.state_dict(), a["state_dict"], rtol=0, atol=0)
 
 
 def test_cold_start_checks_raw_states_before_network_masking():
