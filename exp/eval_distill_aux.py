@@ -46,7 +46,8 @@ def evaluate(model, vocab, entries, args):
     model.eval()
     labeled = states = 0
     labels = distill_aux.label_args(args, task, vocab)
-    overall, best = Calibration(args.device), Calibration(args.device)
+    names = distill_aux.SCALARS.get(task)
+    scores = {name: Calibration(args.device) for name in names or ("all_cards", "top_card")}
     for group in auto.batches(entries, args.batch_games):
         inputs, targets = auto.trajectory_batch(auto.load_indexed_games(group), vocab, args.device,
                                                 labels, config=model.config)
@@ -58,11 +59,17 @@ def evaluate(model, vocab, entries, args):
             rep = model(inputs[0], return_rep=True)["state_rep"]
             logits = distill_aux.logits(model, rep, labels)
         y = targets["aux_labels"]
-        overall.add(logits, y)
-        top = logits.masked_fill(y < 0, -torch.inf).argmax(1, keepdim=True)
-        best.add(logits.gather(1, top), y.gather(1, top))
-    return dict(**model.config.variants(), games=len(entries), states=states, labeled=labeled,
-                candidates=len(labels.columns), all_cards=overall.metrics(), top_card=best.metrics())
+        if names:
+            for i, name in enumerate(names):
+                scores[name].add(logits[:, i], y[:, i])
+        else:
+            scores["all_cards"].add(logits, y)
+            top = logits.masked_fill(y < 0, -torch.inf).argmax(1, keepdim=True)
+            scores["top_card"].add(logits.gather(1, top), y.gather(1, top))
+    metrics = {name: score.metrics() for name, score in scores.items()}
+    if not names:
+        metrics["candidates"] = len(labels.columns)
+    return dict(**model.config.variants(), games=len(entries), states=states, labeled=labeled, **metrics)
 
 
 def main():

@@ -12,7 +12,8 @@ from torch.nn import functional as F
 from deck_pool import read_plans
 
 
-TASKS = ("opponent-public", "opponent-privileged")
+SCALARS = {"horizon": ("win_1", "win_2", "win_3", "survival_1", "survival_2", "survival_3")}
+TASKS = ("opponent-public", "opponent-privileged", *SCALARS)
 
 
 def card_columns(vocab):
@@ -29,14 +30,31 @@ def card_columns(vocab):
 def label_args(args, task, vocab):
     batch_args = copy(args)
     batch_args.training_aux = task
+    if task in SCALARS:
+        return batch_args
     batch_args.columns = card_columns(vocab)
     if task == "opponent-privileged":
         batch_args.pairs = read_plans([folder / "plan.json" for folder in args.offline_dirs], {})
     return batch_args
 
 
+def horizon_labels(game, rows):
+    """从当前单方回合起算，开局自第 1 回合起算。和棋或截断只用已明确经过的窗口。"""
+    starts = np.asarray([max(1, row[7]) for row in rows])[:, None]
+    if (starts > max(1, game["Turns"])).any():
+        raise ValueError("Prediction state is later than the last recorded turn")
+    won = np.asarray([game["Winner"] == row[1] for row in rows], dtype=bool)[:, None]
+    ended = game["Turns"] < starts + np.arange(1, 4)
+    values = np.concatenate((won & ended, won | ~ended), axis=1).astype(np.int8)
+    if game["Winner"] == 0:
+        values[np.tile(ended, (1, 2))] = -1
+    return values
+
+
 def labels(game, rows, args):
     """-1 表示未知或排除，0/1 表示指定事件未发生/已发生。"""
+    if args.training_aux == "horizon":
+        return horizon_labels(game, rows)
     columns = args.columns
     targets = np.full((len(rows), len(columns)), -1, dtype=np.int8)
     private = args.training_aux == "opponent-privileged"
@@ -71,23 +89,41 @@ def labels(game, rows, args):
 
 
 def make_head(config):
+    if config.aux_task == "horizon":
+        return nn.Sequential(nn.LayerNorm(2 * config.d_model), nn.Linear(2 * config.d_model, 7))
     head = nn.Sequential(nn.LayerNorm(2 * config.d_model), nn.Linear(2 * config.d_model, config.emb_dim + 1))
     # 每局只有少数正例，最后一维是所有候选共享的可学习截距。
     nn.init.constant_(head[-1].bias[-1:], -5.)
     return head
 
 
+def horizon_logits(scores):
+    # 七个互斥结果为窗口 1/2/3 胜、1/2/3 负、三回合内未决。累加保证胜率单调且不超过存活率。
+    event = torch.arange(7, device=scores.device)
+    stop = torch.arange(1, 4, device=scores.device)[:, None]
+    won = event < stop
+    lost = (event >= 3) & (event < 3 + stop)
+    positive = torch.cat((won, ~lost))
+    values = scores.float()[:, None, :]
+    return (values.masked_fill(~positive, -torch.inf).logsumexp(-1)
+            - values.masked_fill(positive, -torch.inf).logsumexp(-1))
+
+
 def logits(model, state_rep, args):
     query = model.aux_head(state_rep)
+    if model.config.aux_task == "horizon":
+        return horizon_logits(query)
     with torch.no_grad():
         ids = torch.tensor(list(args.columns), device=state_rep.device)
         keys = model.embed_card(ids)
     return (F.linear(query[:, :-1], keys) / keys.size(1) ** .5 + query[:, -1:]).float()
 
 
-def loss(prediction, labels):
+def loss(prediction, labels, task):
     valid = labels >= 0
     bce = F.binary_cross_entropy_with_logits(prediction, labels.clamp_min(0).float(), reduction="none")
+    if task in SCALARS:
+        return (bce * valid).sum() / valid.sum().clamp_min(1)
     # 按一副约 30 张的牌表缩放整行，不改变正负样本相对权重。
     count = valid.any(dim=1).sum()
     return (bce * valid).sum() / (30 * count.clamp_min(1))
