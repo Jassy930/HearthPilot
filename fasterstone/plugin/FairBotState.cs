@@ -2151,6 +2151,7 @@ public sealed class FairBotState
                 if (offer is EngineUnknown) continue;
                 var saved = PayloadRules.PrepareCard(enemy, offer.Card);
                 DiscoverRealRules.CopyDisplay(saved, offer);
+                saved[PayloadRules.Link] = id; // 只关联展示项。投影后两种可见变体可能共用卡号。
                 PayloadRules.Bind(game.IdEntityDic[frame.SourceId], 1, saved);
             }
         }
