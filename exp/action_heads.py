@@ -8,11 +8,12 @@ def action_groups(info, ids, flags):
     src = torch.where(src > 0, src, -ids[..., 0])
     tgt = torch.where(tgt > 0, tgt, -ids[..., 1])
     has_target, own, enemy, board = flags.long().unbind(-1)
-    # 未知目标与无目标必须分开。其余标志与站位和抉择一同区分末级分支。
-    keys = torch.stack((kind, src, 2 * tgt + has_target, pos, choice, own + 2 * enemy + 4 * board), -1)
-    # 按列稳定排序，避免构造 [批量, 动作数, 动作数] 及假定卡号或分支数上限。
+    # wire 和训练张量的原始字段均为 int32，可逐位拼接成 int64，不截断负位置或回退卡号。
+    keys = torch.stack(((kind << 32) | (src & 0xffffffff),
+                        16 * tgt + 8 * has_target + 4 * own + 2 * enemy + board,
+                        (pos << 32) | (choice & 0xffffffff)), -1)
     order = keys[..., -1].argsort(dim=1)
-    for i in range(4, -1, -1):
+    for i in (1, 0):
         column = keys[..., i].gather(1, order)
         order = order.gather(1, column.argsort(dim=1, stable=True))
     sorted_keys = keys.gather(1, order.unsqueeze(-1).expand_as(keys))

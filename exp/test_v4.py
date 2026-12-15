@@ -6,6 +6,7 @@ from unittest.mock import patch
 import pytest
 import torch
 
+from action_heads import action_groups
 from export_native_policy import export
 from test_distill_resume import tiny
 from test_train_distill import VOCAB, game
@@ -56,6 +57,21 @@ def action_game():
     step["SearchQ"] = [0.] * 6
     step["SearchVisits"] = [1] * 6
     return g
+
+
+def test_action_group_keys_are_exact_for_wire_fields():
+    high, low = 2**31 - 1, -(2**31)
+    info = torch.tensor([[[0, 1, 2, -1, -1], [0, 1, 2, -1, -1], [1, 1, 2, -1, -1],
+                          [0, -1, 2, -1, -1], [0, 1, -1, -1, -1], [0, 1, 2, low, -1],
+                          [0, 1, 2, -1, low], [0, 1, 2, high, high], [0, 1, 2, -1, -1]]])
+    ids = torch.full((1, info.size(1), 2), high)
+    ids[0, 0] = 0  # 有指针时忽略卡号
+    flags = torch.zeros(1, info.size(1), 4)
+    flags[0, -1, 3] = 1
+    groups = action_groups(info, ids, flags)[0]
+    assert groups[0] == groups[1] and groups[1:].unique().numel() == len(groups) - 1
+    flags = torch.tensor([[[(i >> j) & 1 for j in range(4)] for i in range(16)]])
+    assert action_groups(info[:, :1].expand(1, 16, -1), ids[:, :1].expand(1, 16, -1), flags).unique().numel() == 16
 
 
 @pytest.mark.parametrize("head", ["flat"])
