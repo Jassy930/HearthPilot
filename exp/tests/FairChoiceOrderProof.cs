@@ -465,29 +465,77 @@ internal static partial class TurnValueExperiment
                         Result(actual) == Result(branch.CurrentPlayer.HandZone.Last()), "An action lost its variant or gift.");
                     rows.Add(Result(actual));
                 }
-                var evaluator = new BeamVerifyEvaluator {
-                    Prior = (st, h, a) => { Record(st, h); rows.Add(JsonSerializer.Serialize(a, AutoJson)); return 0; },
-                    Value = (st, h) => { Record(st, h); return 0; }
-                };
-                var options = AutoSearch(new() { ["search_mode"] = "gumbel", ["rollout_k"] = "8", ["lethal_k"] = "8",
-                    ["gumbel_m"] = "2", ["q_agg"] = "world2max", ["rollout_temp"] = "0" });
-                var policy = new AutoStoneSeatPolicy(evaluator, 37, seat, deck, 0, 0, options, trace, 0, 1);
-                var pick = policy.Choose(game, legal, recordPolicy: true);
-                trace.BeforeTask(game, legal, pick, true);
-                var step = trace.Steps[^1];
-                Require(step.SearchVisits?.Sum() == 8 && tasks[step.ChosenIdx] == pick && owner.DeckZone.TopCard.Id == top,
-                    "Gumbel lost a visit, returned a different task or changed the real deck.");
-                rows.Add(JsonSerializer.Serialize(step, AutoJson));
+                RecordChoiceSearch(game, trace, legal, rows, deck);
+                Require(owner.DeckZone.TopCard.Id == top, "Gumbel changed the real deck.");
                 return (top, Gift(original) + "/" + Gift(variant), rows);
 
-                void Record(AutoState st, AutoEvent[] h)
-                {
-                    rows.Add(JsonSerializer.Serialize(st, AutoJson));
-                    rows.Add(JsonSerializer.Serialize(h, AutoJson));
-                }
                 static string Result(IPlayable c) => c.Card.Name + "/" + string.Join(",", c.Card.Races) +
                     "/" + c.Cost + "/" + DarkGifts.GiftsOf(c).Single().Card.Id;
             }
+        }
+    }
+
+    private static (Game, AutoMatchTrace, int) WatfinPrefix(int seat, params string[] remaining)
+    {
+        string[] shortDeck = [.. Enumerable.Repeat("CS2_182", 3 + seat), .. remaining];
+        var plain = Enumerable.Repeat("CS2_182", 30).ToArray();
+        var game = FairFixture(own: seat == 1 ? shortDeck : plain, enemy: seat == 1 ? plain : shortDeck, seed: 41);
+        var trace = FairTrace(game);
+        if (seat == 2) FairMove(game, trace, t => t is EndTurnTask);
+        var owner = game.CurrentPlayer;
+        owner.BaseMana = 10;
+        var watfin = Add(owner, "JAIL_EVENT_100", Zone.HAND);
+        game.SetRandomSeed(5);
+        FairMove(game, trace, t => t.Source == watfin);
+        int variant = owner.Choice.Choices.Single(id => game.IdEntityDic[id].Card.Id == WatfinAnswer);
+        FairMove(game, trace, t => t is ChooseTask c && c.Choices.Contains(variant));
+        Require(owner.DeckZone.Count == remaining.Length && AutoCardId(game.IdEntityDic[variant]) == "CORE_EX1_082" &&
+            game.IdEntityDic[variant].Card.Name != Cards.FromId("CORE_EX1_082").Name, "Expected a renamed Mad Bomber.");
+        return (game, trace, variant);
+    }
+
+    private static void ShuffleBack(Game game, AutoMatchTrace trace, int id)
+    {
+        var shuffle = Add(game.CurrentPlayer, "BE_566", Zone.HAND);
+        FairMove(game, trace, t => t.Source == shuffle);
+        FairMove(game, trace, t => t is ChooseTask c && c.Choices.Contains(id));
+    }
+
+    private static void RecordChoiceSearch(Game game, AutoMatchTrace trace, List<PlayerTask> legal, List<string> rows,
+        ImportedDeck deck = null, string prefer = null)
+    {
+        var evaluator = new BeamVerifyEvaluator {
+            Prior = (st, h, a) => {
+                Record(st, h);
+                rows.Add(JsonSerializer.Serialize(a, AutoJson));
+                return prefer != null && a.SourceCardId == prefer ? 10 : 0;
+            },
+            Value = (st, h) => { Record(st, h); return 0; }
+        };
+        var options = AutoSearch(new() { ["search_mode"] = "gumbel", ["rollout_k"] = "8", ["lethal_k"] = "8",
+            ["gumbel_m"] = "2", ["q_agg"] = "world2max", ["rollout_temp"] = "0" });
+        var policy = new AutoStoneSeatPolicy(evaluator, 37, game.CurrentPlayer.PlayerId, deck, 0, 0, options, trace, 0, 1);
+        var tasks = AutoFilterActions(legal, trace.Facts(game, game.CurrentPlayer), game.CurrentPlayer.Choice != null);
+        GumbelSearchSnapshot search = null;
+        policy.ObserveGumbel = snapshot => search = snapshot;
+        var pick = policy.Choose(game, legal, recordPolicy: true);
+        trace.BeforeTask(game, legal, pick, true);
+        var step = trace.Steps[^1];
+        Require(step.SearchVisits?.Sum() == 8 && tasks[step.ChosenIdx] == pick && evaluator.ValueBatches.Count > 0 &&
+            search?.AllRollouts.Select(x => x.Lane.WorldIndex).Distinct().Count() == 2,
+            "Gumbel lost a visit, skipped evaluation or returned a different task.");
+        rows.Add(JsonSerializer.Serialize(step, AutoJson));
+        // 测试求值器不加载模型，直接从每条搜索分支读取公开事件窗口。
+        foreach (var (lane, _) in search.AllRollouts)
+        {
+            var (counts, recent) = lane.Log.PublicContext();
+            rows.Add(JsonSerializer.Serialize(new { counts, recent }, AutoJson));
+        }
+
+        void Record(AutoState st, AutoEvent[] h)
+        {
+            rows.Add(JsonSerializer.Serialize(st, AutoJson));
+            rows.Add(JsonSerializer.Serialize(h, AutoJson));
         }
     }
 
