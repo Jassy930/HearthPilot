@@ -1630,6 +1630,7 @@ public sealed class FairBotState
             if (choices != null) copyChooser.Choice.Choices = offered.ToList();
             try { copy.ProjectHistoryForFairView(owner, publicHand?.Keys); }
             finally { if (choices != null) copyChooser.Choice.Choices = choices; }
+            SabberStoneCore.CardSets.Client.Sets.AncientAugur.Project(copyChooser);
         }
         var projectedRewards = opaqueRewards.Count == 0 ? emptyQuestRewards :
             opaqueRewards.ToDictionary(p => canonicalIds != null && canonicalIds.TryGetValue(p.Key, out int id) ? id : p.Key, p => p.Value);
