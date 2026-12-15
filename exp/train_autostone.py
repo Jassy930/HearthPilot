@@ -43,6 +43,7 @@ ACTION_FLAGS = ("HasTarget", "TargetIsOwnHero", "TargetIsEnemyHero", "IsMinionPl
 HISTORY_MODES = ("full", "prev_turns", "none")
 ACTION_HEADS = ("v3", "flat", "hierarchical")
 RESOURCE_ENCODERS = ("mean", "set", "cross")
+PUBLIC_HISTORIES = ("counts", "recent", "turns", "decay")
 GLOBAL_DEAD_COUNTER_TAGS = ("TAG_394", "TAG_418")
 GLOBAL_DEAD_COUNTER_TAGS_V3 = (*GLOBAL_DEAD_COUNTER_TAGS, "GLOBAL_SPELLS_PLAYED", "GLOBAL_SPELL_SCHOOLS")
 EOT_DEAD_TURN_TAGS = ("TAG_406", "TAG_417", "TAG_368", "TAG_398", "TAG_821")
@@ -80,9 +81,13 @@ class AutoConfig:
     mask_hand_age: bool = False
     action_head: str = "v3"
     resource_encoder: str = "mean"
+    public_history: str = "counts"
     token_init: str | None = None
 
     def __post_init__(self):
+        if self.public_history not in PUBLIC_HISTORIES or (
+                self.public_history != "counts" and (not self.use_deck_context or self.max_events != 256)):
+            raise ValueError("Expected deck context and a 256-event wire window for public history")
         if self.action_head not in ACTION_HEADS or (self.action_head != "v3" and not self.use_deck_context):
             raise ValueError("Expected a supported action head and deck context for V4")
         if self.resource_encoder not in RESOURCE_ENCODERS or (self.resource_encoder != "mean" and not self.use_deck_context):
@@ -115,6 +120,8 @@ class AutoConfig:
             fields["action_head"] = self.action_head
         if self.resource_encoder != "mean":
             fields["resource_encoder"] = self.resource_encoder
+        if self.public_history != "counts":
+            fields["public_history"] = self.public_history
         if self.token_init:
             fields["token_init"] = self.token_init
         return fields
@@ -188,6 +195,24 @@ class PreLNBlock(nn.Module):
         if self.cross is not None and memory is not None:
             x = x + self.dropout(self.cross(self.cross_norm(x), memory, hist_mask))
         return x + self.dropout(self.ffn(self.ffn_norm(x)))
+
+
+class RecentEvents(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        small = replace(config, d_model=64, n_heads=4, ffn_dim=128, dropout=0.)
+        self.event = nn.Embedding(32, 64, padding_idx=0)
+        self.position = nn.Parameter(torch.empty(1, 32, 64))
+        nn.init.normal_(self.position, std=.1)
+        self.block = PreLNBlock(small)
+        self.output = nn.Sequential(nn.LayerNorm(64), nn.Linear(64, config.d_model, bias=False))
+        self.register_buffer("causal", torch.ones(33, 33, dtype=torch.bool).tril(), persistent=False)
+
+    def forward(self, codes):
+        x = F.pad(self.event(codes) + self.position, (0, 0, 1, 0))
+        keep = F.pad(codes.ne(0), (1, 0), value=True)
+        x = self.block(x, mask=self.causal & keep[:, None, None, :])
+        return self.output(x[:, -1]).masked_fill(codes[:, -1:].eq(0), 0)
 
 
 class ResourceSet(nn.Module):
@@ -381,6 +406,13 @@ class AutoStoneNet(nn.Module):
             with torch.random.fork_rng(devices=[]):
                 torch.random.default_generator.manual_seed(torch.initial_seed() ^ 0xD3)
                 self.resources = ResourceSet(c)
+        if c.public_history != "counts":
+            from multideck import public_kind
+            self.register_buffer("public_mask", public_kind(torch.arange(32) % 16), persistent=False)
+            with torch.random.fork_rng(devices=[]):
+                torch.random.default_generator.manual_seed(torch.initial_seed() ^ 0xE1)
+                self.public_events = (RecentEvents(c) if c.public_history == "recent" else
+                                      nn.Linear(256 if c.public_history == "turns" else 32, d, bias=False))
 
     def predict_clock(self, state_rep):
         if self.clock_head is None:
@@ -495,7 +527,14 @@ class AutoStoneNet(nn.Module):
                 raise ValueError("Multi-deck inference requires the acting player's starting deck and event counts")
             index = batch["start_rows"]
             memory, hist_mask = decks[index], mask[index]
-            hist_last = memory[:, 0] + self.event_counts(batch["event_counts"])
+            counts = batch["event_counts"]
+            if self.config.public_history != "counts":
+                counts = counts.masked_fill(~self.public_mask, 0)
+            hist_last = memory[:, 0] + self.event_counts(counts)
+            if self.config.public_history != "counts":
+                from multideck import public_summary
+                history = public_summary(batch["ev_meta"], batch["ev_lengths"], self.config.public_history)
+                hist_last = hist_last + self.public_events(history)
         if self.config.resource_encoder == "mean":
             own = self.mean_cards(batch["deck"], batch["deck_counts"])
         else:
@@ -722,6 +761,8 @@ def save_checkpoint(path, model, vocab, **extra):
         del config["action_head"]
     if model.config.resource_encoder == "mean":
         del config["resource_encoder"]
+    if model.config.public_history == "counts":
+        del config["public_history"]
     if model.config.token_init is None:
         del config["token_init"]
     if model.config.history_mode == "full":
@@ -1271,6 +1312,9 @@ def set_dense_stats(model, games):
 
 
 def encode_trajectory(game, vocab, args, offsets=None, privileged=False, config=AutoConfig()):
+    if config.public_history != "counts":
+        from multideck import check_public_turns
+        check_public_turns(game)
     seat_events = [game[f"EventsSeat{seat}"] for seat in (1, 2)]
     histories = [encode_events(events, vocab) for events in seat_events]
     for history in histories:
@@ -1533,7 +1577,7 @@ def pack_trajectories(games, device, privileged=False, config=AutoConfig(), *, d
     inputs = batch, pack_history(histories, device), tensor(history_rows, torch.long), tensor(cursors, torch.long)
     if config.use_deck_context:
         from multideck import add_context
-        add_context(inputs, rows, defer_log=defer_event_log)
+        add_context(inputs, rows, defer_log=defer_event_log, public_history=config.public_history)
     return inputs, {
         "outcome": tensor(targets), "hp": tensor(hp), "turns": tensor(turns),
         "state_turns": tensor(state_turns, torch.long), "weights": tensor(weights),

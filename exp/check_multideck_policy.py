@@ -1,4 +1,4 @@
-"""从真实对局生成 deck_v1 请求和期望响应，对照训练前向、TorchScript 及可选的原生服务。"""
+"""从真实对局生成多牌组请求和期望响应，对照训练前向、TorchScript 及可选的原生服务。"""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 from autostone_gpu_server import REQUEST_HEADER, control_rpc, frame, read_frame
-from multideck import load_decks
+from multideck import load_decks, public_kind
 from test_autostone_stable_inference import wire_row
 import train_autostone as auto
 
@@ -41,7 +41,7 @@ def value_is_eot(events, window):
     return False
 
 
-def request(op, key, games, vocab, cfg, decks, batch):
+def request(op, key, games, vocab, cfg, decks, batch, *, histories=None):
     rows, counts = [], []
     cards = batch["start_cards"][batch["start_rows"]].cpu().numpy()
     for game in games:
@@ -51,6 +51,10 @@ def request(op, key, games, vocab, cfg, decks, batch):
             padded = cards[len(rows)]
             np.testing.assert_array_equal(padded[padded[:, 0] != 0], deck)
             events = game[f"EventsSeat{seat}"][:sample.get("EventCursor", 0)]
+            if cfg.public_history != "counts":
+                events = [dict(EventType=e["EventType"], IsOwn=e["IsOwn"], Turn=e["Turn"],
+                               TargetSide=0, TurnStep=0, Delta6=[0.] * 6)
+                          for e in events if public_kind(e["EventType"])]
             if op == 2 and value_is_eot(events, cfg.max_events) != (key == "EotSamples"):
                 raise ValueError(f"Wire EOT mask differs from training for seed {game['Seed']}, seat {seat}")
             count = np.zeros(32, dtype="<i4")
@@ -60,7 +64,10 @@ def request(op, key, games, vocab, cfg, decks, batch):
                     count[kind + 16 * event["IsOwn"]] += 1
             counts.append(count)
             row = auto.encode_state(sample, vocab, actions=op != 2, config=cfg)
-            row.update(auto.encode_events(events[-cfg.max_events:], vocab))
+            history = auto.encode_events(events[-cfg.max_events:], vocab)
+            if histories is not None:
+                histories.append(history)
+            row.update(history)
             rows.append(struct.pack("<i", len(deck)) + np.asarray(deck, dtype="<i4").tobytes()
                         + count.tobytes() + wire_row(row))
     logged = torch.as_tensor(np.stack(counts), device=batch["dense"].device).float().log1p()
@@ -127,17 +134,22 @@ def check(checkpoint, policy, rollout, out, device, port, mask_hand_age=False):
     extra = {"vocab.json": "", "preprocess": ""}
     traced = torch.jit.load(str(policy), map_location=device, _extra_files=extra).eval()
     info = json.loads(extra["vocab.json"])
-    assert cfg.use_deck_context and info["use_deck_context"] and info["history_mode"] == "none"
+    public = cfg.public_history != "counts"
+    assert cfg.use_deck_context and info["use_deck_context"]
+    assert info["history_mode"] == ("public" if public else "none")
+    assert info.get("public_history", "counts") == cfg.public_history
     assert info["vocab"] == vocab
     assert info.get("mask_hand_age", False) == cfg.mask_hand_age
     assert info.get("action_head", "v3") == cfg.action_head and info.get("token_init") == cfg.token_init
     assert info.get("resource_encoder", "mean") == cfg.resource_encoder
-    assert extra["preprocess"].split()[1] == b"deck_v1"
+    assert extra["preprocess"].split()[1] == (b"deck_v2" if public else b"deck_v1")
     if port:
         remote = control_rpc(port, "vocab", slot=0)
         assert remote["use_deck_context"] and remote["vocab"] == vocab
         assert remote.get("action_head", "v3") == cfg.action_head and remote.get("token_init") == cfg.token_init
         assert remote.get("resource_encoder", "mean") == cfg.resource_encoder
+        assert remote.get("public_history", "counts") == cfg.public_history
+        assert remote["history_mode"] == info["history_mode"]
     games = list(islice(auto.read_games([rollout]), 4))
     args = SimpleNamespace(in_turn_vf_weight=.25, turn0_weight=1.5, decks=load_decks([rollout.parent], vocab))
     out.mkdir(parents=True, exist_ok=True)
@@ -146,7 +158,8 @@ def check(checkpoint, policy, rollout, out, device, port, mask_hand_age=False):
         assert subset, f"Missing {key}"
         inputs, _ = auto.trajectory_batch(subset, vocab, device, args, config=cfg)
         batch = inputs[0]
-        payload = request(op, key, subset, vocab, cfg, args.decks, batch)
+        histories = [] if public else None
+        payload = request(op, key, subset, vocab, cfg, args.decks, batch, histories=histories)
         with torch.autocast(device, dtype=torch.bfloat16, cache_enabled=False):
             ref = model.forward_game_trajectory(*inputs)
             expected = torch.cat((ref["value_logit"][:, None], ref["policy_logits"]), dim=1)
@@ -155,6 +168,11 @@ def check(checkpoint, policy, rollout, out, device, port, mask_hand_age=False):
             encoded = traced.encode_decks(batch.pop("start_cards"))
             torch.testing.assert_close(encoded, memory, atol=0, rtol=0)
             batch["start_memory"], batch["start_mask"] = encoded
+            if public:
+                # 按实际帧宽度合批，清除无关列，独立对照训练的定宽前缀。
+                packed = auto.pack_history(histories, device)
+                packed["ev_meta"][..., 2:4] = 0
+                batch.update(ev_meta=packed["ev_meta"], ev_lengths=packed["ev_lengths"])
             values = traced.values({k: v for k, v in batch.items() if not k.startswith("act_")})
             torch.testing.assert_close(values, expected[:, :1], atol=0, rtol=0)
             if op != 2:
