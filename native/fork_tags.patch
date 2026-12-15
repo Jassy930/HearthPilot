@@ -1,0 +1,321 @@
+diff --git a/fasterstone/engine/SabberStoneCore/src/CardSets/Client/Sets/EMERALD_DREAM/ImbueBlessings.cs b/fasterstone/engine/SabberStoneCore/src/CardSets/Client/Sets/EMERALD_DREAM/ImbueBlessings.cs
+index 877eda624963fed8ec05f19459846d9c9e326b38..e03e01d0f82f1566eadf01775a8480f7f1ceb93f 100644
+--- a/fasterstone/engine/SabberStoneCore/src/CardSets/Client/Sets/EMERALD_DREAM/ImbueBlessings.cs
++++ b/fasterstone/engine/SabberStoneCore/src/CardSets/Client/Sets/EMERALD_DREAM/ImbueBlessings.cs
+@@ -95 +95 @@ namespace SabberStoneCore.CardSets.Client.Sets
+-                    if (minion._data.Remove(tag) && g.History && minion.GetNativeGameTag(tag) != before)
++                    if (minion.LocalTags.Remove(tag) && g.History && minion.GetNativeGameTag(tag) != before)
+diff --git a/fasterstone/engine/SabberStoneCore/src/Model/Entities/Character.cs b/fasterstone/engine/SabberStoneCore/src/Model/Entities/Character.cs
+index 3e7c49d5b4494f599239b3a0eb405c1635c461cd..653139e35f59c93470b305f77153021613ba6204 100644
+--- a/fasterstone/engine/SabberStoneCore/src/Model/Entities/Character.cs
++++ b/fasterstone/engine/SabberStoneCore/src/Model/Entities/Character.cs
+@@ -798 +798 @@ namespace SabberStoneCore.Model.Entities
+-					_data[GameTag.ATK] = value;
++					LocalTags[GameTag.ATK] = value;
+@@ -821 +821 @@ namespace SabberStoneCore.Model.Entities
+-					_data[GameTag.HEALTH] = value;
++					LocalTags[GameTag.HEALTH] = value;
+@@ -857 +857 @@ namespace SabberStoneCore.Model.Entities
+-				_data[GameTag.DAMAGE] = value;
++				LocalTags[GameTag.DAMAGE] = value;
+@@ -887 +887 @@ namespace SabberStoneCore.Model.Entities
+-					_data[GameTag.HEALTH] = value;
++					LocalTags[GameTag.HEALTH] = value;
+@@ -889 +889 @@ namespace SabberStoneCore.Model.Entities
+-					_data[GameTag.DAMAGE] = 0;
++					LocalTags[GameTag.DAMAGE] = 0;
+@@ -1025 +1025 @@ namespace SabberStoneCore.Model.Entities
+-					_data[GameTag.TAUNT] = value ? 1 : 0;
++					LocalTags[GameTag.TAUNT] = value ? 1 : 0;
+diff --git a/fasterstone/engine/SabberStoneCore/src/Model/Entities/Enchantment.cs b/fasterstone/engine/SabberStoneCore/src/Model/Entities/Enchantment.cs
+index 3f8f2ee5be64d2ba1fb86fc3bcdc4985f99d4a41..3d0875f699c0f73cfe4f9c65c3519d6a2e7d8f65 100644
+--- a/fasterstone/engine/SabberStoneCore/src/Model/Entities/Enchantment.cs
++++ b/fasterstone/engine/SabberStoneCore/src/Model/Entities/Enchantment.cs
+@@ -29 +29,3 @@ namespace SabberStoneCore.Model.Entities
+-		private readonly EntityData _tags;
++		private EntityData _tags;
++		// 附魔原本不绑定 RuleGame，复制与重绑时点不变。
++		private EntityData LocalTags => EntityData.LocalTags(ref _tags, null);
+@@ -72 +74 @@ namespace SabberStoneCore.Model.Entities
+-			_tags = new EntityData(entityData: e._tags);
++			_tags = Game.CloningLazyDormant && Game.ForkSimulationTags ? e._tags.ForkTags() : new EntityData(entityData: e._tags);
+@@ -95 +97 @@ namespace SabberStoneCore.Model.Entities
+-				_tags[t] = value;
++				LocalTags[t] = value;
+@@ -385 +387 @@ namespace SabberStoneCore.Model.Entities
+-                || Actions.ShatterRules.IsInternalTag(t) || Actions.HandProgressRules.IsInternalTag(t) || Actions.PlayLockRules.IsPrivateTag(t)).ToArray()) _tags.Remove(tag);
++                || Actions.ShatterRules.IsInternalTag(t) || Actions.HandProgressRules.IsInternalTag(t) || Actions.PlayLockRules.IsPrivateTag(t)).ToArray()) LocalTags.Remove(tag);
+@@ -483 +485 @@ namespace SabberStoneCore.Model.Entities
+-			_tags.Clear();
++			LocalTags.Clear();
+@@ -523 +525 @@ namespace SabberStoneCore.Model.Entities
+-		public IDictionary<GameTag, int> NativeTags => _tags;
++		public IDictionary<GameTag, int> NativeTags => LocalTags;
+diff --git a/fasterstone/engine/SabberStoneCore/src/Model/Entities/Entity.cs b/fasterstone/engine/SabberStoneCore/src/Model/Entities/Entity.cs
+index 1ac5e81f795b552ea434c05b930888ab36a53911..5c23c2eff2d8706bee00b1f45fb471c0e66e0292 100644
+--- a/fasterstone/engine/SabberStoneCore/src/Model/Entities/Entity.cs
++++ b/fasterstone/engine/SabberStoneCore/src/Model/Entities/Entity.cs
+@@ -104 +104,2 @@ namespace SabberStoneCore.Model.Entities
+-		internal readonly EntityData _data;
++		internal EntityData _data;
++		internal EntityData LocalTags => EntityData.LocalTags(ref _data, Game);
+@@ -133 +134,9 @@ namespace SabberStoneCore.Model.Entities
+-		public Game Game { get; set; }
++		public Game Game
++		{
++			get;
++			set
++			{
++				if (field != null && _data != null) _ = LocalTags;
++				field = value;
++			}
++		}
+@@ -188 +197 @@ namespace SabberStoneCore.Model.Entities
+-		internal void BindRuleTags() => _data.BindRuleTags(Game);
++		internal void BindRuleTags() => LocalTags.BindRuleTags(Game);
+@@ -231 +240,2 @@ namespace SabberStoneCore.Model.Entities
+-			_data = new EntityData(entity._data);
++			bool fork = entity is IPlayable source && game?.CanForkTags(source) == true;
++			_data = fork ? entity._data.ForkTags() : new EntityData(entity._data);
+@@ -233 +243 @@ namespace SabberStoneCore.Model.Entities
+-			_data.RuleGame = game;
++			if (!fork) _data.RuleGame = game;
+@@ -307 +317 @@ namespace SabberStoneCore.Model.Entities
+-                    _data[t] = value;
++                    LocalTags[t] = value;
+@@ -338 +348 @@ namespace SabberStoneCore.Model.Entities
+-				_data[t] = value;
++				LocalTags[t] = value;
+@@ -364 +374 @@ namespace SabberStoneCore.Model.Entities
+-			_data.Reset();
++			LocalTags.Reset();
+@@ -660 +670 @@ namespace SabberStoneCore.Model.Entities
+-		public IDictionary<GameTag, int> NativeTags => _data;
++		public IDictionary<GameTag, int> NativeTags => LocalTags;
+diff --git a/fasterstone/engine/SabberStoneCore/src/Model/Entities/EntityData.cs b/fasterstone/engine/SabberStoneCore/src/Model/Entities/EntityData.cs
+index 5633f948e1992ce50426ae51ffa22bb629176bbe..133b0046aec9be5b4919df69d1bc67603a00feb5 100644
+--- a/fasterstone/engine/SabberStoneCore/src/Model/Entities/EntityData.cs
++++ b/fasterstone/engine/SabberStoneCore/src/Model/Entities/EntityData.cs
+@@ -42,0 +43,59 @@ namespace SabberStoneCore.Model.Entities
++		[NonSerialized] private volatile EntityData _fork;
++		[ThreadStatic] private static bool _reportedReuse;
++		[ThreadStatic] private static long _forkCalls, _forkHits, _forkLocal;
++
++		// 不共享调用者持有的字典。副本只在同一代标签值有效，且不反向引用父局。
++		internal EntityData ForkTags()
++		{
++			if (Game.CountTagForks)
++			{
++				if (_forkCalls > 0 && _forkCalls % 16384 == 0)
++					Console.Error.WriteLine($"TAG_FORK_PREFIX {_forkCalls} {_forkHits} {_forkLocal}");
++				_forkCalls++;
++			}
++			var frozen = _fork;
++			// 父局第一次构造可见观察时可以更新缓存，即使标签值没有写入。
++			if (frozen != null && (ReferenceEquals(frozen, this) ||
++				ReferenceEquals(frozen.CachedFairTags, CachedFairTags) &&
++				ReferenceEquals(frozen.CachedFairCard, CachedFairCard) &&
++				ReferenceEquals(frozen.CachedFairDefinition, CachedFairDefinition) &&
++				ReferenceEquals(frozen._sortedKeys, _sortedKeys) && ReferenceEquals(frozen._sortedValues, _sortedValues)))
++			{
++				if (Game.CountTagForks) _forkHits++;
++				if (!_reportedReuse)
++				{
++					_reportedReuse = true;
++					Console.Error.WriteLine("TAG_FORK_REUSE");
++				}
++				return frozen;
++			}
++			frozen = new EntityData(this);
++			frozen._fork = frozen;
++			_fork = frozen;
++			return frozen;
++		}
++
++		internal bool IsFrozenFork => ReferenceEquals(this, _fork);
++
++		internal static EntityData LocalTags(ref EntityData tags, Game owner)
++		{
++			var current = tags;
++			if (current.IsFrozenFork)
++			{
++				if (Game.CountTagForks) _forkLocal++;
++				tags = new EntityData(current) { RuleGame = owner, _fork = current };
++			}
++			return tags;
++		}
++
++		private void InvalidateFork()
++		{
++			if (_fork == null) return;
++			if (IsFrozenFork)
++			{
++				// 搜索可捕获模拟异常，须让逐帧对照也能发现绕过分离的写入。
++				Console.Error.WriteLine("TAG_FORK_WRITE");
++				throw new InvalidOperationException("TAG_FORK_WRITE");
++			}
++			_fork = null;
++		}
+@@ -47,0 +107 @@ namespace SabberStoneCore.Model.Entities
++			InvalidateFork();
+@@ -259,0 +320 @@ namespace SabberStoneCore.Model.Entities
++			InvalidateFork();
+@@ -292 +353,3 @@ namespace SabberStoneCore.Model.Entities
+-			if (_firstOverride != 0) Own();
++			if (_firstOverride == 0) return;
++			InvalidateFork();
++			Own();
+@@ -329,0 +393 @@ namespace SabberStoneCore.Model.Entities
++			InvalidateFork();
+@@ -400 +463,0 @@ namespace SabberStoneCore.Model.Entities
+-				_count++;
+@@ -401,0 +465 @@ namespace SabberStoneCore.Model.Entities
++				_count++;
+@@ -513,0 +578 @@ namespace SabberStoneCore.Model.Entities
++			InvalidateFork();
+@@ -676,0 +742 @@ namespace SabberStoneCore.Model.Entities
++			InvalidateFork();
+diff --git a/fasterstone/engine/SabberStoneCore/src/Model/Entities/Minion.cs b/fasterstone/engine/SabberStoneCore/src/Model/Entities/Minion.cs
+index 4a77fad77076cc8be8c79253fcdd64e085572d96..c2676fb4a947e8cc0de5b103323ddb35b42405b1 100644
+--- a/fasterstone/engine/SabberStoneCore/src/Model/Entities/Minion.cs
++++ b/fasterstone/engine/SabberStoneCore/src/Model/Entities/Minion.cs
+@@ -279 +279 @@ namespace SabberStoneCore.Model.Entities
+-            if (Card[GameTag.DORMANT] > 0) _data[GameTag.DORMANT] = 0;
++            if (Card[GameTag.DORMANT] > 0) LocalTags[GameTag.DORMANT] = 0;
+@@ -396 +396 @@ namespace SabberStoneCore.Model.Entities
+-                if (_data.Remove(tag) && _history && this[tag] != before)
++                if (LocalTags.Remove(tag) && _history && this[tag] != before)
+diff --git a/fasterstone/engine/SabberStoneCore/src/Model/Game.cs b/fasterstone/engine/SabberStoneCore/src/Model/Game.cs
+index bb89892ce706eae762dd41de60ea12e6a92c8691..4ff7cd16a847ae690cd53b7cb51ffe60378a7737 100644
+--- a/fasterstone/engine/SabberStoneCore/src/Model/Game.cs
++++ b/fasterstone/engine/SabberStoneCore/src/Model/Game.cs
+@@ -528,0 +529,2 @@ namespace SabberStoneCore.Model
++				ForkSimulationTags = TagForkEnabled && suppressPowerHistory && !derivedSeed.HasValue &&
++					!history && !logging && HistoryFacts.IsProjected;
+@@ -647,0 +650,6 @@ namespace SabberStoneCore.Model
++		internal static readonly bool CountTagForks = Environment.GetEnvironmentVariable("AUTOSTONE_FORK_TAGS") == "count";
++		internal static readonly bool TagForkEnabled = CountTagForks || Environment.GetEnvironmentVariable("AUTOSTONE_FORK_TAGS") == "1";
++		[NonSerialized] internal bool ForkSimulationTags;
++		internal bool CanForkTags(IPlayable source) => ForkSimulationTags &&
++			(CloningLazyDormant || source.Game != this && (uint)source.Id < (uint)IdEntityDic.Capacity &&
++				ReferenceEquals(source, IdEntityDic.RawAt(source.Id)));
+diff --git a/fasterstone/engine/SabberStoneCore/src/Model/Snapshots/SnapshotCodec.cs b/fasterstone/engine/SabberStoneCore/src/Model/Snapshots/SnapshotCodec.cs
+index 4d38162672342d5c6acc137b2d45b11dbcd13592..a9812b1ae0d59a4f764120e318b466327578cbe4 100644
+--- a/fasterstone/engine/SabberStoneCore/src/Model/Snapshots/SnapshotCodec.cs
++++ b/fasterstone/engine/SabberStoneCore/src/Model/Snapshots/SnapshotCodec.cs
+@@ -291,0 +292,3 @@ namespace SabberStoneCore.Model.Snapshots
++                // 也覆盖快照中由旧引用保留、已不在注册表中的实体。
++                if (value is Entity actor) _ = actor.LocalTags;
++                if (value is Enchantment attachment) _ = attachment.NativeTags;
+diff --git a/fasterstone/engine/SabberStoneCore/src/Tasks/SimpleTasks/TransformCopyTask.cs b/fasterstone/engine/SabberStoneCore/src/Tasks/SimpleTasks/TransformCopyTask.cs
+index c2c6f4ed6dc5c549ee5c5ac207852e6bc7c67542..cd051222b117b5af1a4f738eaa2138c0d5d7f108 100644
+--- a/fasterstone/engine/SabberStoneCore/src/Tasks/SimpleTasks/TransformCopyTask.cs
++++ b/fasterstone/engine/SabberStoneCore/src/Tasks/SimpleTasks/TransformCopyTask.cs
+@@ -74 +74 @@ namespace SabberStoneCore.Tasks.SimpleTasks
+-				EntityData sourceTags = minionSource._data;
++				EntityData sourceTags = minionSource.LocalTags;
+diff --git a/fasterstone/tests/engine-proof/LazyCloneProof.cs b/fasterstone/tests/engine-proof/LazyCloneProof.cs
+index 428a45f27245684db992c6e0302b190cc2ca8c34..8919b1863f512c74a6e42df81e1159a50bc29793 100644
+--- a/fasterstone/tests/engine-proof/LazyCloneProof.cs
++++ b/fasterstone/tests/engine-proof/LazyCloneProof.cs
+@@ -66,0 +67,84 @@ internal static class LazyCloneProof
++    [GroupProof("fork-tags")]
++    internal static void ForkTags()
++    {
++        static Game Branch(Game game) => game.CloneExact(history: false, suppressPowerHistory: true, lazyDormant: true);
++        static BotAction[] Legal(Game game) => game.CurrentPlayer.Options().Select(BotAction.From).ToArray();
++
++        var root = HistoryFactsProof.Fixture();
++        var player = root.CurrentPlayer;
++        var actor = Core2026Proof.Summon(player, "CS2_182");
++        int target = Core2026Proof.Summon(player, "CS2_231").Id;
++        int card = Entity.FromCard(player, Cards.FromId("CS2_231"), zone: player.HandZone).Id;
++        var attachment = Enchantment.GetInstance(player, player.Hero, actor, Cards.FromId("CS2_087e"));
++        const GameTag tag = GameTag.TAG_SCRIPT_DATA_NUM_2;
++        var retained = actor.NativeTags;
++        retained[tag] = 11;
++        attachment[tag] = 7;
++        Minion Actor(Game game) => (Minion)game.IdEntityDic[actor.Id];
++        Check(!Actor(Branch(root))._data.IsFrozenFork, "未投影的原局不能共享标签");
++        root.ProjectHistoryForFairView(player.PlayerId);
++        Check(!Actor(Lazy(root))._data.IsFrozenFork, "保留历史包时不能共享标签");
++        var left = Branch(root);
++        var right = Branch(root);
++        var a = Actor(left);
++        var b = Actor(right);
++        Check(!ReferenceEquals(a, b) && a.Game == left && b.Controller == right.CurrentPlayer, "实体和控制器须独立");
++        Check(a._data.IsFrozenFork == Game.TagForkEnabled &&
++            ReferenceEquals(a._data, b._data) == Game.TagForkEnabled, "子局标签开关未生效");
++        var handA = (Entity)left.IdEntityDic[card];
++        var handB = (Entity)right.IdEntityDic[card];
++        Check(!ReferenceEquals(handA, handB) && ReferenceEquals(handA._data, handB._data) == Game.TagForkEnabled,
++            "惰性手牌必须在本局物化");
++        retained[tag] = 12;
++        Check(a[tag] == 11 && b[tag] == 11 && Actor(Branch(root))[tag] == 12, "旧字典引用不能改写已分支的值");
++        var fx = (Enchantment)left.IdEntityDic[attachment.Id];
++        var other = (Enchantment)right.IdEntityDic[attachment.Id];
++        Check(fx.Target == a && other.Target == b && fx.Creator == left.CurrentPlayer.Hero, "附魔引用须逐局重绑");
++        fx[tag] = 8;
++        Check(fx[tag] == 8 && other[tag] == 7 && attachment[tag] == 7 &&
++            ((EntityData)fx.NativeTags).RuleGame == null, "附魔写入须隔离且不新增规则通知");
++        var saved = a.NativeTags;
++        uint stamp = left._mutationStamp;
++        saved[tag] = 21;
++        Check(ReferenceEquals(saved, a.NativeTags) && a._data.RuleGame == left && left._mutationStamp != stamp,
++            "公开字典须稳定并通知本局");
++        var old = Branch(left);
++        var visible = FairCard.For(a);
++        var observed = Branch(left);
++        saved[tag] = 22;
++        var latest = Branch(left);
++        Check(visible.Tags[tag] == 21 && FairCard.For(Actor(old)).Tags[tag] == 21 &&
++            FairCard.For(Actor(observed)).Tags[tag] == 21 && FairCard.For(Actor(latest)).Tags[tag] == 22,
++            "观察缓存构造前后、标签改写前后的快照须隔离");
++        Check(Actor(old)[tag] == 21 && Actor(latest)[tag] == 22 && b[tag] == 11 && retained[tag] == 12,
++            "原桶上的覆盖项改变必须分代");
++        b.AttackDamage += 1;
++        Check(b.GetNativeGameTag(GameTag.ATK) == b.AttackDamage && actor.AttackDamage == a.AttackDamage &&
++            b.AttackDamage != actor.AttackDamage, "角色直接写入隔离");
++
++        var control = root.CloneExact(history: false, suppressPowerHistory: true);
++        var test = Branch(root);
++        var trace = new List<SabberStoneCore.Model.Events.ResolutionObservation>();
++        var replay = new List<SabberStoneCore.Model.Events.ResolutionObservation>();
++        control.Resolution.Trace = trace.Add;
++        test.Resolution.Trace = replay.Add;
++        Check(Legal(control).SequenceEqual(Legal(test)), "首次合法动作顺序");
++        foreach (var game in new[] { control, test })
++        {
++            new SabberStoneCore.Tasks.SimpleTasks.TransformCopyTask().Process(game, game.CurrentPlayer, Actor(game),
++                game.IdEntityDic[target]);
++            Check(Actor(game).Card.Id == "CS2_231", "变形必须实际发生");
++            var play = game.CurrentPlayer.Options().First(t => t is PlayCardTask && t.Source.Id == card);
++            Check(game.Process(play), "子局出牌");
++        }
++        Check(trace.Count > 0 && trace.SequenceEqual(replay) && Legal(control).SequenceEqual(Legal(test)),
++            "结算事件及合法动作顺序");
++        Same(control, test, "变形及出牌");
++        var restored = Game.LoadSnapshot(test.SaveSnapshot());
++        Check(Legal(test).SequenceEqual(Legal(restored)), "快照恢复后合法动作顺序");
++        Same(test, restored, "标签快照");
++        Check(actor.Card.Id == "CS2_182" && Actor(old)[tag] == 21 && Actor(latest)[tag] == 22,
++            "变形、出牌或快照不应改变其他分支");
++        Console.WriteLine("TAG_FORK_OK " + (Game.TagForkEnabled ? "on" : "off"));
++    }
++
+diff --git a/native/compare_search.py b/native/compare_search.py
+index 195044c6f5ebd8edbb144d3ad9b3bd515569d5b1..34a19eed091cb8b87cc79ca507104d68e2ef361b 100644
+--- a/native/compare_search.py
++++ b/native/compare_search.py
+@@ -37 +37 @@ def reply(payload, vocab):
+-        if json.loads(payload[1:]) != {"op": "vocab", "slot": 0}:
++        if json.loads(payload[1:]) not in ({"op": "vocab", "slot": 0}, {"op": "vocab"}):
+@@ -97,0 +98 @@ def compare(reference, candidate, policy, first, seeds):
++                    "mull_draws=4", "plan_reuse=0", "include_privileged=1",
+@@ -99 +100,2 @@ def compare(reference, candidate, policy, first, seeds):
+-                    pass_fds=(fd,), env=dict(os.environ, AUTOSTONE_BENCH_CLIENT_CACHE="1")))
++                    pass_fds=(fd,), env=dict(os.environ, AUTOSTONE_BENCH_CLIENT_CACHE="1",
++                                             AUTOSTONE_FORK_TAGS="count" if label == "candidate" else "0")))
+@@ -122 +124 @@ def compare(reference, candidate, policy, first, seeds):
+-            subprocess.run([checker, plan, path], check=True)
++            subprocess.run([checker, plan, "--training", path], check=True)
