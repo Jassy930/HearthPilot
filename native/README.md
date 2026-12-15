@@ -236,7 +236,7 @@ HEARTHPILOT_DECK_GRAPHS=1 uv run --active python native/bench_policy_service.py 
 
 录图要求此前 8 批中至少 4 批的行数、牌库、对手公开出牌、实体、动作、去重后起始牌组数量和宽度都相同。只用实际请求预热。每批照常更新静态牌表表示、行索引和动态特征，保持原始尺寸。每服务最多 24 个图，牌表等宽度限制为 64，行数乘最大宽度累计不超过 65,536。此限制不直接等于显存上限。基准中的 `requested_deck_graphs` 表示请求开启，实际命中看 `graphs` 和 `measured.fallback`。真实搜索的形状可能很少重复，见[固定形状与实际形状的区别](../docs/experiments/perf.md#2026-12-15--多牌组固定形状的-cuda-图)。
 
-多牌组扁平动作头可以把重复动作计数和公开历史摘要移到原生服务端。导出器需支持 `--prepared`（`4c52492`），此选项会保留普通方法，另附预处理方法。服务默认关闭预处理。下面的 E1 示例用同一导出包在关闭和开启时对照。
+多牌组扁平动作头和动作查询头（`flat`、`query`）都能通过 `flat_v1` 把重复动作计数和公开历史摘要移到原生服务端。动作查询本身仍在模型中计算。`--prepared` 保留普通方法，另附预处理方法。服务默认关闭预处理。下面的 E1 示例用同一导出包在关闭和开启时对照。
 
 ```sh
 uv run --active python exp/export_native_policy.py "$ckpt" "$shard" "$out/recent" \

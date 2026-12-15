@@ -41,7 +41,7 @@ END_TURN = 5
 HAND_AGE = slice(84, 89)
 ACTION_FLAGS = ("HasTarget", "TargetIsOwnHero", "TargetIsEnemyHero", "IsMinionPlayWithBoard")
 HISTORY_MODES = ("full", "prev_turns", "none")
-ACTION_HEADS = ("v3", "flat", "hierarchical")
+ACTION_HEADS = ("v3", "flat", "hierarchical", "query")
 RESOURCE_ENCODERS = ("mean", "set", "cross")
 PUBLIC_HISTORIES = ("counts", "public_counts", "recent", "turns", "decay")
 CARD_INITS = ("stats", "lexical")
@@ -177,16 +177,16 @@ def warn_legacy_search():
 
 
 class Attention(nn.Module):
-    def __init__(self, config, cross=False, memory_width=None):
+    def __init__(self, config, cross=False, memory_width=None, query_width=None):
         super().__init__()
         d = config.d_model
         self.heads = config.n_heads
         self.dropout = config.dropout
         self.cross = cross
-        self.qkv = nn.Linear(d, (1 if cross else 3) * d)
+        self.qkv = nn.Linear(query_width or d, (1 if cross else 3) * d)
         if cross:
             self.kv = nn.Linear(memory_width or d, 2 * d)
-        self.out = nn.Linear(d, d)
+        self.out = nn.Linear(d, query_width or d)
 
     def forward(self, x, memory=None, mask=None, causal=False):
         def heads(t):
@@ -428,8 +428,12 @@ class AutoStoneNet(nn.Module):
             # 隔离新增模块的 CPU 随机流，保留 C 随后生成的随机语义表和训练随机状态。
             with torch.random.fork_rng(devices=[]):
                 torch.random.default_generator.manual_seed(torch.initial_seed() ^ 0xD2)
-                if c.action_head == "flat":
+                if c.action_head in ("flat", "query"):
                     self.pol_interaction = nn.Linear(3 * d, c.policy_hidden, bias=False)
+                    if c.action_head == "query":
+                        # 相同动作共享概率质量，不能对重复叶子独立丢弃注意力权重。
+                        self.pol_query_norm = nn.LayerNorm(c.policy_hidden)
+                        self.pol_query = Attention(replace(c, dropout=0.), cross=True, query_width=c.policy_hidden)
                 else:
                     self.pol_hierarchy = HierarchicalPolicy(d)
         if c.combat_bias:
@@ -640,9 +644,11 @@ class AutoStoneNet(nn.Module):
             source, target = pointer(src, src_id), pointer(tgt, tgt_id)
             action = self.pol_act(torch.cat((feature.to(state.dtype), source, target), dim=-1))
             plan_summary = state[:, -n_plan:].mean(1) if n_plan else cls
-            if self.config.action_head == "flat":
+            if self.config.action_head in ("flat", "query"):
                 interactions = torch.cat((source * target, source * cls[:, None], target * plan_summary[:, None]), -1)
                 action = action + self.pol_interaction(interactions)
+                if self.config.action_head == "query":
+                    action = action + self.pol_query(self.pol_query_norm(action), state, state_mask)
             summary = torch.cat((cls, plan_summary), dim=-1)
             context = summary.unsqueeze(1).expand(-1, action.shape[1], -1)
             action_context = self.pol_head1(torch.cat((context, action.relu()), dim=-1)).relu()

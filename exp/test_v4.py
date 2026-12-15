@@ -1,5 +1,6 @@
 import json
 import sys
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -15,6 +16,7 @@ import train_distill as distill
 
 
 VARIANTS = [dict(action_head="flat"), dict(action_head="hierarchical"),
+            dict(action_head="query", public_history="public_counts"),
             dict(action_head="flat", public_history="public_counts", combat_bias=True),
             dict(resource_encoder="set"), dict(resource_encoder="cross"),
             *(dict(public_history=mode) for mode in ("public_counts", "recent", "turns", "decay"))]
@@ -172,7 +174,7 @@ def test_hierarchy_normalizes_only_distinct_legal_children():
     torch.testing.assert_close(logp.exp(), torch.tensor([0., 1/8, 0., 1/8, 1/4, 1/2]))
 
 
-@pytest.mark.parametrize("head", ["flat", "hierarchical"])
+@pytest.mark.parametrize("head", ["flat", "hierarchical", "query"])
 def test_actions_are_ordered_masked_and_duplicates_share_mass(head):
     model = tiny(5, 42, True, action_head=head).eval()
     g = action_game()
@@ -191,15 +193,36 @@ def test_actions_are_ordered_masked_and_duplicates_share_mass(head):
     expected = logits[0].softmax(0)
     torch.testing.assert_close(torch.zeros_like(expected).scatter_add_(0, torch.tensor(order), actual), expected)
     scores[0, 4].backward()
-    head_weight = model.pol_interaction.weight if head == "flat" else model.pol_hierarchy.context.weight
+    head_weight = model.pol_hierarchy.context.weight if head == "hierarchical" else model.pol_interaction.weight
     assert head_weight.grad.abs().sum() > 0
     assert all(p.grad is None or torch.isfinite(p.grad).all() for p in model.parameters())
+    if head == "query":
+        assert model.pol_query.kv.weight.grad.abs().sum() > 0
+        assert model.pol_query.qkv.weight.grad.abs().sum() > 0
+        model.train()
+        train = model(batch)["policy_logits"][0]
+        assert train[4] == train[6]
     if head == "hierarchical":
         torch.testing.assert_close(logits[0].logsumexp(0), torch.tensor(0.))
         torch.testing.assert_close(scores[0].logsumexp(0), torch.tensor(0.))
         only = model({k: v[:, :2] if k.startswith("act_") else v
                       for k, v in inputs_for(g, model.config)[0].items()})["policy_logits"]
         torch.testing.assert_close(logits[0, 1], only[0, 1])
+
+
+def test_action_query_respects_padding_with_distinct_policy_width():
+    cfg = replace(tiny(5, 42, True, action_head="query").config, policy_hidden=11)
+    model = auto.AutoStoneNet(5, cfg).eval()
+    g = action_game()
+    tokens = g["Steps"][0]["State"]["Tokens"]
+    tokens.append(dict(tokens[0], Slot=1))
+    batch = inputs_for(g, cfg)[0]
+    batch["tok_mask"][:, -1] = False
+    expected = model(batch)
+    batch["tok_attrs"][:, -1] += 30
+    torch.testing.assert_close(model(batch), expected, atol=0, rtol=0)
+    batch["tok_mask"][:, -1] = True
+    assert not torch.equal(model(batch)["policy_logits"], expected["policy_logits"])
 
 
 @pytest.mark.parametrize("mode", ["set", "cross"])

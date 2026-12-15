@@ -29,12 +29,12 @@ def package(tmp_path, model, **options):
     return net, files
 
 
-@pytest.mark.parametrize(("mode", "task"), [
-    ("counts", None), ("public_counts", "opponent-public"), ("recent", "horizon"),
-    ("turns", "resources"), ("decay", "opponent-privileged")])
+@pytest.mark.parametrize(("mode", "task", "head"), [
+    ("counts", None, "flat"), ("public_counts", None, "query"), ("public_counts", "opponent-public", "flat"),
+    ("recent", "horizon", "flat"), ("turns", "resources", "flat"), ("decay", "opponent-privileged", "flat")])
 @torch.no_grad()
-def test_prepared_export_preserves_exact_outputs_after_reload(tmp_path, mode, task):
-    model = tiny(5, 42, True, action_head="flat", public_history=mode, aux_task=task, mask_hand_age=True).eval()
+def test_prepared_export_preserves_exact_outputs_after_reload(tmp_path, mode, task, head):
+    model = tiny(5, 42, True, action_head=head, public_history=mode, aux_task=task, mask_hand_age=True).eval()
     net, files = package(tmp_path, model, prepared=True)
     assert files["prepared"] == f"flat_v1 {mode}".encode()
     assert files["preprocess"].split()[1] == (b"deck_v1" if mode == "counts" else b"deck_v2")

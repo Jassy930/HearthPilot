@@ -312,7 +312,7 @@ def main():
         parser.error("--branch-lr-scale requires a positive multiplier with --init-v3 --student multideck")
     if args.init_v3 and (args.from_collector or args.evaluate or args.token_init or args.resource_encoder
                          or args.aux_task or args.action_head == "hierarchical"):
-        parser.error("--init-v3 supports only a base or deck student with the original or flat policy")
+        parser.error("--init-v3 supports only a base or deck student with a v3, flat or query policy")
     if args.student and args.out is None:
         parser.error("--student requires --out")
     if args.combat_bias and not args.evaluate and (args.student != "multideck" or args.action_head != "flat"

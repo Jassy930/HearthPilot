@@ -112,7 +112,8 @@ def export(checkpoint, rollout, out, *, device="cuda", expect_student=None, mask
     model, vocab = load_checkpoint(checkpoint, device, mask_hand_age=mask_hand_age)
     model.eval().requires_grad_(False)
     cfg = model.config
-    prepared = prepared and cfg.use_deck_context and cfg.action_head == "flat" and model.unknown_card_id_start is None
+    prepared = (prepared and cfg.use_deck_context and cfg.action_head in ("flat", "query")
+                and model.unknown_card_id_start is None)
     if expect_card_init is not None and (cfg.card_init or "none") != expect_card_init:
         raise ValueError(f"Expected card initialization {expect_card_init}, got {cfg.card_init}")
     if expect_action_head is not None and cfg.action_head != expect_action_head:

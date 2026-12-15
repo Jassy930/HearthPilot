@@ -13,14 +13,15 @@ from test_v4 import DECKS, inputs_for
 from transfer_v4 import initialize
 
 
-@pytest.mark.parametrize("mode", [None, "public_counts", "recent", "turns", "decay"])
-def test_transfer_preserves_public_policy_and_value_and_trains_new_branches(tmp_path, mode):
+@pytest.mark.parametrize("mode,head", [(None, "v3"), ("public_counts", "flat"), ("public_counts", "query"),
+                                       ("recent", "flat"), ("turns", "flat"), ("decay", "flat")])
+def test_transfer_preserves_public_policy_and_value_and_trains_new_branches(tmp_path, mode, head):
     old = auto.AutoStoneNet(5, replace(tiny(5, 13).config, use_omniscient_critic=True, mask_hand_age=True)).eval()
     old.sem_emb[1:].normal_()
     old.dense_mean.fill_(.3)
     path = tmp_path / "init.pt"
     auto.save_checkpoint(path, old, VOCAB)
-    options = dict(public_history=mode, action_head="flat") if mode else {}
+    options = dict(public_history=mode, action_head=head) if mode else {}
     student = initialize(path, VOCAB, 42, bool(mode), **options).eval()
     assert student.priv_critic is None and student.config.mask_hand_age
     inputs = inputs_for(game(), student.config)
@@ -32,6 +33,8 @@ def test_transfer_preserves_public_policy_and_value_and_trains_new_branches(tmp_
         assert student.history_norm.weight.grad.abs().sum() > 0
         assert student.event_counts.weight.grad.abs().sum() > 0
         assert student.pol_interaction.weight.grad.abs().sum() > 0
+        if head == "query":
+            assert student.pol_query.out.weight.grad.abs().sum() > 0
         if mode == "recent":
             assert student.public_events.output[-1].weight.grad.abs().sum() > 0
 
