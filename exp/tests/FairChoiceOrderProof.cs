@@ -1,5 +1,6 @@
 using System.Text.Json;
 using SabberStoneCore.Actions;
+using SabberStoneCore.EffectSystem;
 using SabberStoneCore.Enums;
 using SabberStoneCore.Model;
 using SabberStoneCore.Model.Entities;
@@ -35,6 +36,7 @@ internal static partial class TurnValueExperiment
         }
         Require(failures.Count == 0, "Hidden offer order changed " + string.Join(", ", failures));
         VerifyOfferTies();
+        VerifyWatfinDeckTies();
 
         static (string[] Raw, string[] Pairs, Dictionary<string, string> Rows) Run(int seat, string scenario,
             bool reverse, bool changeGifts = false)
@@ -224,6 +226,74 @@ internal static partial class TurnValueExperiment
         static string Display(IPlayable card) => card.Card.Id + "/" + card.Cost;
     }
 
+    private static void VerifyWatfinDeckTies()
+    {
+        foreach (int seat in new[] { 1, 2 })
+        foreach (string source in new[] { "EDR_856", "TLC_515", "CORE_DS1_184" })
+        foreach (string card in new[] { "CATA_897", "CORE_EX1_082" })
+        {
+            var a = Run(seat, source, card, false);
+            var b = Run(seat, source, card, true);
+            Require(a.SequenceEqual(b), $"{source}/{seat}/{card}: the shuffle changed a Watfin pick.");
+        }
+
+        static List<string> Run(int seat, string source, string card, bool reverse)
+        {
+            string[] list = ["JAIL_EVENT_100", "CATA_721", source, .. Enumerable.Repeat("CS2_182", seat), "CS2_029", card];
+            var game = FairFixture(CardClass.MAGE, list, seed: 41);
+            var trace = FairTrace(game);
+            if (seat == 2) FairMove(game, trace, t => t is EndTurnTask);
+            var owner = game.CurrentPlayer;
+            owner.BaseMana = 10;
+            void Play(string id) => FairMove(game, trace, t => t is PlayCardTask && t.Source.Card.Id == id);
+            void Choose(int id) => FairMove(game, trace, t => t is ChooseTask pick && pick.Choices.Contains(id));
+
+            // 分别只改变种族和名字。洗回后抽走火球，变体和原版同时留在牌库。
+            game.SetRandomSeed(card == "CATA_897" ? 3 : 5);
+            Play("JAIL_EVENT_100");
+            int variant = owner.Choice.Choices.Single(id => game.IdEntityDic[id].Card.Id == WatfinAnswer);
+            Choose(variant);
+            Play("CATA_721");
+            game.SetRandomSeed(reverse ? 3 : 5);
+            Choose(variant);
+            Require(owner.DeckZone.Count == 2 && (owner.DeckZone.TopCard.Id == variant) == reverse &&
+                owner.DeckZone.All(c => DiscoverRealRules.VisibleBase(c.Card).Id == card), "Watfin shuffle fixture changed.");
+            bool gifted = source == "EDR_856";
+            game.SetRandomSeed(gifted && reverse ? 204 : 29);
+            Play(source);
+            var root = SrbEncode(game, trace, seat).State;
+            var shown = root.Tokens.Where(t => t.Zone == 8).ToArray();
+            Require(shown.Length == 2 && shown.All(t => t.CardId == card && t.CompIds == null) &&
+                shown[0].Attrs.SequenceEqual(shown[1].Attrs), "Expected the same encoded name, cost and components.");
+            if (gifted)
+                foreach (int id in owner.Choice.Choices)
+                    Require(game.IdEntityDic[game.IdEntityDic[id][GameTag.DARK_GIFT_ENTITY]].Card.Id ==
+                        (id == variant ? "EDR_100t5" : "EDR_100t"), "Gift pair changed with the shuffle.");
+
+            var live = AutoChoiceTasks(Legal(game, trace.Steps.Count)).Cast<ChooseTask>().ToArray();
+            var copy = source == "CORE_DS1_184" ? game.CloneExact() : Game.LoadSnapshot(game.SaveSnapshot());
+            var state = FairChoiceTemplate(copy, seat, trace).Instantiate(3);
+            var tasks = AutoSearchTasks(state).Cast<ChooseTask>().ToArray();
+            var rows = new List<string> { JsonSerializer.Serialize(root, AutoJson) };
+            Require(tasks.Length == 2 && live.Length == 2, "Missing a tied offer.");
+            for (int i = 0; i < tasks.Length; i++)
+            {
+                int id = live[i].Choices.Single();
+                Require(tasks[i].Choices.Single() == id, "A projected pick moved away from its action.");
+                var branch = state.ApplyLegal(BotAction.From(tasks[i])).FingerprintGame;
+                var held = branch.CurrentPlayer.HandZone.Last();
+                var actual = game.CloneExact();
+                Apply(actual, ChooseTask.Pick(actual.CurrentPlayer, id));
+                Require(Describe(held) == Describe(actual.CurrentPlayer.HandZone.Last()), "A chosen variant or gift changed.");
+                rows.Add(Describe(held));
+            }
+            return rows;
+
+            static string Describe(IPlayable c) => c.Card.Name + "/" + string.Join(",", c.Card.Races) + "/" +
+                string.Join(",", DarkGifts.GiftsOf(c).Select(e => e.Card.Id));
+        }
+    }
+
     private static void VerifyOfferTies()
     {
         var opening = FairFixture(mulligan: true);
@@ -231,6 +301,20 @@ internal static partial class TurnValueExperiment
         Require(masks.OfType<ChooseTask>().Any(t => t.Choices.Count == 0) &&
             masks.OfType<ChooseTask>().Any(t => t.Choices.Count > 1) && AutoChoiceTasks(masks).SequenceEqual(masks),
             "Mulligan subsets must stay in engine order.");
+        // 通用赠礼接口允许同名的两个实物。已有留选或其他执行者不能借用这一次的配对。
+        var game = FairFixture();
+        var owner = game.CurrentPlayer;
+        var cards = owner.DeckZone.Take(2).ToArray();
+        game.SetRandomSeed(29);
+        new EffectContext(game, owner.Id, owner.Hero.Id).DiscoverEntitiesWithDarkGift(cards);
+        var ids = owner.Choice.Choices;
+        Require(ids.Select(id => game.IdEntityDic[game.IdEntityDic[id][GameTag.DARK_GIFT_ENTITY]].Card.Id)
+                .SequenceEqual(new[] { "EDR_100t5", "EDR_100t" }) &&
+            FairChoiceOrder.For(owner).SequenceEqual(ids.AsEnumerable().Reverse()) &&
+            FairChoiceOrder.Order(game, ids).SequenceEqual(ids) &&
+            FairChoiceOrder.Order(game, ids, owner.Hero.Id).SequenceEqual(ids),
+            "Only the current executor's gifts may break an otherwise identical tie.");
+
         foreach (int seat in new[] { 1, 2 })
         foreach (string source in new[] { "TLC_521", "JAIL_303", "JAIL_851" })
         foreach (string change in new[] { "private", "rush", "potion" })

@@ -22,17 +22,18 @@ internal static class FairChoiceOrder
         if (choice?.ChoiceType != ChoiceType.GENERAL || choice.Choices.Count < 2 || IsDredge(player)) return null;
         var game = player.Game;
         game.IdEntityDic.TryGetValue(choice.SourceId, out var source);
-        if (source?.Card.Id == "EDR_102t")
+        bool gifted = source?.Card.Id == "EDR_102t";
+        if (gifted)
             game.IdEntityDic.TryGetValue(source[GameTag.CREATOR], out source);
         // 对手牌库的复制和旧版发现只生成新卡，不带原实体链接。
         if (source?.Card.Id is not ("EDR_528" or "ICC_415" or "UNG_029" or "BOT_435" or "CFM_605" or "TRL_339")
             && !choice.Choices.Any(id => game.IdEntityDic.RawAt(id) is { } card &&
                 (card.Zone?.Type == Zone.DECK || card[DiscoverRealRules.BoundEntity] != 0))) return null;
-        return Order(game, choice.Choices);
+        return Order(game, choice.Choices, gifted ? choice.SourceId : 0);
     }
 
     // 同名副本可能有不同的展示身材、费用和关键词。完全相同也保留每个选项和原任务号。
-    internal static List<int> Order(Game game, IEnumerable<int> ids) =>
+    internal static List<int> Order(Game game, IEnumerable<int> ids, int giftSource = 0) =>
         ids.Select(id => game.IdEntityDic.RawAt(id))
             .OrderBy(c => (c as Character)?.AttackDamage ?? c.Card.ATK)
             .ThenBy(c => DiscoverRealRules.VisibleBase(c.Card)?.Id, StringComparer.Ordinal)
@@ -43,6 +44,12 @@ internal static class FairChoiceOrder
             .ThenBy(c => Part(c, GameTag.MODULAR_ENTITY_PART_2))
             .ThenBy(c => Part(c, AssembleRules.FirstHalf))
             .ThenBy(c => Part(c, AssembleRules.SecondHalf))
+            // Watfin 洗回后可能和原版一起展示，差别只在可见名称或种族。
+            .ThenBy(c => c.Card.Name, StringComparer.Ordinal)
+            .ThenBy(c => string.Join(",", c.Card.Races), StringComparer.Ordinal)
+            // 只比较本次发现的赠礼牌面，不能用上次选择留下的链接或实体号。
+            .ThenBy(c => giftSource != 0 && game.IdEntityDic.TryGetValue(c[GameTag.DARK_GIFT_ENTITY], out var gift)
+                && gift[GameTag.CREATOR] == giftSource ? gift.Card.Id : null, StringComparer.Ordinal)
             .Select(c => c.Id).ToList();
 
     // 与 Zone 8 的组件栏一致。这里只使用已展示的部件定义，不跟随代理或脚本里的实体引用。
