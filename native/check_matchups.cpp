@@ -1,6 +1,10 @@
 #include <simdjson.h>
+#include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdint>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <set>
 #include <vector>
@@ -15,7 +19,7 @@ static void require(bool ok, const char* message) {
 struct Check {
     int64_t first, groups;
     vector<pair<string_view, string_view>> pairs;
-    vector<bool> seen;
+    vector<int8_t> winners;
     set<string_view> primary, opponent;
     size_t games = 0, mirrors = 0, steps = 0, searched = 0, zero = 0;
     uint64_t search_visits = 0;
@@ -40,18 +44,25 @@ struct Check {
             pairs.emplace_back(deck(0), deck(1));
         }
         require(!pairs.empty() && pairs.size() <= uint64_t(INT32_MAX - first) + 1, "Invalid seed range");
-        seen.resize(2 * groups * pairs.size());
+        winners.resize(2 * groups * pairs.size(), -1);
     }
 
-    void game(element g) {
-        int64_t seed = g["Seed"].get_int64(), seat = g["Seat"].get_int64(), group = g["GroupId"].get_int64();
+    void game(element g, int round) {
+        int64_t seed = g["Seed"].get_int64(), seat = g["Seat"].get_int64();
+        int64_t group = round < 0 ? g["GroupId"].get_int64().value() : round;
+        uint64_t winner = g["Winner"].get_uint64();
         require(seed >= first && uint64_t(seed - first) < pairs.size() && seat >= 1 && seat <= 2 &&
-                group >= 0 && group < groups && g["Winner"].get_uint64().value() <= 2, "Invalid game");
+                group >= 0 && group < groups && winner <= 2, "Invalid game");
         size_t index = ((seed - first) * 2 + seat - 1) * groups + group;
-        require(!seen[index], "Duplicate game");
-        seen[index] = true;
+        require(winners[index] == -1, "Duplicate game");
+        winners[index] = static_cast<int8_t>(winner);
         auto [a, b] = pairs[seed - first];
         require(g["Primary"].get_string().value() == a && g["Opponent"].get_string().value() == b, "Wrong decks");
+        ++games;
+        if (round >= 0) {
+            require(g["Turns"].get_uint64().value() > 0 && g["Steps"].is_uint64(), "Invalid duel summary");
+            return;
+        }
         primary.insert(a);
         opponent.insert(b);
         mirrors += a == b;
@@ -78,12 +89,62 @@ struct Check {
             } else ++zero;
         }
         require(seats == 3, "Missing two-sided search");
-        ++games;
     }
 
-    void finish() {
-        if (games != seen.size()) throw invalid_argument("Expected " + to_string(seen.size()) +
+    void report_rounds(int begin, int end) const {
+        const int per_seed = 2 * (end - begin);
+        const size_t total = per_seed * pairs.size();
+        array<size_t, 5> histogram{};
+        size_t draws = 0, wins[2]{};
+        for (size_t i = 0; i < pairs.size(); ++i) {
+            int won = 0;
+            for (int seat = 1; seat <= 2; ++seat) {
+                for (int r = begin; r < end; ++r) {
+                    // Seat 始终指向排表第一副牌，第二轮由基线持有。
+                    int candidate = r == 0 ? seat : 3 - seat;
+                    int winner = winners[(2 * i + seat - 1) * 2 + r];
+                    draws += winner == 0;
+                    if (winner == candidate) {
+                        ++wins[candidate - 1];
+                        ++won;
+                    }
+                }
+            }
+            ++histogram[won];
+        }
+        size_t won = wins[0] + wins[1];
+        double rate = double(won) / total;
+        cout << "{\"games\":" << total << ",\"wins\":" << won << ",\"losses\":" << total - won - draws
+             << ",\"draws\":" << draws << ",\"first_wins\":" << wins[0] << ",\"second_wins\":" << wins[1]
+             << ",\"winrate\":" << rate << ",\"seed_win_histogram\":[";
+        double squares = 0;
+        for (int i = 0; i <= per_seed; ++i) {
+            cout << (i ? "," : "") << histogram[i];
+            double difference = double(i) / per_seed - rate;
+            squares += histogram[i] * difference * difference;
+        }
+        cout << "],\"seed_wr_ci95\":[";
+        if (pairs.size() > 1) {
+            // 同一排表种子下两种座次、两种持牌方式共用一个独立样本。
+            double half = 1.959963984540054 * sqrt(squares / (pairs.size() - 1) / pairs.size());
+            cout << max(0., rate - half) << ',' << min(1., rate + half);
+        } else cout << "null,null";
+        cout << "]}";
+    }
+
+    void finish(bool duel) {
+        if (games != winners.size()) throw invalid_argument("Expected " + to_string(winners.size()) +
                                                        " games, got " + to_string(games));
+        if (duel) {
+            cout << setprecision(17) << "{\"paired_seeds\":" << pairs.size() << ",\"primary\":";
+            report_rounds(0, 1);
+            cout << ",\"opponent\":";
+            report_rounds(1, 2);
+            cout << ",\"combined\":";
+            report_rounds(0, 2);
+            cout << "}\n";
+            return;
+        }
         set<string_view> decks = primary, archetypes;
         decks.insert(opponent.begin(), opponent.end());
         for (auto label : decks) archetypes.insert(label.substr(0, label.rfind(" #")));
@@ -98,7 +159,13 @@ struct Check {
 
 int main(int argc, char** argv) try {
     int groups = 1;
-    if (argc >= 4 && string_view(argv[argc - 2]) == "--group-k") {
+    bool duel = argc >= 3 && string_view(argv[2]) == "--duel";
+    int split = argc;
+    if (duel) {
+        groups = 2;
+        split = find(argv + 3, argv + argc, string_view("--swap")) - argv;
+        require(split > 3 && split < argc - 1, "Usage: check_matchups PLAN.json --duel PRIMARY... --swap OPPONENT...");
+    } else if (argc >= 4 && string_view(argv[argc - 2]) == "--group-k") {
         string_view value = argv[argc - 1];
         require(value.size() == 1 && value[0] >= '1' && value[0] <= '8', "Expected group_k in 1..8");
         groups = value[0] - '0';
@@ -109,20 +176,23 @@ int main(int argc, char** argv) try {
     simdjson::dom::parser plan, rows;
     Check check(plan.load(argv[1]).value(), groups);
     string line;
-    for (int i = 2; i < argc; ++i) {
+    set<string_view> inputs;
+    for (int i = duel ? 3 : 2; i < argc; ++i) {
+        if (i == split) continue;
+        if (duel) require(inputs.insert(argv[i]).second, "Repeated duel file");
         ifstream input(argv[i]);
         size_t number = 0;
         try {
             while (getline(input, line)) {
                 if (++number == 1 && line.starts_with("\xef\xbb\xbf")) line.erase(0, 3);
-                check.game(rows.parse(line).value());
+                check.game(rows.parse(line).value(), duel ? int(i > split) : -1);
             }
             require(input.eof() && !input.bad(), "Read error");
         } catch (const exception& e) {
             throw runtime_error(string(argv[i]) + ":" + to_string(number) + ": " + e.what());
         }
     }
-    check.finish();
+    check.finish(duel);
     return 0;
 } catch (const exception& e) {
     cerr << e.what() << '\n';

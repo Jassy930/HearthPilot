@@ -202,6 +202,27 @@ uv run --active python exp/train_autostone.py exit --init checkpoints/hearthpilo
 
 ## 独立评测
 
+### 用两套已导出的权重评测
+
+在仓库根目录运行。第一份权重是待评测的候选，第二份是基线。输出目录必须是新目录。其余参数与采样相同，使用未参与训练的新种子。
+
+```sh
+bash native/sample.sh --duel candidate.pt r12a.pt data/compare-8800000 100 8800000 512 12 4
+```
+
+脚本启动两个本机 C++ 推理服务。每个种子抽取一对牌组。第一轮由候选持第一副牌，第二轮由基线持第一副牌，两轮各交换一次先后手。上例 512 个种子共 2,048 局。使用 Gumbel K16，可能当回合获胜时提高到 K64，`lethal_ms=0`、`mull_draws=4`、`plan_reuse=1`。评测允许复用回合计划，输出对战摘要。评测数据不送入训练，不统计为完整轨迹的采样吞吐。
+
+`duel.json` 的 `primary`、`opponent` 和 `combined` 分别是候选持第一副、第二副和两轮合并的结果。三个结果都按候选视角统计。和局进入总局数，不计胜。合并区间以每个种子的四局胜率为一个独立样本，用样本均值加减 1.96 倍标准误计算。只有一个种子时不报告区间。`seed_win_histogram[i]` 表示候选赢了 i 局的种子数。
+
+可直接用 C++ 重新核对同一排表的两组分片。检查器会拒绝缺局、重复局、错误的种子、座次或牌组、对战报错和错误的摘要格式。原始日志的 `Seat` 始终指排表第一副牌，手动检查时也要按轮次换算。
+
+```sh
+run=data/compare-8800000
+native/build/check_matchups "$run/plan.json" --duel "$run"/primary-*.jsonl --swap "$run"/opponent-*.jsonl
+```
+
+### 手动评测一轮
+
 保留 R12a 服务。在采样终端导出候选权重，并在独立端口启动候选服务。使用未参与训练的种子。核对 `paired_seeds` 等于排表种子数、`games` 和 `valid` 均为两倍种子数。看 `seed_wr_ci95` 时每对先后手只算一个独立样本。
 
 ```sh

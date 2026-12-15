@@ -43,6 +43,51 @@ class CheckMatchups(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Invalid match plan"):
             check(self.plan, map(json.dumps, self.games), 2)
 
+    def test_native_duels(self):
+        binary = Path(__file__).resolve().parents[1] / "native/build/check_matchups"
+        if not binary.exists():
+            self.skipTest("make -C native build/check_matchups")
+        with tempfile.TemporaryDirectory() as tmp:
+            plan, a, b, c = (Path(tmp) / name for name in ("plan.json", "a.jsonl", "b.jsonl", "c.jsonl"))
+            plan.write_text(json.dumps(self.plan))
+
+            def duels(winners):
+                return [dict(row, Steps=12, Turns=5, Winner=w) for row, w in zip(self.games[::2], winners)]
+
+            def write(path, rows):
+                path.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8-sig")
+
+            def run(*paths):
+                return subprocess.run([binary, plan, "--duel", *paths], capture_output=True, text=True)
+
+            primary = duels([1, 1, 2, 1])
+            opponent = duels([2, 0, 1, 2])
+            write(a, primary[:2])
+            write(b, primary[2:])
+            write(c, reversed(opponent))
+            stats = json.loads(run(b, a, "--swap", c).stdout)
+            self.assertEqual(stats["paired_seeds"], 2)
+            self.assertEqual(stats["primary"]["first_wins"], 1)
+            self.assertEqual(stats["opponent"]["second_wins"], 1)
+            both = stats["combined"]
+            self.assertEqual((both["games"], both["wins"], both["losses"], both["draws"]), (8, 2, 5, 1))
+            self.assertEqual(both["winrate"], .25)
+            self.assertEqual(both["seed_win_histogram"], [1, 0, 1, 0, 0])
+            self.assertEqual(both["seed_wr_ci95"][0], 0.)
+            self.assertAlmostEqual(both["seed_wr_ci95"][1], .25 + 1.95996398454 * .25)
+            for paths in ((a, b), (a, b, "--swap"), (a, b, "--swap", b, a)):
+                self.assertNotEqual(run(*paths).returncode, 0)
+            for rows in (opponent[:-1], opponent + opponent[:1], [dict(opponent[0], Winner=-1), *opponent[1:]],
+                         [dict(opponent[0], Primary="A"), *opponent[1:]], [dict(opponent[0], Turns=0), *opponent[1:]],
+                         [dict(opponent[0], Steps=[]), *opponent[1:]]):
+                write(c, rows)
+                result = run(a, b, "--swap", c)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(result.stdout)
+            plan.write_text(json.dumps(dict(self.plan, Pairs=self.plan["Pairs"][:1])))
+            write(c, opponent[:2])
+            self.assertEqual(json.loads(run(a, "--swap", c).stdout)["combined"]["seed_wr_ci95"], [None, None])
+
     def test_native(self):
         binary = Path(__file__).resolve().parents[1] / "native/build/check_matchups"
         if not binary.exists():

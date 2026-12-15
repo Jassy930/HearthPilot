@@ -1,12 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if (( $# < 5 || $# > 7 )); then
+baseline=
+if [[ ${1-} == --duel ]] && (( $# >= 7 && $# <= 9 )); then
+    policy=$(realpath -e -- "$2")
+    baseline=$(realpath -e -- "$3")
+    shift 3
+elif [[ ${1-} != --duel ]] && (( $# >= 5 && $# <= 7 )); then
+    policy=$(realpath -e -- "$1")
+    shift
+else
     echo "用法：bash native/sample.sh POLICY.pt 新目录 TOP 起始种子 种子数 [进程数] [每进程并发]" >&2
+    echo "评测：bash native/sample.sh --duel 候选.pt 基线.pt 新目录 TOP 起始种子 种子数 [进程数] [每进程并发]" >&2
     exit 2
 fi
-policy=$(realpath -e -- "$1")
-run=$(realpath -m -- "$2")
-top=$3 first=$4 seeds=$5 shards=${6:-8} workers=${7:-6}
+run=$(realpath -m -- "$1")
+top=$2 first=$3 seeds=$4 shards=${5:-8} workers=${6:-6}
 for n in "$shards" "$workers"; do
     [[ $n =~ ^[1-9][0-9]*$ ]] || { echo "进程数和并发数必须为正整数" >&2; exit 2; }
 done
@@ -27,33 +35,50 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 export OMP_NUM_THREADS=1 AUTOSTONE_BENCH_CLIENT_CACHE=1
-"$bin/policy_server" "$policy" > "$run/server.log" 2>&1 &
-server=$!
-while [[ ! -s "$run/server.log" ]] || ! grep -q '^READY ' "$run/server.log"; do
-    kill -0 "$server" 2>/dev/null || { cat "$run/server.log" >&2; exit 1; }
-    sleep 0.1
-done
-port=$(awk '/^READY / {print $2; exit}' "$run/server.log")
-rollout=("$engine" autostone-rollout model="gpu:127.0.0.1:$port/0" opp_model=self
-         search_mode=gumbel rollout_k=16 group_k=1)
-"${rollout[@]}" decks=exp/standard-decks-v3722.json first=6809998 seeds=1 workers=2 \
-    out="$run/warm.jsonl" > "$run/warm.log" 2>&1 || { tail "$run/warm.log" >&2; exit 1; }
+start_server() {
+    local log=$2 server
+    "$bin/policy_server" "$1" > "$log" 2>&1 &
+    server=$!
+    while ! grep -q '^READY ' "$log" 2>/dev/null; do
+        kill -0 "$server" 2>/dev/null || { cat "$log" >&2; exit 1; }
+        sleep 0.1
+    done
+    port=$(awk '/^READY / {print $2; exit}' "$log")
+}
 
 sample() {
-    local i start end pids=()
+    local prefix=$1 i start end pids=()
+    shift
     for ((i=0; i<shards; i++)); do
         # 按种子切片，交换座次的两局始终放在同一个文件。
         start=$((i * seeds / shards))
         end=$(((i + 1) * seeds / shards))
-        "${rollout[@]}" matchups="$run/plan.json" first="$((first + start))" seeds="$((end - start))" \
-            workers="$workers" out="$run/rollout-$i.jsonl" > "$run/rollout-$i.log" 2>&1 &
+        "$engine" "$@" matchups="$run/plan.json" first="$((first + start))" seeds="$((end - start))" \
+            workers="$workers" out="$run/$prefix-$i.jsonl" > "$run/$prefix-$i.log" 2>&1 &
         pids+=("$!")
     done
     for i in "${!pids[@]}"; do
-        wait "${pids[i]}" || { tail "$run/rollout-$i.log" >&2; return 1; }
+        wait "${pids[i]}" || { tail "$run/$prefix-$i.log" >&2; return 1; }
     done
 }
+
+start_server "$policy" "$run/server.log"
+model="gpu:127.0.0.1:$port/0"
+if [[ -n $baseline ]]; then
+    start_server "$baseline" "$run/baseline.log"
+    other="gpu:127.0.0.1:$port/0"
+    duel=(autostone-duel search_mode=gumbel rollout_k=16 lethal_k=64 lethal_ms=0 mull_draws=4 plan_reuse=1)
+    sample primary "${duel[@]}" model="$model" opp_model="$other"
+    sample opponent "${duel[@]}" model="$other" opp_model="$model"
+    report=$("$bin/check_matchups" "$run/plan.json" --duel "$run"/primary-*.jsonl --swap "$run"/opponent-*.jsonl)
+    printf '%s\n' "$report" | tee "$run/duel.json"
+    exit
+fi
+
+rollout=(autostone-rollout model="$model" opp_model=self search_mode=gumbel rollout_k=16 group_k=1)
+"$engine" "${rollout[@]}" decks=exp/standard-decks-v3722.json first=6809998 seeds=1 workers=2 \
+    out="$run/warm.jsonl" > "$run/warm.log" 2>&1 || { tail "$run/warm.log" >&2; exit 1; }
 TIMEFORMAT=%3R
-{ time sample; } 2> "$run/elapsed" || { cat "$run/elapsed" >&2; exit 1; }
+{ time sample rollout "${rollout[@]}"; } 2> "$run/elapsed" || { cat "$run/elapsed" >&2; exit 1; }
 "$bin/check_matchups" "$run/plan.json" "$run"/rollout-*.jsonl | tee "$run/checked.json"
 echo "采样耗时 $(cat "$run/elapsed") 秒，结果保存在 $run"

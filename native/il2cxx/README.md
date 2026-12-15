@@ -29,3 +29,11 @@ bash native/sample.sh /path/to/r12a.pt sample-8100000 100 8100000 2048 8 9
 ```
 
 示例从 HSGuru 37.2.2 前 100 套独立抽取双方牌组，2,048 个种子互换座次共 4,096 局，使用 8 个进程、每进程 9 路并发。用 `10` 替换 `100` 可只抽前十。输出目录必须是新目录。仅使用通过校验的 `rollout-*.jsonl`，核对同目录下的 `checked.json`。测速复跑的数据不要重复送训。
+
+## 比较两个模型
+
+```sh
+bash native/sample.sh --duel /path/to/candidate.pt /path/to/r12a.pt compare-8800000 100 8800000 512 12 4
+```
+
+上例在同一排表上交换先后手和牌组归属，512 个种子共 2,048 局。先传候选，再传基线。`compare-8800000/duel.json` 中的 `combined` 汇总候选胜率和以种子为单位的 95% 区间。该模式只写评测摘要，不产生训练轨迹。
