@@ -80,8 +80,10 @@ class ModuleProbe:
         for name, (net, ids, _) in models.items():
             if name != "full" and (ids != vocab or net.config.use_deck_context):
                 raise ValueError("Expected V3 controls with the same vocabulary")
-        if "base" in models and not same_features(model, models["base"][0]):
-            raise ValueError("Different V3 baseline preprocessing")
+        if "base" in models:
+            base = models["base"][0]
+            if base.config.action_head != "v3" or not same_features(model, base):
+                raise ValueError("Expected t-base with the original V3 action head and matching preprocessing")
         probe.prepare_public_models(models, device)
         self.nets = variants(model)
         if mask_main_embeddings:

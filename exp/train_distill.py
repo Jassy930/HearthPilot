@@ -331,7 +331,7 @@ def main():
     parser.add_argument("--search-change-weight", type=float, default=1.,
                         help="搜索目标首选与采样器先验不同时的策略损失权重，按批内权重和归一化")
     parser.add_argument("--branch-lr-scale", type=float, default=1.,
-                        help="从 V3 迁移到多牌组模型时，新增参数相对主干的学习率倍数")
+                        help="V3 迁移新增分支的学习率倍数，base + flat 仅缩放动作交互投影")
     parser.add_argument("--token-init", choices=("attributes", "positions", "both"),
                         help="仅随机学生初始化。属性投影权重乘 4、位置向量乘 0.25，或两者同时使用。默认保持原样。")
     parser.add_argument("--v4-size", choices=auto.V4_SIZES,
@@ -376,9 +376,10 @@ def main():
     if args.freeze_count_weights and (not args.init_v3 or args.student != "multideck"
                                       or args.public_history != "public_counts"):
         parser.error("--freeze-count-weights requires --init-v3 --student multideck --public-history public_counts")
-    if args.branch_lr_scale != 1 and (not args.init_v3 or args.student != "multideck"
+    base_flat = args.student == "base" and args.action_head == "flat" and args.init_v3 is not None
+    if args.branch_lr_scale != 1 and (not args.init_v3 or (args.student != "multideck" and not base_flat)
                                       or args.branch_lr_scale <= 0 or not math.isfinite(args.lr * args.branch_lr_scale)):
-        parser.error("--branch-lr-scale requires a positive multiplier with --init-v3 --student multideck")
+        parser.error("--branch-lr-scale requires a positive multiplier with --init-v3 and a deck or flat student")
     if args.init_v3 and (args.from_collector or args.evaluate or args.token_init or args.resource_encoder
                          or args.aux_task or args.action_head == "hierarchical"):
         parser.error("--init-v3 supports only a base or deck student with a v3, flat or query policy")
@@ -409,9 +410,9 @@ def main():
         parser.error("--card-init cannot use transferred weights or privileged supervision")
     if args.aux_weight is not None and not args.aux_task:
         parser.error("--aux-weight requires --aux-task")
-    if (args.action_head or args.resource_encoder or args.public_history or args.aux_task) and (
+    if ((args.action_head and not base_flat) or args.resource_encoder or args.public_history or args.aux_task) and (
             args.from_collector or args.student == "base"):
-        parser.error("Specify the model variant only for a new multideck student or evaluation")
+        parser.error("These variants require a new multideck student except --init-v3 --student base --action-head flat")
     if args.save_every < 1 or (args.max_updates is not None and args.max_updates < 1):
         parser.error("Expected positive update limits")
     if args.batch_games < 1 or args.epochs < 1 or not math.isfinite(args.lr) or args.lr <= 0:
