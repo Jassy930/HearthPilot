@@ -1,5 +1,6 @@
 using System.Text.Json;
 using SabberStoneCore.Actions;
+using SabberStoneCore.Config;
 using SabberStoneCore.EffectSystem;
 using SabberStoneCore.Enums;
 using SabberStoneCore.Model;
@@ -36,6 +37,7 @@ internal static partial class TurnValueExperiment
         }
         Require(failures.Count == 0, "Hidden offer order changed " + string.Join(", ", failures));
         VerifyOfferTies();
+        VerifyWatfinHandTies();
         VerifyWatfinDeckTies();
         VerifyWatfinReshuffle();
         VerifyQueuedDiscover();
@@ -226,6 +228,68 @@ internal static partial class TurnValueExperiment
         }
 
         static string Display(IPlayable card) => card.Card.Id + "/" + card.Cost;
+    }
+
+    private static void VerifyWatfinHandTies()
+    {
+        foreach (int seat in new[] { 1, 2 })
+        foreach (string source in new[] { "JAIL_303", "JAIL_851" })
+        foreach (var (card, seed, attr) in new[] { ("TLC_101", 30, 2), ("FIR_958", 24, 3) })
+        {
+            Require(Run(false).SequenceEqual(Run(true)), $"{source}/{seat}/{card}: hand order changed the search inputs.");
+
+            List<string> Run(bool reverse)
+            {
+                // 只交换牧师起手与第三回合抽到的牌，原版分别在 Watfin 变体前后入手。
+                var priest = new List<string> { "JAIL_EVENT_100", "CORE_EX1_010", card, "CORE_EX1_010", "CORE_CS2_189" };
+                if (seat == 1) priest.Add("CORE_CS2_189");
+                priest.Add("CORE_EX1_509");
+                if (reverse) (priest[2], priest[^1]) = (priest[^1], priest[2]);
+                priest.Add("TIME_429");
+                var warlock = new List<string> { source, "CORE_GVG_114", "CORE_EX1_010", "CORE_EX1_010", "CORE_CS2_189",
+                    "CORE_CS2_189", "CORE_EX1_509", "CORE_EX1_509", "CORE_EX1_011", "CORE_EX1_011" };
+                var game = new Game(new GameConfig {
+                    Player1HeroClass = seat == 1 ? CardClass.WARLOCK : CardClass.PRIEST,
+                    Player2HeroClass = seat == 2 ? CardClass.WARLOCK : CardClass.PRIEST,
+                    Player1Deck = (seat == 1 ? warlock : priest).Select(Cards.FromId).ToList(),
+                    Player2Deck = (seat == 2 ? warlock : priest).Select(Cards.FromId).ToList(),
+                    FormatType = FormatType.FT_STANDARD, RandomSeed = 41, StartPlayer = 1, Shuffle = false,
+                    DrawWithRandom = false, SkipMulligan = true, History = true, Logging = false
+                });
+                game.StartGame();
+                var trace = FairTrace(game);
+                void Play(string id) => FairMove(game, trace, t => t is PlayCardTask && t.Source.Card.Id == id &&
+                    (id != "CORE_CS2_189" || t.Target == game.CurrentPlayer.Opponent.Hero));
+                void End() => FairMove(game, trace, t => t is EndTurnTask);
+                if (seat == 1) { End(); Play("GAME_005"); Play("CORE_CS2_189"); }
+                Play("CORE_EX1_010"); End(); End();
+                game.SetRandomSeed(seed);
+                Play("JAIL_EVENT_100");
+                FairMove(game, trace, t => t is ChooseTask c && game.IdEntityDic[c.Choices.Single()].Card.Id == WatfinAnswer);
+                End(); End();
+                Play("CORE_EX1_010"); Play("CORE_CS2_189"); Play("CORE_EX1_509");
+                End(); End();
+                Play("TIME_429"); End();
+                Play(source);
+
+                var raw = game.CurrentPlayer.Choice.Choices;
+                var (state, history) = SrbEncode(game, trace, seat);
+                var shown = state.Tokens.Where(t => t.Zone == 8).ToArray();
+                Require(raw.Count == 2 && game.IdEntityDic[raw[reverse ? 0 : 1]].Card.Id == WatfinAnswer &&
+                    shown.Length == 2 && shown.All(t => t.CardId == card) && shown[0].Attrs[attr] < shown[1].Attrs[attr] &&
+                    shown[0].Attrs.Where((_, i) => i != attr).SequenceEqual(shown[1].Attrs.Where((_, i) => i != attr)),
+                    $"{source}/{seat}/{card}: tied bodies must be ordered by displayed base stats.");
+                var legal = Legal(game, trace.Steps.Count);
+                var picks = AutoChoiceTasks(legal).Cast<ChooseTask>().Select(t => t.Choices.Single()).ToArray();
+                var copy = FairChoiceTemplate(Game.LoadSnapshot(game.SaveSnapshot()), seat, trace).Instantiate(3);
+                Require(picks.SequenceEqual(reverse ? raw.AsEnumerable().Reverse() : raw) &&
+                    AutoSearchTasks(copy).Cast<ChooseTask>().Select(t => t.Choices.Single()).SequenceEqual(picks),
+                    "A projected action moved away from its displayed variant.");
+                var rows = new List<string> { JsonSerializer.Serialize(state, AutoJson), JsonSerializer.Serialize(history, AutoJson) };
+                RecordChoiceSearch(game, trace, legal, rows);
+                return rows;
+            }
+        }
     }
 
     private static void VerifyWatfinDeckTies()
