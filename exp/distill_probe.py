@@ -203,12 +203,21 @@ class DistillProbe:
                     metrics["values"][label] = value_metrics(values["outcome"][take], values[name, "logit"][take])
             results[name] = metrics
         students = [name for name in self.models if name != "collector"]
+        complex_rows = strata["actions_8_plus"]
+        # 子集里的种子可能不连续，不能把没有复杂决策的局算入聚类数。
+        complex_seeds, complex_cluster = np.unique(data["seed"][complex_rows], return_inverse=True)
         for name in students:
             reference = self.references.get(name, students[0])
             if name != reference:
-                results[name]["delta_kl_vs_" + reference] = paired_gain(data[name, "kl"] - data[reference, "kl"], cluster)
+                delta = data[name, "kl"] - data[reference, "kl"]
+                diff = paired_gain(delta, cluster)
+                for key in ("type", "source", "target", "branch"):
+                    diff[key] = paired_gain(data[name, key] - data[reference, key], cluster)
+                if len(complex_seeds):
+                    diff["actions_8_plus"] = paired_gain(delta[complex_rows], complex_cluster)
+                results[name]["delta_kl_vs_" + reference] = diff
         report = dict(mask_hand_age=self.strict, games=self.games, seeds=len(self.seeds), rows=len(n),
-                      target_entropy=float(data["entropy"].mean()), models=results)
+                      actions_8_plus_seeds=len(complex_seeds), target_entropy=float(data["entropy"].mean()), models=results)
         if self.single_win:
             report["single_win"] = self.single_win.report(data)
         return report

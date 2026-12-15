@@ -40,14 +40,22 @@ def rows(report, segmented=False):
             for name in ("opening", "decision", "eot"):
                 for k in ("rows", "decisive", "auc", "brier", "log_loss", "ece"):
                     row[f"{name}_{k}"] = m["values"][name].get(k)
-            row.update(reference=None, delta=None, ci95_low=None, ci95_high=None)
-            for k, diff in m.items():
-                if k.startswith("delta_kl_vs_"):
-                    ref = k.removeprefix("delta_kl_vs_")
-                    if not math.isclose(diff["mean"], m["kl"] - data["models"][ref]["kl"], abs_tol=1e-10):
-                        raise ValueError(f"{key}: wrong paired KL reference")
-                    lo, hi = diff["ci95"] or (None, None)
-                    row.update(reference=ref, delta=diff["mean"], ci95_low=lo, ci95_high=hi)
+            ref, diff = next(((k.removeprefix("delta_kl_vs_"), v) for k, v in m.items()
+                              if k.startswith("delta_kl_vs_")), (None, {}))
+            row.update(reference=ref, actions_8_plus_seeds=data.get("actions_8_plus_seeds"))
+            for metric in ("kl", *POLICY[3:], "actions_8_plus"):
+                prefix = "" if metric == "kl" else metric + "_"
+                part = diff if metric == "kl" else diff.get(metric, {})
+                if part:
+                    parent = data["models"][ref]
+                    if metric == "actions_8_plus":
+                        expected = segments[metric]["kl"] - parent["segments"][metric]["kl"]
+                    else:
+                        expected = m[metric] - parent[metric]
+                    if not math.isclose(part["mean"], expected, abs_tol=1e-10):
+                        raise ValueError(f"{key}: wrong paired KL reference for {metric}")
+                row[prefix + "delta"] = part.get("mean")
+                row[prefix + "ci95_low"], row[prefix + "ci95_high"] = part.get("ci95") or (None, None)
             yield row
 
 

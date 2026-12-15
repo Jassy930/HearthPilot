@@ -76,7 +76,11 @@ def test_single_pass_can_pair_each_student_with_its_parent():
     scores = probe.report()["models"]
     for model, base in (("C", "collector"), ("D", "C"), ("E", "D")):
         delta = scores[model]["kl"] - scores[base]["kl"]
-        assert scores[model]["delta_kl_vs_" + base]["ci95"] == pytest.approx([delta, delta])
+        diff = scores[model]["delta_kl_vs_" + base]
+        assert diff["ci95"] == pytest.approx([delta, delta])
+        for key in ("type", "source", "target", "branch"):
+            part = scores[model][key] - scores[base][key]
+            assert diff[key]["ci95"] == pytest.approx([part, part])
     assert "delta_kl_vs_C" not in scores["E"]
     for refs in ([("E", "E")], [("E", "X")], [("X", "C")], [("collector", "C")], [("E", "D"), ("E", "C")]):
         with pytest.raises(ValueError, match="paired KL"):
@@ -102,6 +106,30 @@ def test_public_tables_keep_splits_paired_deltas_and_empty_buckets():
     data["models"]["B"]["segments"]["actions_2"]["rows"] += 1
     with pytest.raises(ValueError, match="incomplete partition"):
         list(rows(report))
+
+
+def test_complex_kl_uses_only_seeds_with_complex_decisions():
+    models = {name: (tiny(5, i).eval(), VOCAB, {}) for i, name in enumerate(("collector", "C", "D"))}
+    pool = {k: SimpleNamespace(hero_class="MAGE") for k in ("mine", "other")}
+    probe = DistillProbe(models, pool, mask_hand_age=True)
+    for seed in (10, 20, 30):
+        for seat in (1, 2):
+            g = dict(game(), Seed=seed, Seat=seat)
+            if seed == 30:
+                step = g["Steps"][0]
+                for key in ("Actions", "SearchVisits", "SearchQ"):
+                    step[key] *= 4
+            probe.add(g)
+    result = probe.report()
+    table = list(rows({"validation": result}))
+    assert table[-1]["actions_8_plus_rows"] == 2
+    assert table[-1]["actions_8_plus_seeds"] == 1
+    assert table[-1]["actions_8_plus_ci95_low"] is None
+    assert table[-1]["actions_8_plus_delta"] == pytest.approx(
+        table[-1]["actions_8_plus_kl"] - table[-2]["actions_8_plus_kl"])
+    result["models"]["D"]["delta_kl_vs_C"]["source"]["mean"] += .5
+    with pytest.raises(ValueError, match="source"):
+        list(rows({"validation": result}))
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
