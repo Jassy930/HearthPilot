@@ -7,29 +7,34 @@ using SabberStoneCore.Tasks.PlayerTasks;
 
 internal static partial class TurnValueExperiment
 {
-    private static void VerifyOddMap()
+    private static void VerifyRetainedMaps()
     {
         foreach (int seat in new[] { 1, 2 })
+        foreach (string map in new[] { "TLC_824", "TLC_464" })
         {
-            var game = FairFixture(CardClass.HUNTER, seed: 41);
+            bool odd = map == "TLC_824";
+            var game = FairFixture(odd ? CardClass.HUNTER : CardClass.SHAMAN, seed: 41);
             var trace = FairTrace(game);
             if (seat == 2) FairMove(game, trace, t => t is EndTurnTask);
             var owner = game.CurrentPlayer;
             owner.BaseMana = 10;
-            var source = Add(owner, "TLC_824", Zone.HAND);
+            var source = Add(owner, map, Zone.HAND);
             FairMove(game, trace, t => t.Source == source);
             var offers = owner.Choice.Choices.Select(id => game.IdEntityDic[id]).ToArray();
             var chosen = offers.OrderBy(c => c.Cost).First();
             var rejected = offers.Where(c => c != chosen).Select(c => c.Card.Id).ToArray();
             FairMove(game, trace, t => t is ChooseTask task && task.Choices.Contains(chosen.Id));
             var duplicate = Add(owner, chosen.Card.Id, Zone.HAND);
-            var marker = owner.AppliedEnchantments.Single(e => e.Card.Id == "TLC_824e");
+            var marker = owner.AppliedEnchantments.Single(e => e.Card.Id == map + "e");
             var other = FairChoiceTemplate(game, 3 - seat, trace).Instantiate(3).FingerprintGame;
-            Require(!PayloadRules.Entries(other.IdEntityDic[marker.Id]).Any(),
-                "The opposite seat received private choices from Odd Map.");
+            var hidden = other.IdEntityDic[marker.Id];
+            Require(!PayloadRules.Entries(hidden).Any() && hidden[DiscoverRealRules.WatchedEntity] == 0 &&
+                hidden[DiscoverRealRules.RetainedFirst] == 0 && hidden[DiscoverRealRules.RetainedSecond] == 0 &&
+                !other.CurrentPlayer.SetasideZone.Any(c => rejected.Contains(c.Card.Id)),
+                $"{map}: the opposite seat received private choices.");
             var state = FairChoiceTemplate(Game.LoadSnapshot(game.SaveSnapshot()), seat, trace).Instantiate(3);
             Require(state.Facts.Own.Hand.Single(state.Facts.IsBoundHand).EntityId == chosen.Id,
-                "Odd Map did not distinguish the selected copy from its duplicate.");
+                $"{map}: did not distinguish the selected copy from its duplicate.");
             foreach (var card in new[] { duplicate, chosen })
             {
                 var live = game.CloneExact();
@@ -39,19 +44,26 @@ internal static partial class TurnValueExperiment
                 Require(Offers(live).SequenceEqual(card == chosen ? rejected : Array.Empty<string>()) &&
                     Offers(result).SequenceEqual(Offers(live)) &&
                     (result.CurrentPlayer.AppliedEnchantments?.Any(e => e.Id == marker.Id) == true) == (card == duplicate),
-                    "Odd Map must retain only the rejected offers and watch the exact card.");
+                    $"{map}: must retain only the rejected offers and watch the exact card.");
                 if (card == duplicate) continue;
                 var choices = AutoSearchTasks(branch).OfType<ChooseTask>().ToArray();
-                Require(choices.Length == 2, "Missing Odd Map follow-up actions.");
+                Require(choices.Length == 2, $"{map}: missing follow-up actions.");
                 foreach (var task in choices)
                 {
+                    string pick = result.IdEntityDic[task.Choices.Single()].Card.Id;
+                    var actual = live.CloneExact();
+                    var player = actual.CurrentPlayer;
+                    Apply(actual, ChooseTask.Pick(player, player.Choice.Choices.Single(i => actual.IdEntityDic[i].Card.Id == pick)));
                     var bonus = branch.ApplyLegal(BotAction.From(task)).FingerprintGame.CurrentPlayer;
-                    Require(bonus.HandZone.Last().Card.Id == result.IdEntityDic[task.Choices.Single()].Card.Id &&
-                        bonus.Choice == null, "Odd Map did not deliver the selected bonus.");
+                    Require(bonus.HandZone.Last().Card.Id == pick && bonus.Choice == null &&
+                        bonus.HandZone.Select(c => c.Card.Id).SequenceEqual(player.HandZone.Select(c => c.Card.Id)),
+                        $"{map}: did not deliver the selected bonus.");
                 }
             }
-            Require(PayloadRules.Entries(marker).Length == 3 && chosen.Zone == owner.HandZone,
-                "A branch consumed a live Odd Map offer.");
+            Require(chosen.Zone == owner.HandZone && (odd ? PayloadRules.Entries(marker).Length == 3 :
+                new[] { marker[DiscoverRealRules.RetainedFirst], marker[DiscoverRealRules.RetainedSecond] }
+                    .Select(id => game.IdEntityDic[id].Card.Id).SequenceEqual(rejected)),
+                $"{map}: a branch consumed a live offer.");
         }
 
         static IEnumerable<string> Offers(Game game) =>

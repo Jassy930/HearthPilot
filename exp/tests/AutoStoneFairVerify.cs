@@ -24,7 +24,7 @@ internal static partial class TurnValueExperiment
         VerifyOwnDeckProxies();
         VerifySavedOffers();
         VerifyUnderbellySlots();
-        VerifyOddMap();
+        VerifyRetainedMaps();
         FairStoredComponents();
         FairWatfinOffers();
         FairAyaCoins();
