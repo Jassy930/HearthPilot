@@ -39,6 +39,7 @@ def curves(runs):
 
     initial = histories[reference][0]
     split = {k: initial[k] for k in ("train_games", "val_games", "holdout_games")}
+    show_holdout = split["holdout_games"] and not any(s.get("defer_holdout") for s, _ in runs.values())
     batch = baseline["batch_games"]
     per_epoch = math.ceil(split["train_games"] / batch)
     common = sorted(set.intersection(*(set(h) for h in histories.values())))
@@ -49,7 +50,7 @@ def curves(runs):
         start = max(0, (epoch - 1) * per_epoch)
         full = step % per_epoch == 0
         scopes = ["val"] if full else ["probe"]
-        if full and split["holdout_games"]:
+        if full and show_holdout:
             scopes.append("holdout")
         base = histories[reference][step]
         n = base.get("search_policy_steps", 0)

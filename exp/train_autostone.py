@@ -171,6 +171,13 @@ def add_hand_age_option(parser):
                         help="在归一化前清零对手手牌年龄五列。已启用的检查点始终保留此设置。")
 
 
+def add_holdout_options(parser):
+    parser.add_argument("--holdout-seeds", type=Path, help="留出种子 JSON 数组，两座位均排除在更新和选模之外")
+    # 未开启时不改变既有离线 ExIt 断点的参数集合。
+    parser.add_argument("--defer-holdout", action="store_true", default=argparse.SUPPRESS,
+                        help="仅报告留出局数。单一采样策略可在锁定模型后用 train_distill.py --evaluate 计分")
+
+
 def warn_legacy_search():
     print("已屏蔽手牌年龄并重算采样策略和根价值。旧轨迹的搜索分数、访问量、选择和结果仍可能受原输入影响。",
           file=sys.stderr)
@@ -3397,9 +3404,12 @@ def train_exit_offline(args):
             metrics.update({f"{phase}_{key}": value for phase, data in (("pre", pre), ("post", post))
                             for key, value in data.items()})
             if holdout:
-                unseen = validate_own_games(model, init_policy, holdout, vocab, args, prior_models=prior_models)
                 metrics.update(holdout_games=len(holdout))
-                metrics.update({key.replace("val_", "holdout_", 1): value for key, value in unseen.items()})
+                if getattr(args, "defer_holdout", False):
+                    metrics["defer_holdout"] = True
+                else:
+                    unseen = validate_own_games(model, init_policy, holdout, vocab, args, prior_models=prior_models)
+                    metrics.update({key.replace("val_", "holdout_", 1): value for key, value in unseen.items()})
             if "val_aux_list_loss" in post:
                 metrics.update(val_aux_list_loss=post["val_aux_list_loss"], val_aux_pair_acc=post["val_aux_pair_acc"])
             if args.delta_turn_normalize:
@@ -3741,7 +3751,7 @@ def main():
             offline.add_argument("--offline-pairs", type=parse_offline_pair, nargs="+", default=[],
                                  metavar="DIR=PRIOR_CKPT",
                                  help="Train jointly from saved rollout shards and their collector checkpoints.")
-            online.add_argument("--holdout-seeds", type=Path, help="JSON seed list excluded from updates and model selection.")
+            add_holdout_options(online)
             online.add_argument("--data-index", type=Path, help="Use an existing distill_data.py index with --offline-dirs.")
             online.add_argument("--save-every", type=int, default=0, help="离线 ExIt 每 N 批保存恢复点，默认关闭")
             online.add_argument("--resume", action="store_true", help="从输出目录的离线 ExIt 恢复点接续训练")
@@ -3831,6 +3841,8 @@ def main():
                 parser.error("--data-index requires an existing index and --offline-dirs")
             if args.holdout_seeds and not (args.offline_dirs or args.offline_pairs):
                 parser.error("--holdout-seeds requires --offline-dirs or --offline-pairs")
+            if getattr(args, "defer_holdout", False) and not args.holdout_seeds:
+                parser.error("--defer-holdout requires --holdout-seeds")
             if args.dry_run_target_kl and not (args.offline_dirs or args.offline_pairs):
                 parser.error("--dry-run-target-kl requires --offline-dirs or --offline-pairs")
             for name in ("delta-w-adv", "exit-vf-weight", "eot-hist-consist-coef", "value-anchor-weight"):

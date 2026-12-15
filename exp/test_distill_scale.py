@@ -1,6 +1,8 @@
-"""扩展训练只改变读取成本，兼容教师与独立打包应产生同一目标。"""
+"""复用公开输入和推迟留出计分均不应改变训练目标与权重。"""
 
 from dataclasses import replace
+import json
+import sys
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -8,6 +10,9 @@ import pytest
 import torch
 
 import train_autostone as auto
+import train_distill as distill
+from distill_curve import curves, read_run
+from distill_data import prepare_data
 from test_distill_resume import tiny
 from test_train_distill import VOCAB
 from test_train_hand_age import sample
@@ -49,3 +54,65 @@ def test_single_collector_reuses_only_equivalent_public_inputs(case):
         return auto.search_policy_target(out, inputs[0], targets, targets["has_search_q"], args)
 
     torch.testing.assert_close(target(actual), target(expected), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("mode", ["exit", "distill"])
+def test_deferred_games_do_not_reach_training_or_validation(tmp_path, mode, capsys):
+    ckpt, index, held = (tmp_path / f for f in ("teacher.pt", "data.pt", "held.json"))
+    model = tiny(5, 43, mask_hand_age=True)
+    model.dense_mean.fill_(.75)
+    auto.save_checkpoint(ckpt, model, VOCAB)
+    held.write_text("[2, 20]")
+    with (tmp_path / "rollout-0.jsonl").open("w") as stream:
+        for seed in (1, 2, 3, 5, 10, 20):
+            for seat in (1, 2):
+                g = dict(sample(1.), Seed=seed, Seat=seat)
+                g["Steps"][0]["State"]["Dense128"][0] = seed
+                print(json.dumps(g), file=stream)
+    data = SimpleNamespace(offline_dirs=[tmp_path], data_index=index, holdout_seeds=held, evaluate=None)
+    train, val, test, _ = prepare_data(data, model)
+    assert [[e.seed for e in part] for part in (train, val, test)] == [[1, 1, 3, 3, 5, 5], [10, 10], [2, 2, 20, 20]]
+    assert model.dense_mean[0] == 3.
+    common = ["--device", "cpu", "--seed", "42", "--batch-games", "4", "--mask-hand-age",
+              "--offline-dirs", str(tmp_path), "--holdout-seeds", str(held), "--data-index", str(index)]
+    teacher = ["--collector", str(ckpt)]
+
+    def fit(name, *options):
+        if mode == "exit":
+            argv = ["exit", "--init", str(ckpt), "--update-epochs", "1", "--no-omniscient-critic"]
+        else:
+            argv = [*teacher, "--student", "base", "--epochs", "2"]
+        with (patch.object(sys, "argv", ["train", *argv, *common, "--out", str(tmp_path / name), *options]),
+              patch.object(distill, "random_model", tiny)):
+            (auto if mode == "exit" else distill).main()
+
+    fit("control")
+    original = auto.load_indexed_games
+
+    def masked(entries):
+        assert not any(entry.seed in (2, 20) for entry in entries)
+        return original(entries)
+
+    with patch.object(auto, "load_indexed_games", masked):
+        if mode == "exit":
+            fit("blind", "--defer-holdout")
+        else:
+            fit("blind", "--defer-holdout", "--max-updates", "1")
+            with pytest.raises(ValueError, match="Resume requires"):
+                fit("blind", "--resume")
+            fit("blind", "--defer-holdout", "--resume", "--save-every", "3")
+            result = curves({k: read_run(tmp_path / k) for k in ("control", "blind")})
+            assert all("holdout" not in row for p in result["points"] for row in p["models"].values())
+    ref, actual = (auto.load_checkpoint(tmp_path / k / "final.pt", "cpu")[0] for k in ("control", "blind"))
+    assert actual.dense_mean[0] == (.75 if mode == "exit" else 3.)
+    torch.testing.assert_close(ref.state_dict(), actual.state_dict(), rtol=0, atol=0)
+    log = "exit-log.jsonl" if mode == "exit" else "metrics.jsonl"
+    for row in (tmp_path / "blind" / log).read_text().splitlines():
+        metrics = json.loads(row)
+        assert metrics["defer_holdout"] and metrics["holdout_games"] == 4
+        assert {k for k in metrics if k.startswith("holdout_")} == {"holdout_games"}
+    capsys.readouterr()
+    with patch.object(sys, "argv", ["test", *teacher, *common, "--evaluate", str(tmp_path / "blind/final.pt")]):
+        distill.main()
+    expected = json.loads((tmp_path / "control" / log).read_text().splitlines()[-1])
+    assert json.loads(capsys.readouterr().out)["holdout_policy_kl"] == expected["holdout_policy_kl"]

@@ -139,6 +139,9 @@ def run(args):
     if collector.config.use_deck_context and not model.config.use_deck_context:
         raise ValueError("A deck-conditioned collector requires starting decks for target reconstruction")
     args.public_collector = collector.config.public_history != "counts"
+    defer_holdout = getattr(args, "defer_holdout", False)
+    if defer_holdout:
+        init["defer_holdout"] = True
     if model.config.use_deck_context:
         from multideck import load_decks
         args.decks = load_decks(args.offline_dirs, vocab)
@@ -150,7 +153,7 @@ def run(args):
 
     def full_validation():
         metrics = validate(val)
-        if holdout:
+        if holdout and not defer_holdout:
             metrics.update(validate(holdout, "holdout"))
         return metrics
 
@@ -299,7 +302,7 @@ def main():
     parser.add_argument("--aux-task", choices=distill_aux.TASKS, help="单项训练辅助任务，评估时仅核对")
     parser.add_argument("--aux-weight", type=float, help="训练辅助损失权重，默认 0.1，评估时仅核对")
     parser.add_argument("--data-index", type=Path, help="两种学生共用的分片偏移、切分与训练集归一化统计")
-    parser.add_argument("--holdout-seeds", type=Path, help="近似牌组留出种子 JSON 数组，两座位均隔离")
+    auto.add_holdout_options(parser)
     parser.add_argument("--resume", action="store_true", help="从输出目录的 resume.pt 继续相同训练")
     parser.add_argument("--save-every", type=int, default=500, help="保存进度并抽查验证集前128局的更新间隔")
     parser.add_argument("--max-updates", type=int, help="本次最多更新次数，不改变总预算或学习率曲线")
@@ -334,6 +337,8 @@ def main():
         parser.error("--combat-bias requires a random multideck student with --action-head flat")
     if args.workers < 0:
         parser.error("--workers must be non-negative")
+    if getattr(args, "defer_holdout", False) and not args.holdout_seeds:
+        parser.error("--defer-holdout requires --holdout-seeds")
     if args.match_c_init and (args.student == "multideck" or args.from_collector or getattr(args, "init_v3", None)):
         parser.error("--match-c-init requires a randomly initialized base student or a matching checkpoint")
     if args.from_collector and args.student != "multideck":
