@@ -121,14 +121,16 @@ def check(checkpoint, policy, rollout, out, device, port):
         (out / f"{name}.expected").write_bytes(frame(reply))
         if port:
             with socket.create_connection(("127.0.0.1", port), timeout=60) as sock, sock.makefile("rb") as stream:
-                sock.sendall(frame(payload))
-                actual = read_frame(stream)
-            if not actual or actual[0] != 0:
-                raise RuntimeError(f"{name} rejected: {actual!r}")
-            if actual != reply:
-                first = next((i for i, (a, b) in enumerate(zip(actual, reply)) if a != b),
-                             min(len(actual), len(reply)))
-                raise AssertionError(f"{name} first different payload byte {first}")
+                # 同一批再发一次，覆盖服务复用起始牌组表示的路径。
+                for attempt in range(2):
+                    sock.sendall(frame(payload))
+                    actual = read_frame(stream)
+                    if not actual or actual[0] != 0:
+                        raise RuntimeError(f"{name} rejected: {actual!r}")
+                    if actual != reply:
+                        first = next((i for i, (a, b) in enumerate(zip(actual, reply)) if a != b),
+                                     min(len(actual), len(reply)))
+                        raise AssertionError(f"{name} attempt {attempt + 1} first different payload byte {first}")
         print(f"{name} rows={len(expected)} decks={len(encoded[0])} bytes={len(payload)} OK")
 
 
