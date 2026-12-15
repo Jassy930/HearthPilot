@@ -230,7 +230,7 @@ def read_selected(directory, plan, selected, *, partial=False):
         raise ValueError(f"Missing games in {directory}")
 
 
-def run(args, probe_type=Probe):
+def run(args, probe_type=None):
     held = read_holdout(args.holdout_seeds)
     decks, plans, seeds = {}, {}, set()
     for path in args.offline_dirs:
@@ -242,9 +242,12 @@ def run(args, probe_type=Probe):
     if held - seeds:
         raise ValueError("Missing held-out seeds")
     models = load_models(args.model, decks)
-    probes = dict(validation=probe_type(models))
+    def create():
+        return Probe(models) if probe_type is None else probe_type(models, decks)
+
+    probes = dict(validation=create())
     if held:
-        probes["holdout"] = probe_type(models)
+        probes["holdout"] = create()
     for directory, plan in plans.items():
         selected = {}
         for name in probes:

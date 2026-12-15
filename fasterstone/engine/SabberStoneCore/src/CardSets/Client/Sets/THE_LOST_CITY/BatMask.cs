@@ -18,7 +18,7 @@ namespace SabberStoneCore.CardSets.Client.Sets
             card.SetPlayRequirements(new Dictionary<PlayReq,int> {
                 { PlayReq.REQ_TARGET_TO_PLAY,0 }, { PlayReq.REQ_MINION_TARGET,0 }, { PlayReq.REQ_FRIENDLY_TARGET,0 }
             });
-            card.AddTargetingPredicate(t => !Entity.IsLegendary(t));
+            card.AddTargetingPredicate(t => !Entity.IsLegendary(t) || t.Game.OfflinePools?.Replay370 == true);
             card.Power = new Power { PowerTask = new CustomTask((g,c,s,t,stack) => {
                 if (!(t is Minion minion) || minion.Zone != c.BoardZone) return;
                 Generic.AddEnchantmentBlock(g,Cards.FromId("DINO_402e"),(IPlayable)s,minion);

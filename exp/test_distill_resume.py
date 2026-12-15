@@ -115,7 +115,7 @@ class ResumeTests(unittest.TestCase):
             self.assertTrue(index.is_file())
             with patch.object(auto, "set_dense_stats", side_effect=AssertionError("unexpected rescan")):
                 fit("full", "multideck")
-                fit("part", "multideck", "--max-updates", "1")
+                fit("part", "multideck", "--workers", "2", "--max-updates", "1")
                 self.assertFalse((root / "part/final.pt").exists())
                 with self.assertRaisesRegex(ValueError, "Resume requires"):
                     fit("part", "base", "--resume")

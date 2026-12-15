@@ -38,19 +38,9 @@ internal static partial class TurnValueExperiment
         Dictionary<int, int> handEnterTurn,
         HashSet<int> mulliganKeptIds,
         IEnumerable<string> played,
-        BrainOptions brain,
-        AutoTemporalHistory? history = null)
+        BrainOptions brain)
     {
         var t = new double[12];
-        ComputeTemporalBase(t, game, ownCtrl, oppCtrl, handEnterTurn, mulliganKeptIds, played, brain, history);
-        return t;
-    }
-
-    private static void ComputeTemporalBase(Span<double> t, Game game,
-        SabberStoneCore.Model.Entities.Controller ownCtrl, SabberStoneCore.Model.Entities.Controller oppCtrl,
-        Dictionary<int, int> handEnterTurn, HashSet<int> mulliganKeptIds, IEnumerable<string> played,
-        BrainOptions brain, AutoTemporalHistory? history = null)
-    {
         var oppHand = oppCtrl.HandZone;
         int oppHeld2 = 0, oppHeld4 = 0, oppMull = 0, oppMaxAge = 0, oppSumAge = 0;
         for (int i = 0; i < oppHand.Count; i++)
@@ -69,7 +59,15 @@ internal static partial class TurnValueExperiment
         t[2] = oppMull / 4.0;
         t[3] = Math.Min(20, oppMaxAge) / 20.0;
         t[4] = oppHand.Count > 0 ? Math.Min(20.0, (double)oppSumAge / oppHand.Count) / 20.0 : 0.0;
+        FillPublicPlays(t, game, ownCtrl, played, brain);
+        return t;
+    }
 
+    private static void FillPublicPlays(Span<double> t, Game game,
+        SabberStoneCore.Model.Entities.Controller ownCtrl, IEnumerable<string> played,
+        BrainOptions brain, AutoTemporalHistory? history = null)
+    {
+        var oppCtrl = ownCtrl.Opponent;
         if (history is { } cached)
         {
             t[9] = Math.Min(10, cached.OppPlays) / 5.0;

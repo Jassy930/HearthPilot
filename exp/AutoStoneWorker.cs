@@ -483,8 +483,9 @@ internal static partial class TurnValueExperiment
         Span<double> rules = stackalloc double[20];
         MetaSearchNet.FillLiveGlobalRules20(own, enemy, rules);
         for (int i = 0; i < rules.Length; i++) dense[64 + i] = (float)rules[i];
+        // 实况请求也可能带旧版时间特征。跨隐藏区的手牌实体关联不可假定公开。
         if (!temporal.IsEmpty)
-            for (int i = 0; i < 12; i++) dense[84 + i] = (float)temporal[i];
+            for (int i = 5; i < 12; i++) dense[84 + i] = (float)temporal[i];
         MetaSearchNet.FillAura4(own, enemy, dense.Slice(96, 4));
         dense[100] = Math.Clamp(cardsPlayed, 0, 15) / 5f;
         dense[101] = Math.Clamp(controller.CurrentSpellPower, 0, 10) / 5f;
@@ -1302,8 +1303,6 @@ internal static partial class TurnValueExperiment
         private readonly OwnDeckLedger[] ledgers = new OwnDeckLedger[3];
         private readonly AutoStats[] previous = new AutoStats[3], turnStart = new AutoStats[3];
         private readonly int[] seenTurn = new int[3];
-        private readonly Dictionary<int, int> handEntered = [];
-        private readonly HashSet<int> mulliganKept = [];
         private readonly AutoEventLog.PendingEvent[] pending = new AutoEventLog.PendingEvent[3];
         private bool opened;
         private bool capturedStartOfGame;
@@ -1379,8 +1378,6 @@ internal static partial class TurnValueExperiment
             previous.CopyTo(copy.previous, 0);
             turnStart.CopyTo(copy.turnStart, 0);
             seenTurn.CopyTo(copy.seenTurn, 0);
-            foreach (var pair in handEntered) copy.handEntered.Add(pair.Key, pair.Value);
-            copy.mulliganKept.UnionWith(mulliganKept);
             return copy;
         }
 
@@ -1411,11 +1408,6 @@ internal static partial class TurnValueExperiment
             {
                 logs[seat].StartTurn(game);
                 var ctrl = Seat(game, seat);
-                foreach (var card in ctrl.HandZone)
-                {
-                    handEntered.TryAdd(card.Id, opened ? game.Turn : 0);
-                    if (!opened) mulliganKept.Add(card.Id);
-                }
                 // Update on every action boundary so future own samples include cards drawn and played between turns.
                 ledgers[seat] = OwnDeckLedger.Observe(game, ctrl, ledgers[seat]);
             }
@@ -1449,8 +1441,12 @@ internal static partial class TurnValueExperiment
                 ledgers[seat].Sample(game, ctrl, Salt(seed, seat, game.Turn)), hideOpponentHand: true);
         }
 
-        public double[] TemporalBase(Game game, Controller ctrl, string[] played) =>
-            ComputeTemporalBase(game, ctrl, ctrl.Opponent, handEntered, mulliganKept, played, brain);
+        public double[] TemporalBase(Game game, Controller ctrl, string[] played)
+        {
+            var temporal = new double[12];
+            FillPublicPlays(temporal, game, ctrl, played, brain);
+            return temporal;
+        }
 
         public double[] Temporal(Game game, Controller ctrl, FairFacts facts, string[] played,
             double[] liveBase = null, AutoEventLog liveLog = null, AutoTemporalHistory? history = null)
@@ -1464,9 +1460,9 @@ internal static partial class TurnValueExperiment
             double[] liveBase = null, AutoEventLog liveLog = null, AutoTemporalHistory? history = null)
         {
             var prior = seenTurn[ctrl.PlayerId] == 0 ? AutoStats.Read(ctrl) : previous[ctrl.PlayerId];
-            if (liveBase == null)
-                ComputeTemporalBase(temporal, game, ctrl, ctrl.Opponent, handEntered, mulliganKept, played, brain, history);
-            else liveBase.AsSpan(0, 12).CopyTo(temporal);
+            temporal[..5].Clear();
+            if (liveBase == null) FillPublicPlays(temporal, game, ctrl, played, brain, history);
+            else liveBase.AsSpan(9, 3).CopyTo(temporal[9..]);
             WithActionTemporal(temporal, facts, prior.OwnHp, prior.EnemyHp, prior.OwnAttack, prior.EnemyAttack);
             if (liveLog != null)
             {
@@ -2326,7 +2322,19 @@ internal static partial class TurnValueExperiment
                 throw new ArgumentException("Use either primary_deck or primary_decks, not both.");
             primarySubset = ReadPrimaryDecks(Decks, hasAlias ? alias : plural);
             Brain = V7SearchBrain(options);
-            InstallPool(Decks);
+            // 评测排表可以包含未见构筑。推断对手时只使用事先固定的公开候选。
+            var population = Decks;
+            if (options.TryGetValue("population", out var source))
+            {
+                var codes = JsonSerializer.Deserialize(File.ReadAllText(V7Path(source)), WorkerJson.Default.DictionaryStringString);
+                if (codes == null || codes.Count == 0 || codes.Values.Distinct().Count() != codes.Count ||
+                    codes.Any(p => string.IsNullOrWhiteSpace(p.Key) || string.IsNullOrWhiteSpace(p.Value) || p.Value.StartsWith('@')))
+                    throw new InvalidDataException("Expected unique public deck codes in population.");
+                population = codes.Select(p => ImportedDeck.Parse(p.Key, p.Value, Meta)).ToArray();
+            }
+            InstallPool(population);
+            if (source != null) Console.Error.WriteLine($"Public population installed: {population.Length}");
+            if (plan != null) Console.Error.WriteLine("AutoStone opponent hand age: masked");
         }
 
         public void Play(int groupK, Action<int, int, int, int, ImportedDeck, ImportedDeck> play) =>
@@ -2651,7 +2659,8 @@ internal static partial class TurnValueExperiment
         ImportedDeck primary, ImportedDeck opponent, AutoMatchTrace trace, AutoStoneSeatPolicy learner,
         AutoStoneSeatPolicy other, MetaPlaySettings settings, bool record, bool recordOther = false,
         AutoAutopsyTracker autopsy = null, Action<Game, List<PlayerTask>, PlayerTask> observeDecision = null,
-        Func<Game, List<PlayerTask>, bool> stopBeforeDecision = null, Action<Game> observeAfterTask = null)
+        Func<Game, List<PlayerTask>, bool> stopBeforeDecision = null, Action<Game> observeAfterTask = null,
+        List<AutoDecisionTime> times = null)
     {
         if (settings != null)
         {
@@ -2683,7 +2692,10 @@ internal static partial class TurnValueExperiment
             if (stopBeforeDecision?.Invoke(live, legal) == true) break;
             bool ours = legal[0].Controller.PlayerId == seat;
             bool capture = record && (ours || recordOther);
+            long start = times == null ? 0 : Stopwatch.GetTimestamp();
             var task = (ours ? learner : other).Choose(live, legal, capture);
+            times?.Add(new AutoDecisionTime(ours ? seat : 3 - seat, live.Step == Step.BEGIN_MULLIGAN ? 0 : live.Turn,
+                1000.0 * (Stopwatch.GetTimestamp() - start) / Stopwatch.Frequency));
             trace.BeforeEndTurn(live, legal, task);
             trace.BeforeTask(live, legal, task, capture);
             autopsy?.ObserveDecision(live, legal, task);
@@ -2768,12 +2780,14 @@ internal static partial class TurnValueExperiment
         return options.ContainsKey("matchups") ? (errors == 0 ? 0 : 1) : (games > 0 ? 0 : 1);
     }
 
+    private readonly record struct AutoDecisionTime(int Seat, int Turn, double Ms);
     private sealed record AutoDuelGame(int Seed, int Seat, string Primary, string Opponent, int Winner, int Turns,
         int Steps, double? AvgDecisionMs, int LethalHits, int PlanReuseHits, int PlanReuseMisses, int LethalBoostHits,
         [property: JsonIgnore] long DecisionTicks, double? MaxDecisionMs = null, double? MaxTurnMs = null,
         double? AvgTurnMs = null, int? TimedTurns = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string Error = null,
-        int TurnsSeat1 = 0, int TurnsSeat2 = 0, int MissedFreeDamageSeat1 = 0, int MissedFreeDamageSeat2 = 0);
+        int TurnsSeat1 = 0, int TurnsSeat2 = 0, int MissedFreeDamageSeat1 = 0, int MissedFreeDamageSeat2 = 0,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<AutoDecisionTime> DecisionTimes = null);
 
     public static int AutoStoneDuel(string[] args) => AutoStoneDuelCore(args, mineHpProbe: false);
 
@@ -2837,6 +2851,7 @@ internal static partial class TurnValueExperiment
                 v63, truncOpp: truncOpp);
             var autopsy = turnOutput == null ? null : new AutoAutopsyTracker(seed, seat, primary.Label, opponent.Label,
                 trace, learner, lethalCap, defenseCap);
+            List<AutoDecisionTime> times = opponentModel == null || mineHpProbe ? null : [];
             int winner = -1, turns = 0;
             string errorMessage = null;
             try
@@ -2845,7 +2860,7 @@ internal static partial class TurnValueExperiment
                     opponentModel, seed, 3 - seat, opponent, 0, lethalMs, opponentSearch, trace,
                     group: 0, mullDraws, v63, truncOpp: truncOpp);
                 (winner, turns) = AutoPlayMatch(run, seed, seat, primary, opponent, trace, learner, adversary, settings,
-                    record: false, autopsy: autopsy, stopBeforeDecision: mineHpProbe ? CaptureProbe : null);
+                    record: false, autopsy: autopsy, stopBeforeDecision: mineHpProbe ? CaptureProbe : null, times: times);
             }
             catch (Exception error) when (error is not OutOfMemoryException)
             {
@@ -2860,7 +2875,7 @@ internal static partial class TurnValueExperiment
                 AutoLatency(learner.DecisionTicks, learner.TimedTurns), learner.TimedTurns, errorMessage,
                 trace.TurnsSeat1, trace.TurnsSeat2, trace.MissedFreeDamageSeat1, trace.MissedFreeDamageSeat2);
             results[index] = result;
-            if (!mineHpProbe) AutoWrite(output, result);
+            if (!mineHpProbe) AutoWrite(output, result with { DecisionTimes = times });
             if (winner >= 0 && autopsy != null)
                 foreach (var turnRecord in autopsy.OnGameFinished(winner, turns))
                     AutoWrite(turnOutput, turnRecord);

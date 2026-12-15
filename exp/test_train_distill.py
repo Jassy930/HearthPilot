@@ -12,6 +12,7 @@ import torch
 
 import autostone_fast_inference as fast
 from deck_pool import Deck
+from distill_data import prepare_data
 from export_native_policy import export
 from multideck import deck_tokens
 import random_selfplay
@@ -154,6 +155,18 @@ class DistillTests(unittest.TestCase):
             fitted, _ = auto.load_checkpoint(root / "fit/final.pt", "cpu")
             torch.testing.assert_close(fitted.priv_critic.state_dict(), model.priv_critic.state_dict(), rtol=0, atol=0)
             self.assertFalse(torch.equal(model.pol_head2.weight, fitted.pol_head2.weight))
+            index = root / "index.pt"
+            args = SimpleNamespace(offline_dirs=[root], data_index=index, holdout_seeds=None, evaluate=None)
+            stats = deepcopy(model)
+            prepare_data(args, stats)
+            self.assertFalse(torch.equal(stats.dense_mean, model.dense_mean))
+            argv[argv.index(str(root / "fit"))] = str(root / "indexed")
+            argv.extend(["--data-index", str(index)])
+            with (patch.object(sys, "argv", argv),
+                  patch.object(auto, "index_offline_games", side_effect=AssertionError("unexpected rescan"))):
+                auto.main()
+            indexed, _ = auto.load_checkpoint(root / "indexed/final.pt", "cpu")
+            torch.testing.assert_close(indexed.state_dict(), fitted.state_dict(), rtol=0, atol=0)
 
     def test_native_selfplay_bootstraps_its_own_random_policy(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -212,7 +225,8 @@ class DistillTests(unittest.TestCase):
             zero["SearchVisits"] = [0, 0]
             g["Steps"].append(zero)
             before = student.pol_head2.weight.detach().clone()
-            count, kl = update(student, collector, auto.online_optimizer(student, 3e-4), [g], VOCAB, self.args)
+            batch = auto.trajectory_batch([g], VOCAB, self.args.device, self.args, config=student.config)
+            count, kl = update(student, collector, auto.online_optimizer(student, 3e-4), *batch, self.args)
             self.assertEqual(count, 1)
             self.assertGreater(kl, 0.)
             self.assertFalse(torch.equal(before, student.pol_head2.weight))

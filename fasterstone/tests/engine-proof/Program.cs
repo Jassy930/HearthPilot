@@ -11,6 +11,7 @@ if (args.Contains("--renew-replay")) { Environment.Exit(PinnedReplayEngineProof.
 if (args.Contains("--rerecord-replay")) { Environment.Exit(PinnedReplayEngineProof.Rerecord(args)); return; }
 if (args.Contains("--renew-replay-selftest")) { PinnedReplayEngineProof.RenewSelfTest(); return; }
 if (args.Contains("--pinned-replays-only")) { PinnedReplayEngineProof.Run(); return; }
+if (args.Contains("--recorded-rules-only")) { RecordedRulesProof.Run(); return; }
 if (args.Contains("--board-transform-readiness-only")) { BoardTransformReadinessProof.Run(); return; }
 if (args.Contains("--canonical-policy-only")) { CanonicalPolicyChecks.Run(); return; }
 if (args.Contains("--shadow-trial-only")) { ShadowTrialProof.Run(); return; }
@@ -406,6 +407,12 @@ if (args.Contains("--core-reprints-only"))
 {
     CoreReprintsProof.Run();
 Core2026Proof.Run();
+    return;
+}
+
+if (args.Length == 2 && args[0] == "--snapshot-export")
+{
+    SnapshotProof.Export(args[1]);
     return;
 }
 

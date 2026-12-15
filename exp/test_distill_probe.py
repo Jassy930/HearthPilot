@@ -1,9 +1,11 @@
 from copy import deepcopy
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
 import torch
 
-from distill_probe import DistillProbe, groups, scores
+from distill_probe import DistillProbe, groups, scores, value_metrics
 from test_distill_resume import tiny
 from test_train_distill import VOCAB, game
 import train_autostone as auto
@@ -26,6 +28,42 @@ def test_kl_chain_localizes_single_difference(level):
     result = scores(batch, groups(batch), p, p, torch.tensor([[0., 0., -torch.inf]]))
     for key in ("type", "source", "target", "branch", "kl"):
         assert result[key].item() == pytest.approx(.69314718 if key in ("kl", level) else 0.)
+
+
+def test_top_three_ranks_legal_ties_in_original_order():
+    info = torch.zeros((2, 5, 5), dtype=torch.long)
+    batch = dict(act_mask=torch.tensor([[True] * 4 + [False]] * 2), act_info=info, act_ids=info[:, :, :2])
+    target = torch.eye(5, dtype=torch.double)[2:4]
+    logits = torch.zeros_like(target).masked_fill(~batch["act_mask"], -torch.inf)
+    s = scores(batch, groups(batch), target, target, logits)
+    assert s["top3"].tolist() == [1., 0.]
+    assert s["top1"].tolist() == [0., 0.]
+
+
+def test_value_metrics_draws_and_empty_class():
+    outcome = np.array([0., .5, 1.])
+    m = value_metrics(outcome, np.zeros(3))
+    assert m["auc"] == .5 and m["decisive"] == 2
+    assert m["brier"] == pytest.approx(1 / 6) and m["log_loss"] == pytest.approx(np.log(2))
+    assert m["ece"] == 0.
+    assert value_metrics(outcome[:2], np.array([-1000., 1000.]))["auc"] is None
+    assert value_metrics(outcome[:0], outcome[:0]) == dict(rows=0)
+
+
+def test_full_report_uses_acting_deck_and_distinct_value_phases():
+    g = game()
+    g["EotSamples"] = [dict(g["Steps"][0])]
+    models = {"collector": (tiny(5, 1).eval(), VOCAB, {}),
+              "C": (tiny(5, 2, True).eval(), VOCAB, {"mine": ((2, 2, 0, 1),)})}
+    pool = {"mine": SimpleNamespace(hero_class="MAGE"), "other": SimpleNamespace(hero_class="ROGUE")}
+    probe = DistillProbe(models, pool, mask_hand_age=True)
+    probe.add(g)
+    report = probe.report()["models"]["C"]
+    assert report["parameters"]["total"] >= report["parameters"]["active"] > 0
+    assert report["segments"]["class_MAGE"]["rows"] == 1
+    assert "class_ROGUE" not in report["segments"]
+    assert report["segments"]["deck_0_5"]["top3"] == 1.
+    assert {k: r["rows"] for k, r in report["values"].items()} == {"decision": 1, "eot": 1, "opening": 1}
 
 
 def test_same_visited_rows_as_training_no_privileged_or_future_information():

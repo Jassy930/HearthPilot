@@ -40,54 +40,107 @@ def scores(batch, levels, target, prior, logits):
         parts[label] = marginal - previous
         previous = marginal
     parts["branch"] = total - previous
-    top = prediction.argmax(-1)
+    # 并列概率按合法动作原顺序判定。短动作表不把填充位当作命中。
+    order = prediction.argsort(dim=-1, descending=True, stable=True)
+    best = target.argmax(-1, keepdim=True)
     result = dict(kl=total, prior_to_model=divergence(prior, prediction).sum(-1),
-                  top1=(top == target.argmax(-1)).double(), entropy=-torch.xlogy(prediction, prediction).sum(-1),
+                  top1=(order[:, 0] == best[:, 0]).double(), top3=(order[:, :3] == best).any(-1).double(),
+                  entropy=-torch.xlogy(prediction, prediction).sum(-1),
                   **parts)
     for t in (.7, .85, 1.15, 1.3):
         result[f"kl_T{t}"] = divergence(target, (logits.double() / t).softmax(-1)).sum(-1)
     return result
 
 
+def value_metrics(outcomes, logits):
+    if not len(logits):
+        return dict(rows=0)
+    decisive = outcomes != .5
+    y = outcomes[decisive]
+    p = torch.from_numpy(logits).double().sigmoid().numpy()
+    bins = np.minimum((10 * p).astype(int), 9)
+    return dict(rows=len(p), decisive=int(decisive.sum()),
+                auc=auto.binary_auc(y, logits[decisive]) if len(np.unique(y)) == 2 else None,
+                brier=float(np.square(p - outcomes).mean()),
+                log_loss=float((np.logaddexp(0, logits.astype(float)) - outcomes * logits).mean()),
+                ece=float(np.abs(np.bincount(bins, weights=p - outcomes)).sum() / len(p)))
+
+
+@torch.enable_grad()
+def parameter_counts(model, batch):
+    # 只计连接到公开策略或价值的整张参数表，冻结的语义表属于 buffer。
+    out = model(batch)
+    params = [p for p in model.parameters() if p.requires_grad]
+    loss = out["policy_logits"][batch["act_mask"]].sum() + out["value_logit"].sum()
+    grads = torch.autograd.grad(loss, params, allow_unused=True)
+    return dict(total=sum(p.numel() for p in model.parameters()),
+                active=sum(p.numel() for p, g in zip(params, grads, strict=True) if g is not None))
+
+
 class DistillProbe:
-    def __init__(self, models, *, mask_hand_age=False):
+    def __init__(self, models, pool=None, *, mask_hand_age=False):
         self.models = models
+        self.pool = pool
+        self.actors = []
+        self.values = defaultdict(list)
+        self.params = {}
         self.seeds = set()
         self.games = 0
         self.rows = defaultdict(list)
         self.strict = mask_hand_age or any(net.config.mask_hand_age for net, _, _ in models.values())
         teacher, vocab, decks = models["collector"]
-        for net, mapping, _ in models.values():
+        self.config = teacher.config
+        for net, mapping, cards in models.values():
             if mapping != vocab or auto.eot_mask_settings(net.config) != auto.eot_mask_settings(teacher.config):
                 raise ValueError("Different vocabularies or EOT preprocessing")
+            if net.config.arch_version != 3 or net.config.history_mode != "none":
+                raise ValueError("Expected a V3 feature layout without sequence history")
             if self.strict:
                 net.config = replace(net.config, mask_hand_age=True)
+            if net.config.use_deck_context or not self.config.use_deck_context:
+                self.config, decks = net.config, cards
         self.args = SimpleNamespace(in_turn_vf_weight=.25, turn0_weight=1.5, decks=decks, gumbel_cvisit=10.,
                                     gumbel_cscale=.5, q_norm="none", q_norm_eps=.01)
 
-    @torch.inference_mode()
+    @torch.no_grad()
     def add(self, game):
         self.seeds.add(game["Seed"])
         self.games += 1
         steps = [s for s in game["Steps"] if len(s["Actions"]) > 1 and search_scores(s)]
+        teacher, vocab, _ = self.models["collector"]
+        inputs, labels = auto.trajectory_batch([game], vocab, "cpu", self.args, config=self.config)
+        batch = inputs[0]
+        # 只向网络传入可见状态与前缀摘要，完整事件、排表和监督留在评估器。
+        outputs = {name: model(batch) for name, (model, _, _) in self.models.items()}
+        if self.pool is not None:
+            self.values["kind"].append(labels["kind"])
+            self.values["outcome"].append(labels["outcome"])
+            for name, output in outputs.items():
+                self.values[name, "logit"].append(output["value_logit"])
+            self.actors.extend(game["Primary" if s["Seat"] == game["Seat"] else "Opponent"] for s in steps)
+            if steps and not self.params:
+                for name, (model, _, decks) in self.models.items():
+                    sample = public_batch(game, steps[:1], model.config, vocab, decks)
+                    self.params[name] = parameter_counts(model, sample)
         if not steps:
             return
-        teacher, vocab, _ = self.models["collector"]
-        subset = dict(game, Steps=steps, Turn0Samples=[], EotSamples=[])
-        inputs, labels = auto.trajectory_batch([subset], vocab, "cpu", self.args, config=teacher.config)
-        batch = inputs[0]
-        output = teacher.forward_game_trajectory(*inputs)
-        target = auto.search_policy_target(output, batch, labels, labels["has_search_q"], self.args).double()
+        select = labels["has_search_q"]
+        rows = labels["policy_rows"][select]
+        if len(steps) != len(rows):
+            raise ValueError("Inconsistent visited policy rows")
+        output = outputs["collector"]
+        target = auto.search_policy_target(output, batch, labels, select, self.args).double()
         target /= target.sum(-1, keepdim=True)
-        prior = output["policy_logits"].double().softmax(-1)
+        prior = output["policy_logits"][rows].double().softmax(-1)
+        self.rows["remaining"].append(batch["deck_counts"][rows].sum(-1))
+        batch = {k: batch[k][rows] for k in ("act_mask", "act_ids", "act_info")}
         levels = groups(batch)
         self.rows["seed"].append(torch.full((len(steps),), game["Seed"]))
         self.rows["actions"].append(batch["act_mask"].sum(-1))
         self.rows["kind"].append(batch["act_info"][torch.arange(len(steps)), target.argmax(-1), 0])
         self.rows["entropy"].append(-torch.xlogy(target, target).sum(-1))
-        for name, (model, _, decks) in self.models.items():
-            logits = (output if name == "collector" else
-                      model(public_batch(game, steps, model.config, vocab, decks)))["policy_logits"]
+        for name, output in outputs.items():
+            logits = output["policy_logits"][rows]
             for metric, values in scores(batch, levels, target, prior, logits).items():
                 self.rows[name, metric].append(values)
 
@@ -99,13 +152,29 @@ class DistillProbe:
         _, cluster = np.unique(data["seed"], return_inverse=True)
         strata = {f"kind_{k}": kind == k for k in np.unique(kind)}
         strata.update(actions_2=n == 2, actions_3_7=(n >= 3) & (n <= 7), actions_8_plus=n >= 8)
+        remaining = data["remaining"]
+        strata.update(deck_0_5=remaining <= 5, deck_6_15=(remaining > 5) & (remaining <= 15),
+                      deck_16_plus=remaining > 15)
+        if self.pool is not None:
+            values = {k: torch.cat(v).numpy() for k, v in self.values.items()}
+            for field, items in (("class", [self.pool[a].hero_class for a in self.actors]),
+                                 ("archetype", [a.rsplit(" #", 1)[0] for a in self.actors])):
+                codes = np.asarray(items)
+                strata.update({f"{field}_{s}": codes == s for s in np.unique(codes) if s != "unclassified"})
         results = {}
         for name in self.models:
             kl = data[name, "kl"]
             metrics = {k[1]: float(v.mean()) for k, v in data.items() if isinstance(k, tuple) and k[0] == name}
-            metrics["segments"] = {key: dict(rows=int(mask.sum()), kl=float(kl[mask].mean()),
-                                              contribution=float(kl[mask].sum() / len(n)))
+            metrics["segments"] = {key: dict(rows=int(mask.sum()), contribution=float(kl[mask].sum() / len(n)),
+                                              **{m: float(data[name, m][mask].mean()) for m in
+                                                 ("kl", "top1", "top3", "type", "source", "target", "branch")})
                                    for key, mask in strata.items() if mask.any()}
+            if self.pool is not None:
+                metrics["parameters"] = self.params[name]
+                metrics["values"] = {}
+                for i, label in enumerate(("decision", "eot", "opening")):
+                    take = values["kind"] == i
+                    metrics["values"][label] = value_metrics(values["outcome"][take], values[name, "logit"][take])
             results[name] = metrics
         students = [name for name in self.models if name != "collector"]
         reference = students[0]
@@ -120,11 +189,13 @@ if __name__ == "__main__":
     auto.add_hand_age_option(parser)
     parser.add_argument("--offline-dirs", type=Path, nargs="+", required=True)
     parser.add_argument("--holdout-seeds", type=Path)
-    parser.add_argument("--per-dir", type=int, default=16, help="每目录每个集合取前 N 个种子的两座位")
+    count = parser.add_mutually_exclusive_group()
+    count.add_argument("--per-dir", type=int, default=16, help="每目录每个集合取前 N 个种子的两座位")
+    count.add_argument("--all", action="store_const", dest="per_dir", const=None, help="核对完整验证和留出集")
     parser.add_argument("--collector", type=Path, required=True)
     parser.add_argument("--model", action="append", required=True, help="NAME=CHECKPOINT，首个模型作配对差值基准")
     args = parser.parse_args()
-    if args.per_dir < 1:
+    if args.per_dir is not None and args.per_dir < 1:
         parser.error("Expected positive --per-dir")
     args.model.insert(0, f"collector={args.collector}")
     print(json.dumps(run(args, partial(DistillProbe, mask_hand_age=args.mask_hand_age)), allow_nan=False, indent=2))

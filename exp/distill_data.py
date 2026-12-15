@@ -1,6 +1,7 @@
 """两种学生共享的离线分片索引与训练集归一化统计。"""
 
 import argparse
+from functools import partial
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,8 +17,41 @@ def file_stamp(path):
     return str(path.resolve()), stat.st_size, stat.st_mtime_ns
 
 
+def _pack_cpu(entries, *, args, vocab, config):
+    games = auto.load_indexed_games(entries)
+    encoded = (auto.encode_trajectory(g, vocab, args, config=config) for g in games)
+    return auto.pack_trajectories(encoded, "cpu", config=config, defer_event_log=True)
+
+
+def training_batches(entries, args, vocab, config):
+    if not args.workers:
+        for group in auto.batches(entries, args.batch_games):
+            yield auto.trajectory_batch(auto.load_indexed_games(group), vocab, args.device, args, config=config)
+        return
+
+    # 独立生成器避免预读进程的种子消耗训练的随机数，断点恢复仍按原批序。
+    loader = torch.utils.data.DataLoader(
+        entries, batch_size=args.batch_games, num_workers=args.workers, multiprocessing_context="spawn",
+        # Unix 套接字路径过长时，子进程传输张量的后台线程可能报错后永久无响应。
+        pin_memory=torch.device(args.device).type == "cuda", prefetch_factor=1, timeout=120,
+        generator=torch.Generator().manual_seed(args.seed),
+        collate_fn=partial(_pack_cpu, args=args, vocab=vocab, config=config))
+
+    def move(t):
+        return t.to(args.device, non_blocking=True) if torch.is_tensor(t) else t
+
+    for (states, history, indices, cursors), targets in loader:
+        for fields in (states, history, targets):
+            for key, value in fields.items():
+                fields[key] = move(value)
+        # CPU 和 CUDA 的 log1p 有舍入差异，与串行路径保持同一计算设备。
+        if config.use_deck_context:
+            states["event_counts"] = states["event_counts"].log1p()
+        yield (states, history, move(indices), move(cursors)), targets
+
+
 def prepare_data(args, model, *, keep_stats=False):
-    fit = not args.evaluate and not keep_stats
+    fit = not keep_stats and not args.evaluate
     shards = list(dict.fromkeys(p.resolve() for root in args.offline_dirs for p in auto.offline_rollout_shards(root)))
     if not shards:
         raise ValueError("No training shards found")

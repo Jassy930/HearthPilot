@@ -49,15 +49,20 @@ namespace SabberStoneCore.Actions
         public static int Bonus(Controller owner) => owner[GameTag.OUTGOING_HEALING_ADJUSTMENT]
             + 2 * (owner.AppliedEnchantments?.Count(e => e.Card.Id == "CATA_216e") ?? 0);
 
+        internal static bool ConvertsToDamage(Controller owner, out Enchantment[] grants)
+        {
+            grants = owner.AppliedEnchantments?.Where(e => e.Card.Id == "CATA_301e").ToArray()
+                ?? Array.Empty<Enchantment>();
+            return owner.RestoreToDamage || grants.Length > 0;
+        }
+
         public static void Heal(IPlayable source, IEnumerable<ICharacter> targets, int amount, bool full = false,
             Controller modifiers = null, bool alreadyScaled = false)
         {
             var recipients = targets.Where(t => t != null).ToArray();
             if (recipients.Length == 0) return;
             var owner = modifiers ?? source.Controller;
-            var grants = owner.AppliedEnchantments?.Where(e => e.Card.Id == "CATA_301e").ToArray()
-                ?? Array.Empty<Enchantment>();
-            bool converted = owner.RestoreToDamage || grants.Length > 0;
+            bool converted = ConvertsToDamage(owner, out var grants);
             // Snapshot and consume before any recipient reactions; prevented/full-health attempts still consume.
             foreach (var grant in grants) grant.Remove();
             foreach (var target in recipients)

@@ -208,13 +208,53 @@ struct Engine {
     int64_t batches = 0, rows = 0, ties = 0, fallback = 0;
     std::mutex capture{};
 
+    using Deck = std::vector<int32_t>;
+    using Encoded = std::pair<at::Tensor, at::Tensor>;
+    std::map<std::pair<int64_t, int64_t>, std::map<Deck, Encoded>> deck_cache{};
+    size_t deck_bytes = 0;
+
+    Encoded encode_decks(const std::map<Deck, int64_t>& decks, int64_t width) {
+        // BF16 的舍入随去重后的批量和填充宽度变化。缺一行也按原形状整批计算。
+        const int64_t count = decks.size();
+        const auto shape = std::pair{count, width};
+        auto& cached = deck_cache[shape];
+        std::vector<at::Tensor> memory(count), masks(count);
+        for (const auto& [deck, index] : decks) {
+            auto it = cached.find(deck);
+            if (it == cached.end()) {
+                auto cards = at::zeros({count, width, 4}, at::kLong);
+                for (const auto& [key, row] : decks)
+                    std::copy(key.begin(), key.end(), cards.data_ptr<int64_t>() + row * width * 4);
+                auto encoded = model.get_method("encode_decks")({cards.to(at::kCUDA)}).toTuple();
+                auto data = encoded->elements()[0].toTensor(), mask = encoded->elements()[1].toTensor();
+                // 行视图会持有整批存储，按整批字节限制每个模型的缓存。
+                constexpr size_t limit = 64 * 1024 * 1024;
+                size_t bytes = data.nbytes() + mask.nbytes();
+                if (bytes <= limit) {
+                    if (deck_bytes + bytes > limit) {
+                        deck_cache.clear();
+                        deck_bytes = 0;
+                    }
+                    auto& entries = deck_cache[shape];
+                    for (const auto& [key, row] : decks)
+                        entries.try_emplace(key, data[row], mask[row]);
+                    deck_bytes += bytes;
+                }
+                return {data, mask};
+            }
+            std::tie(memory[index], masks[index]) = it->second;
+        }
+        if (count == 1) return {memory[0].unsqueeze(0), masks[0].unsqueeze(0)};
+        return {at::stack(memory), at::stack(masks)};
+    }
+
     void predict_exact(Rows batch) {
         // CUDA 全局录图期间，另一条流不能分配内存或同步。
         std::lock_guard lock(capture);
         Batch input(model, Shape(batch, masks.history), false);
         if (masks.deck_context) {
             // 与训练保持相同的去重顺序和填充长度。批内索引仅用于取回本人牌表的表示。
-            std::map<std::vector<int32_t>, int64_t> decks;
+            std::map<Deck, int64_t> decks;
             int64_t width = 0, n = batch.size();
             auto indices = at::empty({n}, at::kLong);
             auto events = at::empty({n, 32}, at::kFloat);
@@ -224,12 +264,9 @@ struct Engine {
                 width = std::max(width, int64_t(row.starting.size() / 4));
                 std::copy_n(row.event_counts.begin(), 32, events.data_ptr<float>() + 32 * i);
             }
-            auto cards = at::zeros({int64_t(decks.size()), width, 4}, at::kLong);
-            for (auto& [deck, index] : decks)
-                std::copy(deck.begin(), deck.end(), cards.data_ptr<int64_t>() + index * width * 4);
-            auto encoded = model.get_method("encode_decks")({cards.to(at::kCUDA)}).toTuple();
-            input.gpu.insert("start_memory", encoded->elements()[0].toTensor());
-            input.gpu.insert("start_mask", encoded->elements()[1].toTensor());
+            auto [memory, mask] = encode_decks(decks, width);
+            input.gpu.insert("start_memory", memory);
+            input.gpu.insert("start_mask", mask);
             input.gpu.insert("start_rows", indices.to(at::kCUDA));
             input.gpu.insert("event_counts", events.to(at::kCUDA).log1p());
         }

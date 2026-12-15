@@ -25,7 +25,7 @@ C++ 版本使用 [BDWGC](https://www.hboehm.info/gc/) 管理内存，沿用 Recy
 
 ## 在没有 .NET SDK 的机器上重编
 
-从已完成转译的 Git 工作树打包。三份程序的 C++ 源码、五个 Linux x86-64 原生静态库、授权文件、公开数据和采样工具随包带走。导出的模型和第三方系统依赖单独准备。解包后可直接按[独立包运行说明](il2cxx/README.md)编译。
+从已完成转译的 Git 工作树打包。三份程序的 C++ 源码、四个 Linux x86-64 原生静态库、授权文件、公开数据和采样工具随包带走。EngineProof 的压缩接口直接链接系统 zlib。导出的模型和第三方系统依赖单独准备。解包后可直接按[独立包运行说明](il2cxx/README.md)编译。
 
 ```sh
 bash native/il2cxx/bundle.sh > HearthPilot-cpp.tar.gz
@@ -59,7 +59,11 @@ bash native/sample.sh native/build/policy/policy.pt data/r12a-7010000 100 701000
 
 后五个数依次为热门牌组数、起始种子、种子数、进程数、每进程并发。后两个数可省略，默认 8 个进程、每进程 6 路，进程数最多为种子数。把 `100` 换成 `10` 即可从前十抽牌。示例的 256 个种子生成 512 局，每对交换先后手。输出目录必须是新目录。
 
-脚本启动专用的本机推理服务，预热两局，再用双方同权重、Gumbel K16、`group_k=1` 采样。它保留排表 `plan.json`、分片 `rollout-*.jsonl` 和日志。计时文件 `elapsed` 以秒为单位，从启动分片进程计至全部写完。用 `check_matchups` 校验后输出 `checked.json`，命令成功后再把分片交给训练。退出时关闭本次启动的服务。
+脚本启动专用的本机推理服务，预热两局，再用双方同权重、Gumbel K16、`group_k=1` 采样。它保留排表 `plan.json`、分片 `rollout-*.jsonl` 和日志。计时文件 `elapsed` 以秒为单位，从启动分片进程计至全部写完。用 `check_matchups PLAN --training 分片...` 校验后输出 `checked.json`，命令成功后再把分片交给训练。退出时关闭本次启动的服务。
+
+正式采样的 `--training` 还逐局检查双座位开局、回合末状态、事件和游标、状态向量、组件、动作、旧策略估计及两类私有辅助标签。它检查格式和引用范围，无法证明动作符合游戏规则。旧数据和无私有标签的冷启动轨迹省略该选项，仍校验配对、选择下标和搜索统计。
+
+AutoStone 的采样、对战、搜索与实况编码都将 `Dense128[84:89]` 置零。跟踪卡牌穿过隐藏牌库后的实体编号可能透露手牌身份，见[实况与轨迹对照](../docs/experiments/model.md)。保留向量维度、公开手牌张数、其余时间特征和训练标签。采样和对战脚本要求每个分片确认使用新编码，`--training` 还会拒绝这五列非零的样本。旧客户端需重新构建。以旧轨迹训练时，即使输入已屏蔽，搜索目标仍可能受原特征影响，不作严格公平实验。
 
 K16 指常规预算 `rollout_k=16`。原搜索器在可能当回合获胜时会把预算提高到 `lethal_k=64`。这一逻辑在 `lethal_ms=0` 时仍然生效。搜索也可能提前结束。`checked.json` 中的 `search_steps` 统计至少有一次搜索访问的多动作决策，`search_visits` 累加这些决策实际记录的访问次数。存在零访问的多动作决策时，另列 `zero_visit_steps`。
 
@@ -73,7 +77,7 @@ Linux 上安装 libzstd 开发包后可单独构建压缩校验器。原命令�
 make -C native build/check_matchups_zstd
 bash native/sample.sh --zstd native/build/policy/policy.pt data/compressed-7010000 100 7010000 256
 run=data/compressed-7010000
-native/build/check_matchups_zstd "$run/plan.json" "$run"/rollout-*.jsonl.zst
+native/build/check_matchups_zstd "$run/plan.json" --training "$run"/rollout-*.jsonl.zst
 uv run --with backports.zstd exp/check_matchups.py "$run/plan.json" "$run"/rollout-*.jsonl.zst
 ```
 
@@ -176,6 +180,8 @@ uv run --active python exp/test_native_server.py native/build/policy_server nati
 - `prev_turns` 模式截到上一个对手回合，按实际长度推理。
 - 多牌组学生使用 `deck_v1` 和显式的 `use_deck_context=true`。客户端只向该模型发送当前行动者的起始牌表和公开前缀计数，换牌、搜索分支和缓存键同步更新。没有本人起始牌表时拒绝使用。服务按批去重牌表，保留实际集合尺寸和事件游标。单行策略、批量估值和批量策略分别用 `0x81`、`0x82`、`0x83`。协议与权重不匹配会报错。新旧服务的操作码不同，使用该模型需重新转译客户端并重编服务。
 
+每个多牌组服务实例缓存最多 64 MiB 的静态编码张量。缓存键包括完整起始牌组、批内不同牌组数量和最大牌组宽度。任一牌组未命中时，按原维度计算整批。更换服务实例后重新编码。事件计数和动态剩余牌库每次照常输入。
+
 对照多牌组策略时，示例分片同目录须有对应的 `plan.json`。先按上文导出，启动 `native/build/policy_server` 并取得其 `READY` 端口，再运行下面的命令。详情见[输入约定和训练结果](../docs/experiments/model.md)。
 
 ```sh
@@ -184,6 +190,19 @@ uv run --active python exp/check_multideck_policy.py "$ckpt" native/build/policy
 ```
 
 分组估值按位置区分起始局面和回合末候选，合批时保留它们的对应关系。新版服务可以加载前一版导出的 R12a。请用新版服务运行新导出的文件。
+
+### 固定请求的原生服务基准
+
+在已有 GPU 时段的训练机、仓库根目录运行。使用同一份已校验的逐局 zstd 或 JSONL 分片和同目录的 `plan.json`。模型参数为名称和导出的 `policy.pt`，可以按现有候选增减。服务进程逐个启动，Python 只构造请求及测量本机 TCP 往返。
+
+```sh
+uv run --active python native/bench_policy_service.py native/build/policy_server "$shard" \
+  "V3=$v3" "C=$c" "D1=$d1" "D2=$d2" "V4-S=$v4" --warmup 6 --repeat 100 > "$out/service.jsonl"
+```
+
+改动服务时追加 `--reference "$baseline_server"`，先用相同导出包在旧服务生成期望响应并关闭旧进程。省略时只验证本服务重复请求的一致性。各批先预热再计时，每帧对照全部输出，校验行数、合法动作数和有限值。失败返回非零，按模型已完成的行会保留。两种对照都不能替代上文的训练前向和导出核对。
+
+每模型一行 JSON。策略和回合末估值各取 256 条真实输入，按分片顺序每局最多各取 8 条，批量 1、8、32、128、256，交替发送前端顺序和末端逆序两组。单行策略走根请求，多行策略按固定权重客户端的批量格式发送。输入统一屏蔽手牌年龄，`source_age_nonzero` 为采样到的原始非零行数，不能单凭零值确定采集版本。显存为每 100 毫秒按服务 PID 采样的峰值。各批报告请求字节、延时分位、总往返秒数与行/秒、图缓存数、服务统计增量，以及起始牌表、剩余牌库和完整输入的不同条数。不同条数仅说明可复用程度。这里不含搜索、并发排队或完整写盘。
 
 ## 手动运行服务、采样和训练
 
@@ -236,7 +255,7 @@ bash native/sample.sh --duel candidate.pt r12a.pt data/compare-8740000 100 87400
 
 仅 `--duel` 可在每进程并发数后追加评测牌池 TSV 路径，TOP 需与所选范围匹配。参见[未见牌表和流派留出](../docs/experiments/README.md#2026-12-15--独立留出方案)。
 
-脚本启动两个本机 C++ 推理服务。每个种子抽取一对牌组。第一轮由候选持第一副牌，第二轮由基线持第一副牌，两轮各交换一次先后手。上例 512 个种子共 2,048 局。使用 Gumbel K16，可能当回合获胜时提高到 K64，`lethal_ms=0`、`mull_draws=4`、`plan_reuse=1`。评测允许复用回合计划，输出对战摘要。评测数据不送入训练，不统计为完整轨迹的采样吞吐。
+脚本启动两个本机 C++ 推理服务，先用区间外的一个种子预热。四局预热单独校验并存放在 `warm/`，不进入评测。每个种子抽取一对牌组。第一轮由候选持第一副牌，第二轮由基线持第一副牌，两轮各交换一次先后手。上例 512 个种子共 2,048 局。使用 Gumbel K16，可能当回合获胜时提高到 K64，`lethal_ms=0`、`mull_draws=4`、`plan_reuse=1`。评测允许复用回合计划，输出对战摘要。评测数据不送入训练，不统计为完整轨迹的采样吞吐。
 
 `duel.json` 的 `primary`、`opponent` 和 `combined` 分别是候选持第一副、第二副和两轮合并的结果。三个结果都按候选视角统计。和局进入总局数，不计胜。合并区间以每个种子的四局胜率为一个独立样本，用样本均值加减 1.96 倍标准误计算。只有一个种子时不报告区间。`seed_win_histogram[i]` 表示候选赢了 i 局的种子数。
 

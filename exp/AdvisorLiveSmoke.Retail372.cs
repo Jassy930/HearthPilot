@@ -381,6 +381,7 @@ internal static partial class TurnValueExperiment
         void VerifyGlobalLiveProgress()
         {
             var request = Request("DRUID", []);
+            request.EnemyHandCount = 4;
             request.OwnHeraldProgress = 3;
             request.OwnHeraldProfile = (int)CardClass.DRUID;
             request.OwnImbue = 2;
@@ -416,6 +417,16 @@ internal static partial class TurnValueExperiment
                 "live spell casts did not reconstruct the distinct schools and total");
 
             var fair = Fair(game);
+            var trace = new AutoMatchTrace(17, null, null, new BrainOptions(), false, false);
+            trace.BeforeDecision(game);
+            var supplied = Enumerable.Range(1, 12).Select(n => n / 16.0).ToArray();
+            var encodedLive = EncodeAutoState(fair.FingerprintGame, fair.FingerprintGame.Player1,
+                fair.Facts, [], supplied, 0, out _);
+            Assert(game.Player2.HandZone.Count == 4 && trace.TemporalBase(game, game.Player1, [])[..5].All(x => x == 0) &&
+                trace.ForkReplay().Temporal(game, game.Player1, fair.Facts, [], supplied)[..5].All(x => x == 0) &&
+                encodedLive.Dense128[84..89].All(x => x == 0) &&
+                encodedLive.Dense128[89..96].SequenceEqual(supplied[5..].Select(x => (float)x)),
+                "AutoStone must ignore hidden hand identities while preserving public temporal features");
             var cache = new TurnEvalCache(fair, fair.FingerprintGame.Player1, null, new BrainOptions());
             var encoded = Encode(fair, cache);
             var dense = encoded.Dense128;

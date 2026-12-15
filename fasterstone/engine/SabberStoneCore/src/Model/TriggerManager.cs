@@ -423,6 +423,7 @@ namespace SabberStoneCore.Model
 			switch (type)
 			{
 				case TriggerType.TURN_END:
+				case TriggerType.WORGEN_TRANSFORM:
 					EndTurnTrigger += method;
 					return;
 				case TriggerType.TURN_START:
@@ -464,7 +465,7 @@ namespace SabberStoneCore.Model
 					PlayCardTrigger += method;
 					return;
 				case TriggerType.AFTER_PLAY_CARD:
-					AfterPlayMinionTrigger += method;
+					AfterPlayCardTrigger += method;
 					return;
 				case TriggerType.PLAY_MINION:
 					PlayMinionTrigger += method;
@@ -511,6 +512,18 @@ namespace SabberStoneCore.Model
                 case TriggerType.EQUIP_WEAPON:
 					EquipWeaponTrigger += method;
 					return;
+				case TriggerType.SHUFFLE_INTO_DECK:
+					ShuffleIntoDeckTrigger += method;
+					return;
+				case TriggerType.OVERLOAD:
+					OverloadTrigger += method;
+					return;
+				case TriggerType.DARK_GIFT_GIVEN:
+					Events.Subscribe<DarkGiftGivenEvent>(method);
+					return;
+				case TriggerType.LAST_MANA_SPENT:
+					Events.Subscribe<LastManaSpentEvent>(method);
+					return;
 				default:
 					throw new System.NotImplementedException();
 			}
@@ -521,6 +534,7 @@ namespace SabberStoneCore.Model
 		    switch (type)
 		    {
 			    case TriggerType.TURN_END:
+			    case TriggerType.WORGEN_TRANSFORM:
 				    EndTurnTrigger -= method;
 				    return;
 			    case TriggerType.TURN_START:
@@ -562,7 +576,7 @@ namespace SabberStoneCore.Model
 				    PlayCardTrigger -= method;
 				    return;
 			    case TriggerType.AFTER_PLAY_CARD:
-				    AfterPlayMinionTrigger -= method;
+				    AfterPlayCardTrigger -= method;
 				    return;
 			    case TriggerType.PLAY_MINION:
 				    PlayMinionTrigger -= method;
@@ -608,6 +622,18 @@ namespace SabberStoneCore.Model
                     return;
                 case TriggerType.EQUIP_WEAPON:
 				    EquipWeaponTrigger -= method;
+				    return;
+			    case TriggerType.SHUFFLE_INTO_DECK:
+				    ShuffleIntoDeckTrigger -= method;
+				    return;
+			    case TriggerType.OVERLOAD:
+				    OverloadTrigger -= method;
+				    return;
+			    case TriggerType.DARK_GIFT_GIVEN:
+				    Events.Unsubscribe<DarkGiftGivenEvent>(method);
+				    return;
+			    case TriggerType.LAST_MANA_SPENT:
+				    Events.Unsubscribe<LastManaSpentEvent>(method);
 				    return;
 			    default:
 				    throw new System.NotImplementedException();

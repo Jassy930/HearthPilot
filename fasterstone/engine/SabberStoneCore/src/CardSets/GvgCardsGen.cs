@@ -506,8 +506,7 @@ namespace SabberStoneCore.CardSets
 			// --------------------------------------------------------
 			cards.Add("GVG_007", new CardDef(new Power
 			{
-				// TODO Test: Flame Leviathan_GVG_007
-				TopdeckTask = new DamageTask(2, EntityType.ALLMINIONS)
+				TopdeckTask = new DamageTask(2, EntityType.ALL)
 			}));
 
 			// ------------------------------------------ MINION - MAGE
@@ -521,8 +520,7 @@ namespace SabberStoneCore.CardSets
 			// --------------------------------------------------------
 			cards.Add("GVG_122", new CardDef(new Power
 			{
-				// TODO [GVG_122] Wee Spellstopper && Test: Wee Spellstopper_GVG_122
-				//Aura = new Aura(AuraType.ADJACENT, new Effect(GameTag.CANT_BE_TARGETED_BY_SPELLS, EffectOperator.SET))
+				Aura = new AdjacentAura(Effects.CantBeTargetedBySpellsAndHeroPowers)
 			}));
 
 			// ------------------------------------------ MINION - MAGE
@@ -1321,9 +1319,12 @@ namespace SabberStoneCore.CardSets
 			// --------------------------------------------------------
 			cards.Add("GVG_077", new CardDef(new Power
 			{
-				// TODO [GVG_077] Anima Golem && Test: Anima Golem_GVG_077
-				//PowerTask = null,
-				//Trigger = null,
+				Trigger = new Trigger(TriggerType.TURN_END)
+				{
+					EitherTurn = true,
+					OwnerCondition = SelfCondition.IsBoardCount(1),
+					SingleTask = new DestroyTask(EntityType.SOURCE)
+				}
 			}));
 
 			// --------------------------------------- MINION - WARLOCK
@@ -1391,8 +1392,14 @@ namespace SabberStoneCore.CardSets
 			{
 				PowerTask = ComplexTask.Create(
 					new MathRandTask(2, 4),
-					new DamageNumberTask(EntityType.TARGET, true),
-					new EnqueueNumberTask(new SummonTask("GVG_045t"), true))
+					new CustomTask((game, owner, source, target, stack) =>
+					{
+						if (!(target is Minion minion)) { stack.Number = 0; return; }
+						if (game.EmitPowerHistory) game.PowerHistory.TargetRange(new[] { target }, EntityType.TARGET);
+						int dealt = Generic.DamageCharFunc((IPlayable)source, minion, stack.Number, true);
+						stack.Number = System.Math.Min(dealt, owner.BoardZone.FreeSpace);
+					}),
+					new EnqueueNumberTask(new SummonTask("GVG_045t")))
 			}));
 
 		}

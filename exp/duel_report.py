@@ -30,7 +30,7 @@ def exposure(train, keys):
             return "unseen_deck"
         return "seen_pair" if frozenset((keys[a], keys[b])) in pairs else "new_pair"
 
-    return classify, len(individual), len(pairs)
+    return classify, individual, len(pairs)
 
 
 class Cell:
@@ -57,7 +57,38 @@ class Cell:
                     winrate=rate, ci95=ci)
 
 
-def analyze(plan, train, decks, primary, opponent):
+def timed_result(record, candidate, budget, turns, decisions):
+    # 同回合内的多次选择共用时限。换牌记作第 0 回合，双方各有自己的钟。
+    times = record.get("DecisionTimes")
+    if not times:
+        raise ValueError("Missing both players' decision times")
+    elapsed = Counter()
+    timeout = previous = steps = 0
+    for sample in times:
+        seat, turn, ms = sample["Seat"], sample["Turn"], sample["Ms"]
+        if (type(seat) is not int or seat not in (1, 2) or type(turn) is not int
+                or not previous <= turn <= record["Turns"] or type(ms) not in (float, int)
+                or not math.isfinite(ms) or ms < 0):
+            raise ValueError("Invalid decision time")
+        previous = turn
+        steps += seat == record["Seat"] and turn > 0
+        if turn > 0:
+            cost = decisions["candidate" if seat == candidate else "baseline"]
+            cost["count"] += 1
+            cost["ms"] += ms
+        elapsed[seat, turn] += ms
+        if not timeout and elapsed[seat, turn] > budget:
+            timeout = seat
+    if steps != record["Steps"] or (1, 0) not in elapsed or (2, 0) not in elapsed:
+        raise ValueError("Incomplete decision times")
+    for (seat, _), ms in elapsed.items():
+        turns["candidate" if seat == candidate else "baseline"].append(ms)
+    return timeout
+
+
+def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None):
+    if turn_budget_ms is not None and (turn_budget_ms <= 0 or not math.isfinite(turn_budget_ms)):
+        raise ValueError("Expected a positive turn budget")
     groups = similar_groups(decks)
     archetypes = {label: label.rsplit(" #", 1)[0] for label in decks}
     classes = {label: d.hero_class for label, d in decks.items()}
@@ -67,12 +98,13 @@ def analyze(plan, train, decks, primary, opponent):
     if "unclassified" not in archetypes.values():
         definitions["archetype"] = archetypes
         matrices["archetype_matrix"] = archetypes
-    counts, novelty = {}, {}
+    counts, novelty, known = {}, {}, {}
     for name, keys in definitions.items():
-        novelty[name], distinct, pairs = exposure(train, keys)
-        counts[name] = dict(training_decks=distinct, training_pairs=pairs, pool=len(set(keys.values())))
+        novelty[name], known[name], pairs = exposure(train, keys)
+        counts[name] = dict(training_decks=len(known[name]), training_pairs=pairs, pool=len(set(keys.values())))
 
     total, cells, costs = Cell(), defaultdict(Cell), {}
+    timed, timeouts, turns, decisions = Cell(), Counter(), defaultdict(list), defaultdict(Counter)
     for swapped, (role, rows) in enumerate((("candidate", primary), ("baseline", opponent))):
         seen = set()
         ms = steps = 0
@@ -97,10 +129,25 @@ def analyze(plan, train, decks, primary, opponent):
                 a, b, candidate = b, a, 3 - seat
             result = seed, winner, candidate
             total.add(*result)
+            if turn_budget_ms is not None:
+                late = timed_result(record, candidate, turn_budget_ms, turns, decisions)
+                if late:
+                    timeouts["candidate" if late == candidate else "baseline"] += 1
+                timed.add(seed, 3 - late if late else winner, candidate)
             cells["seat", str(candidate)].add(*result)
             cells["round", role].add(*result)
             for name, classify in novelty.items():
-                cells[name, classify(a, b)].add(*result)
+                kind = classify(a, b)
+                cells[name, kind].add(*result)
+                if kind == "unseen_deck":
+                    keys = definitions[name]
+                    if keys[a] in known[name]:
+                        side = "opponent"
+                    elif keys[b] in known[name]:
+                        side = "candidate"
+                    else:
+                        side = "both"
+                    cells[name + "_unseen_side", side].add(*result)
             for name, keys in matrices.items():
                 cells[name, keys[a], keys[b]].add(*result)
         if len(seen) != 2 * len(plan):
@@ -114,6 +161,15 @@ def analyze(plan, train, decks, primary, opponent):
             table.setdefault(key, {})[other[0]] = cell.report()
         else:
             table[key] = cell.report()
+    if turn_budget_ms is not None:
+        tables["turn_budget"] = dict(ms=turn_budget_ms, total=timed.report())
+        for role, times in turns.items():
+            times.sort()
+            n = decisions[role]["count"]
+            tables["turn_budget"][role] = dict(
+                first_timeouts=timeouts[role], turns=len(times),
+                decisions=n, avg_decision_ms=decisions[role]["ms"] / n if n else None,
+                **{f"p{p}_ms": times[math.ceil(len(times) * p / 100) - 1] for p in (50, 95, 99)})
     return dict(total=total.report(), errors=0, error_rate=0., training_seeds=len(train),
                 exposure=counts, timing=costs, **tables)
 
@@ -130,6 +186,7 @@ def main():
     parser.add_argument("plan", type=Path)
     parser.add_argument("--training", type=Path, nargs="+", required=True, help="完整采样排表，排除 Seed %% 10 == 0")
     parser.add_argument("--holdout-seeds", type=Path, help="须与训练时的留出种子文件相同")
+    parser.add_argument("--turn-budget-ms", type=float, help="另报双方每回合相同毫秒预算下先超时者判负的结果")
     parser.add_argument("--primary", type=Path, nargs="+", required=True)
     parser.add_argument("--opponent", type=Path, nargs="+", required=True)
     args = parser.parse_args()
@@ -139,7 +196,7 @@ def main():
     decks = {}
     plan = read_plan(args.plan, decks)
     train = training_pairs(args.training, decks, plan, read_holdout(args.holdout_seeds))
-    report = analyze(plan, train, decks, records(args.primary), records(args.opponent))
+    report = analyze(plan, train, decks, records(args.primary), records(args.opponent), args.turn_budget_ms)
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
 

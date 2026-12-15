@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from deck_holdout import held_seeds, independent_pool
+from deck_holdout import held_seeds, independent_pool, public_population
 from deck_pool import Deck, read_holdout, read_plan, similar_groups
 from duel_report import analyze, exposure, training_pairs
 
@@ -49,8 +49,8 @@ class DuelReportTests(unittest.TestCase):
         self.assertEqual(similar_groups(decks), dict(a="a", b="a", c="a", d="d", e="a", f="f", g="a"))
         self.assertNotEqual(decks["a"].key(), decks["e"].key())
         self.assertEqual(decks["a"].key(), decks["g"].key())
-        classify, n, k = exposure({1: ("a", "d"), 2: ("b", "d")}, {x: d.key() for x, d in decks.items()})
-        self.assertEqual((n, k), (3, 2))
+        classify, known, k = exposure({1: ("a", "d"), 2: ("b", "d")}, {x: d.key() for x, d in decks.items()})
+        self.assertEqual((len(known), k), (3, 2))
         self.assertEqual(classify("d", "g"), "seen_pair")
         self.assertEqual(classify("a", "b"), "new_pair")
         self.assertEqual(classify("a", "e"), "unseen_deck")
@@ -64,6 +64,10 @@ class DuelReportTests(unittest.TestCase):
             plan = dict(First=9, Decks=labels, Pairs=[[1, 0], [1, 1]])
             path.write_text(json.dumps(plan))
             self.assertEqual(training_pairs([path], {}, {}), {9: ("b", "a")})
+            plan.update(First=9, Pairs=[[1, 1], [0, 0], [0, 1]])
+            path.write_text(json.dumps(plan))
+            self.assertEqual(public_population([path], {11}), {"b": labels[1]["Code"]})
+            self.assertEqual(set(public_population([path], set())), {"a", "b"})
             for paths, evaluation in (([path, path], {}), ([path], {10: ("a", "b")})):
                 with self.assertRaises(ValueError):
                     training_pairs(paths, {}, evaluation)
@@ -100,6 +104,55 @@ class DuelReportTests(unittest.TestCase):
         self.assertNotIn("archetype", report["exposure"])
         self.assertNotIn("archetype_matrix", report)
         self.assertIn("class_matrix", report)
+
+    def test_new_deck_side_follows_holder_across_rounds(self):
+        self.train = {5: ("B #2", "B #2")}
+        report = self.run_report()
+        for kind in ("exact", "similar", "archetype"):
+            self.assertEqual(report[kind]["unseen_deck"], report["total"])
+            sides = report[kind + "_unseen_side"]
+            self.assertEqual(sides["candidate"], report["round"]["candidate"])
+            self.assertEqual(sides["opponent"], report["round"]["baseline"])
+        self.decks["C #3"] = deck("xyz", "PRIEST")
+        self.train = {5: ("C #3", "C #3")}
+        report = self.run_report()
+        self.assertEqual(report["similar_unseen_side"], {"both": report["total"]})
+
+    def test_clock_keeps_full_result_and_charges_first_timeout_after_swapping(self):
+        for row in self.primary + self.swapped:
+            seat = row["Seat"]
+            row["DecisionTimes"] = [dict(Seat=s, Turn=0, Ms=10) for s in (1, 2)]
+            row["DecisionTimes"] += [dict(Seat=seat, Turn=1, Ms=5) for _ in range(seat)]
+            row["DecisionTimes"].append(dict(Seat=3 - seat, Turn=2, Ms=1))
+        # 首轮候选两次决策累计 11 ms，随后对手也超时。换牌轮同一座位变成基线。
+        self.primary[1]["DecisionTimes"][2]["Ms"] = 6
+        self.primary[1]["DecisionTimes"][-1]["Ms"] = 20
+        self.swapped[-1]["DecisionTimes"][2]["Ms"] = 6
+        report = analyze(self.plan, self.train, self.decks, self.primary, self.swapped, 10)
+        self.assertEqual(report["total"], self.run_report()["total"])
+        clocks = report["turn_budget"]
+        self.assertEqual(clocks["candidate"]["first_timeouts"], 1)
+        self.assertEqual(clocks["baseline"]["first_timeouts"], 1)
+        self.assertEqual(clocks["baseline"]["p99_ms"], 20)
+        self.assertEqual(clocks["candidate"]["decisions"], 10)
+        self.assertEqual(clocks["candidate"]["avg_decision_ms"], 3.5)
+        self.assertEqual(clocks["baseline"]["avg_decision_ms"], 5.4)
+        self.assertEqual(clocks["total"]["wins"], 4)
+        self.assertEqual(clocks["total"]["draws"], 0)
+        self.assertEqual(clocks["total"]["seeds"], 2)
+        self.assertNotIn("turn_budget", self.run_report())
+        self.swapped[-1]["DecisionTimes"].pop(0)
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            analyze(self.plan, self.train, self.decks, self.primary, self.swapped, 10)
+
+    def test_clock_rejects_legacy_incomplete_or_invalid_timing(self):
+        for budget in (0, float("nan"), 10):
+            with self.assertRaises(ValueError):
+                analyze(self.plan, self.train, self.decks, self.primary, self.swapped, budget)
+        for ms in (-1, None, float("inf"), 1):
+            self.primary[0]["DecisionTimes"] = [dict(Seat=1, Turn=1, Ms=ms)]
+            with self.assertRaisesRegex(ValueError, "Invalid decision time" if ms != 1 else "Incomplete"):
+                analyze(self.plan, self.train, self.decks, self.primary, self.swapped, 10)
 
     def test_incomplete_or_invalid_round_is_rejected(self):
         for field, value in (("Seat", 2), ("Error", "bad"), ("Winner", -1), ("Primary", "B #2"),

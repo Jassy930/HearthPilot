@@ -1769,8 +1769,7 @@ namespace SabberStoneCore.CardSets
 			// --------------------------------------------------------
 			cards.Add("UNG_025", new CardDef(new Power
 			{
-				// TODO: Velen
-				PowerTask = SplitHits.Inline(15, ComplexTask.DamageRandomTargets(1, EntityType.ALL, 1), deathProcessing: false, spellDmg: true)
+				PowerTask = SplitHits.Inline(15, ComplexTask.DamageRandomTargets(1, EntityType.ALLMINIONS, 1), deathProcessing: false, spellDmg: true)
 			}));
 
 			// ----------------------------------------- SPELL - SHAMAN

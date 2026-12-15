@@ -2,6 +2,11 @@
 set -euo pipefail
 baseline=
 pool=native/hsguru-37.2.2-20261214.tsv
+population=
+if [[ ${1-} == --population ]]; then
+    population=$(realpath -e -- "${2:?需要公开候选牌表 JSON}")
+    shift 2
+fi
 compress=
 if [[ ${1-} == --zstd ]]; then
     compress=1
@@ -16,8 +21,8 @@ elif [[ ${1-} != --duel ]] && (( $# >= 5 && $# <= 7 )); then
     policy=$(realpath -e -- "$1")
     shift
 else
-    echo "用法：bash native/sample.sh [--zstd] POLICY.pt 新目录 TOP 起始种子 种子数 [进程数] [每进程并发]" >&2
-    echo "评测：bash native/sample.sh --duel 候选.pt 基线.pt 新目录 TOP 起始种子 种子数 [进程数] [每进程并发] [评测牌池.tsv]" >&2
+    echo "用法：bash native/sample.sh [--population 公开候选.json] [--zstd] POLICY.pt 新目录 TOP 起始种子 种子数 [进程数] [每进程并发]" >&2
+    echo "评测：bash native/sample.sh [--population 公开候选.json] --duel 候选.pt 基线.pt 新目录 TOP 起始种子 种子数 [进程数] [每进程并发] [评测牌池.tsv]" >&2
     exit 2
 fi
 run=$(realpath -m -- "$1")
@@ -34,6 +39,11 @@ if [[ -n $compress ]]; then
     [[ -x $checker ]] || { echo "请先 make -C native build/check_matchups_zstd" >&2; exit 1; }
 fi
 mkdir -- "$run"
+population_arg=()
+if [[ -n $population ]]; then
+    cp -- "$population" "$run/population.json"
+    population_arg=("population=$run/population.json")
+fi
 "$bin/matchups" "$pool" "$top" "$first" "$seeds" > "$run/plan.json"
 first=$((10#$first))
 seeds=$((10#$seeds))
@@ -65,7 +75,7 @@ sample() {
         # 按种子切片，交换座次的两局始终放在同一个文件。
         start=$((i * seeds / shards))
         end=$(((i + 1) * seeds / shards))
-        cmd=("$engine" "$@" matchups="$run/plan.json" first="$((first + start))" seeds="$((end - start))" workers="$workers")
+        cmd=("$engine" "$@" "${population_arg[@]}" matchups="$run/plan.json" first="$((first + start))" seeds="$((end - start))" workers="$workers")
         if [[ -n $compress ]]; then
             # 只把轨迹送进压缩管道，标准输出和诊断仍写原日志。
             "${cmd[@]}" out=/dev/fd/3 3>&1 > "$run/$prefix-$i.log" 2>&1 |
@@ -77,6 +87,14 @@ sample() {
     done
     for i in "${!pids[@]}"; do
         wait "${pids[i]}" || { tail "$run/$prefix-$i.log" >&2; return 1; }
+        if [[ -n $population ]] && ! grep -Eq '^Public population installed: [1-9][0-9]*$' "$run/$prefix-$i.log"; then
+            echo "分片 $prefix-$i 没有确认使用指定公开牌池，请检查客户端版本" >&2
+            return 1
+        fi
+        if ! grep -Fxq 'AutoStone opponent hand age: masked' "$run/$prefix-$i.log"; then
+            echo "分片 $prefix-$i 没有确认屏蔽对手手牌年龄，请重新构建客户端" >&2
+            return 1
+        fi
     done
 }
 
@@ -86,10 +104,19 @@ if [[ -n $baseline ]]; then
     start_server "$baseline" "$run/baseline.log"
     other="gpu:127.0.0.1:$port/0"
     duel=(autostone-duel search_mode=gumbel rollout_k=16 lethal_k=64 lethal_ms=0 mull_draws=4 plan_reuse=1)
-    sample primary "${duel[@]}" model="$model" opp_model="$other"
-    sample opponent "${duel[@]}" model="$other" opp_model="$model"
-    report=$("$bin/check_matchups" "$run/plan.json" --duel "$run"/primary-*.jsonl --swap "$run"/opponent-*.jsonl)
-    printf '%s\n' "$report" | tee "$run/duel.json"
+    paired_duel() {
+        local run=$1 first=$2 seeds=$3 shards=$4 workers=$5 report
+        sample primary "${duel[@]}" model="$model" opp_model="$other"
+        sample opponent "${duel[@]}" model="$other" opp_model="$model"
+        report=$("$bin/check_matchups" "$run/plan.json" --duel "$run"/primary-*.jsonl --swap "$run"/opponent-*.jsonl)
+        printf '%s\n' "$report" | tee "$run/duel.json"
+    }
+    # 两个服务都要预热。首次 CUDA 录图会占用换牌时限。
+    warm=$((first ? first - 1 : seeds))
+    mkdir "$run/warm"
+    "$bin/matchups" "$pool" "$top" "$warm" 1 > "$run/warm/plan.json"
+    paired_duel "$run/warm" "$warm" 1 1 2 > /dev/null
+    paired_duel "$run" "$first" "$seeds" "$shards" "$workers"
     exit
 fi
 
@@ -101,10 +128,10 @@ TIMEFORMAT=%3R
 { time sample rollout "${rollout[@]}"; } 2> "$run/elapsed" || { cat "$run/elapsed" >&2; exit 1; }
 if [[ -n $compress ]]; then
     parts=("$run"/rollout-*.jsonl.zst.tmp)
-    report=$("$checker" "$run/plan.json" "${parts[@]}")
+    report=$("$checker" "$run/plan.json" --training "${parts[@]}")
     for part in "${parts[@]}"; do mv -- "$part" "${part%.tmp}"; done
 else
-    report=$("$checker" "$run/plan.json" "$run"/rollout-*.jsonl)
+    report=$("$checker" "$run/plan.json" --training "$run"/rollout-*.jsonl)
 fi
 printf '%s\n' "$report" | tee "$run/checked.json"
 echo "采样耗时 $(cat "$run/elapsed") 秒，结果保存在 $run"

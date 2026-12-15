@@ -111,6 +111,15 @@ public static class Canonical
         PowerAllOptions options = PowerOptionsBuilder.AllOptions(game, tasks);
         // Mirror NativeMatch.SendHumanOptions (STANDARD_PROOF), including the pinned builder's target repair.
         foreach (var option in options.PowerOptionList.Where(option => option.MainOption != null))
+        {
+#if SOURCE_ENGINE
+            // Keyword actions own their targets. Trade and Prepare stay empty even when the card can also be played.
+            if (option.MainOption.PowerKeyword != 0)
+            {
+                option.MainOption.Targets ??= new List<int>();
+                continue;
+            }
+#endif
             option.MainOption.Targets = tasks.Where(task =>
                     (task.Source?.Id ?? (task.PlayerTaskType == PlayerTaskType.HERO_ATTACK ? task.Controller.Hero.Id
                         : task.PlayerTaskType == PlayerTaskType.HERO_POWER ? task.Controller.Hero.HeroPower.Id : 0))
@@ -120,15 +129,13 @@ public static class Canonical
 #else
                     task.Target != null
 #endif
-#if SOURCE_ENGINE
-                    && option.MainOption.PowerKeyword == 0 && task.PlayerTaskType != PlayerTaskType.TRADE_CARD
-#endif
                 )
 #if SOURCE_ENGINE
                 .Select(task => task.ActionTarget.Id).Distinct().ToList();
 #else
                 .Select(task => task.Target.Id).Distinct().ToList();
 #endif
+        }
         return options;
     }
 

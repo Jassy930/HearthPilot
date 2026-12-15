@@ -131,7 +131,8 @@ namespace SabberStoneCore.Actions
                 switch (ability.Card.Id)
                 {
                     case "BE_013t1":
-                        int missiles = source.Card.Id == "BE_726" ? RitualAmount((IPlayable)source, 6) : 6 * multiplier;
+                        int wrath = game.OfflinePools?.Replay370 == true ? 7 : 6;
+                        int missiles = source.Card.Id == "BE_726" ? RitualAmount((IPlayable)source, wrath) : wrath * multiplier;
                         for (int i = 0; i < missiles && (source.Card.Id != "BE_726" || game.State != State.COMPLETE); i++)
                         {
                             var enemies = controller.Opponent.BoardZone.GetAll().Where(m => !m.Untouchable && !m.IsDead)
@@ -176,7 +177,7 @@ namespace SabberStoneCore.Actions
                         for (int i = 0; i < 2; i++) {
                             if (controller.BoardZone.IsFull) break;
                             var fanatic = (Minion)Entity.FromCard(controller,Cards.FromId("BE_013t5"));
-                            if (multiplier > 1) { fanatic.AttackDamage = 2 * multiplier; fanatic.BaseHealth = 2 * multiplier; }
+                            if (multiplier > 1) { fanatic.AttackDamage = fanatic.Card.ATK * multiplier; fanatic.BaseHealth = fanatic.Card.Health * multiplier; }
                             Generic.SummonBlock(game,fanatic,Math.Min(position + i,controller.BoardZone.SlotCount),ability);
                         }
                         break;

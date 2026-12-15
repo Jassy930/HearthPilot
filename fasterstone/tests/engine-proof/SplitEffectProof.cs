@@ -9,6 +9,49 @@ using static Core2026Proof;
 
 internal static class SplitEffectProof
 {
+    [GroupProof("split-spell-multipliers")]
+    internal static void SpellMultipliers()
+    {
+        var failures = new List<string>();
+        foreach (var (id, amount) in new[] { ("EX1_277", 3), ("GIL_147", 5), ("EX1_384", 8),
+            ("OG_116", 9), ("UNG_025", 15), ("TIME_027", 6), ("FIR_902", 6) })
+        foreach (bool second in new[] { false, true })
+        foreach (bool ownerBuff in new[] { false, true })
+        {
+            var cls = Cards.FromId(id).Class;
+            var game = HeraldProof.New(cls, 73, cls);
+            if (second) End(game);
+            var owner = game.CurrentPlayer;
+            var spell = Add(owner, id);
+            if (id == "FIR_902") { PlayEntity(game, owner, spell); End(game); }
+            var buffed = ownerBuff ? owner : owner.Opponent;
+            Summon(buffed, "CS2_197").BaseHealth = 50;
+            Summon(buffed, "EX1_350").BaseHealth = 50;
+            Summon(buffed.Opponent, "CS2_182").BaseHealth = 50;
+            PoolPilotProof.Resume(game, branch =>
+            {
+                var source = branch.IdEntityDic[spell.Id];
+                var p = source.Controller;
+                if (id == "FIR_902") End(branch);
+                else PlayEntity(branch, p, source);
+                var hits = branch.HistoryFacts.Query.Damage().Where(d => d.SourceId == source.Id).ToArray();
+                int expected = ownerBuff ? (amount + 1) * 2 : amount;
+                bool legal = hits.All(d => d.Amount == 1 && (id == "UNG_025" ? branch.IdEntityDic[d.VictimId] is Minion
+                    : id == "OG_116" || branch.IdEntityDic[d.VictimId].Controller == p.Opponent));
+                if (hits.Length != expected || !legal)
+                    failures.Add($"{id} second={second} ownerBuff={ownerBuff} expected={expected} actual={hits.Length} legal={legal}");
+            });
+        }
+        var empty = HeraldProof.New(CardClass.SHAMAN, 73);
+        var draws = empty.Random.DrawCount;
+        Play(empty, empty.Player1, "UNG_025");
+        if (empty.Player1.Hero.Damage != 0 || empty.Player2.Hero.Damage != 0 || draws != empty.Random.DrawCount
+            || empty.Player1.OverloadOwed != 2)
+            failures.Add($"empty Volcano: heroes={empty.Player1.Hero.Damage}/{empty.Player2.Hero.Damage}, draws={empty.Random.DrawCount - draws}");
+        Core2026Proof.Check(failures.Count == 0, string.Join("\n", failures.Distinct()));
+        Console.WriteLine("PASS split damage: 7 spells, both seats, owner modifiers, delayed sigil, empty Volcano, clone/load");
+    }
+
     internal static void Run(string only = null)
     {
         if (only == null || only == "hand-progress") HandProgressActivation();

@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -59,11 +60,35 @@ internal static class RuntimeProof
         throw new Exception("Expected " + typeof(T).Name);
     }
 
+    private static void CheckCompression()
+    {
+        byte[] data = new byte[32769];
+        new Random(41).NextBytes(data);
+        using var packed = new MemoryStream();
+        for (int start = 0; start < data.Length; start += 16384)
+        {
+            using var gzip = new GZipStream(packed, CompressionLevel.Fastest, leaveOpen: true);
+            gzip.Write(data, start, Math.Min(16384, data.Length - start));
+        }
+        byte[] Read(byte[] input)
+        {
+            using var gzip = new GZipStream(new MemoryStream(input), CompressionMode.Decompress);
+            using var unpacked = new MemoryStream();
+            gzip.CopyTo(unpacked, 1024);
+            return unpacked.ToArray();
+        }
+        byte[] bytes = packed.ToArray();
+        Core2026Proof.Check(data.SequenceEqual(Read(bytes)), "concatenated gzip members");
+        bytes[^8] ^= 1;
+        Expect<InvalidDataException>(() => Read(bytes));
+    }
+
     [GroupProof("runtime")]
     internal static void Run()
     {
         var args = Environment.GetCommandLineArgs();
         CheckArithmetic(args.Length);
+        CheckCompression();
         CheckRoots();
         CheckGenericUtilities();
         CheckExceptionDispatch();
