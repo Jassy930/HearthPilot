@@ -2,10 +2,15 @@
 #include <arpa/inet.h>
 #include <netinet/tcp.h>
 #include <poll.h>
+#include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <condition_variable>
+#include <deque>
 #include <iostream>
 #include <system_error>
+#include <thread>
+#include <utility>
 
 using namespace std;
 using inference::Engine;
@@ -16,6 +21,7 @@ static int checked(int rc) {
 }
 
 struct Client {
+    bool busy = false;
     uint32_t header = 0;
     size_t received = 0;
     string frame;
@@ -40,6 +46,69 @@ struct Client {
                 return true;
             }
         }
+    }
+};
+
+// 线程只写本批次的 Row。主线程收到完成通知前不读写这些连接，也不释放请求。
+struct ExactWorker {
+    struct Job {
+        inference::ExactBatches batches;
+        vector<int> clients;
+    };
+    int ready = checked(eventfd(0, EFD_CLOEXEC));
+    mutex guard;
+    condition_variable_any work;
+    deque<Job> pending;
+    vector<int> completed;
+    exception_ptr error;
+    jthread worker;
+
+    void wake() {
+        while (eventfd_write(ready, 1) < 0)
+            if (errno != EINTR) throw system_error(errno, generic_category());
+    }
+
+    void start(Engine& engine) {
+        c10::cuda::getCurrentCUDAStream().synchronize();
+        worker = jthread([this, &engine](stop_token stop) {
+            try {
+                c10::InferenceMode inference_mode;
+                torch::jit::setGraphExecutorOptimize(false);
+                c10::cuda::CUDAStreamGuard stream(c10::cuda::getStreamFromPool());
+                for (;;) {
+                    Job job;
+                    {
+                        unique_lock lock(guard);
+                        if (!work.wait(lock, stop, [&] { return !pending.empty(); })) return;
+                        job = std::move(pending.front());
+                        pending.pop_front();
+                    }
+                    for (auto& batch : job.batches) engine.predict_exact(batch);
+                    lock_guard lock(guard);
+                    completed.insert(completed.end(), job.clients.begin(), job.clients.end());
+                    wake();
+                }
+            } catch (...) {
+                lock_guard lock(guard);
+                error = current_exception();
+                wake();
+            }
+        });
+    }
+
+    void submit(Job job) {
+        lock_guard lock(guard);
+        pending.push_back(std::move(job));
+        work.notify_one();
+    }
+
+    vector<int> take() {
+        lock_guard lock(guard);
+        eventfd_t count;
+        while (eventfd_read(ready, &count) < 0)
+            if (errno != EINTR) throw system_error(errno, generic_category());
+        if (error) rethrow_exception(error);
+        return exchange(completed, {});
     }
 };
 
@@ -93,13 +162,16 @@ int main(int argc, char** argv) try {
     socklen_t len = sizeof addr;
     checked(getsockname(listener, reinterpret_cast<sockaddr*>(&addr), &len));
     checked(listen(listener, 128));
+    map<int, Client> clients;
+    ExactWorker exact;
+    if (!masks.history) exact.start(engine);
     cout << "READY " << ntohs(addr.sin_port) << endl;
 
-    // 每条连接同一时刻只有一个请求。一次 poll 收齐的跨局输入共同前向，按原顺序回包。
-    map<int, Client> clients;
+    // 每条连接同一时刻只有一个请求。一次 poll 收齐的跨局输入共同前向。
     while (true) {
-        vector<pollfd> fds{{listener, POLLIN, 0}};
-        for (auto& [fd, client] : clients) fds.push_back({fd, POLLIN, 0});
+        vector<pollfd> fds{{listener, POLLIN, 0}, {exact.ready, POLLIN, 0}};
+        for (auto& [fd, client] : clients)
+            if (!client.busy) fds.push_back({fd, POLLIN, 0});
         int ready = poll(fds.data(), fds.size(), -1);
         if (ready < 0 && errno == EINTR) continue;
         checked(ready);
@@ -112,11 +184,18 @@ int main(int argc, char** argv) try {
             clients.try_emplace(fd);
         }
 
+        if (fds[1].revents & POLLIN) {
+            for (int fd : exact.take()) {
+                auto& client = clients.at(fd);
+                send_frame(fd, client.request.response());
+                client.busy = false;
+            }
+        }
         vector<int> pending;
         vector<wire::Row*> batch, values;
         array<vector<wire::Request*>, 2> groups;
         for (auto [fd, events, revents] : fds) {
-            if (fd == listener || !revents) continue;
+            if (fd == listener || fd == exact.ready || !revents) continue;
             auto& c = clients.at(fd);
             try {
                 if (!c.receive(fd)) continue;
@@ -144,11 +223,20 @@ int main(int argc, char** argv) try {
             }
         }
         // 无历史模型复用混合批次。带历史时，策略和估值的补齐宽度与重算规则不同。
-        engine.predict(batch, true);
-        engine.predict(values, false);
+        ExactWorker::Job job;
+        engine.predict(batch, true, job.batches);
+        engine.predict(values, false, job.batches);
         engine.predict_groups(groups[0], 4);
         engine.predict_groups(groups[1], 5);
-        for (int fd : pending) send_frame(fd, clients.at(fd).request.response());
+        for (int fd : pending) {
+            auto& client = clients.at(fd);
+            auto& request = client.request;
+            if (request.op < 4 && ranges::any_of(request.rows, [](const auto& row) { return row.output.empty(); })) {
+                client.busy = true;
+                job.clients.push_back(fd);
+            } else send_frame(fd, request.response());
+        }
+        if (!job.batches.empty()) exact.submit(std::move(job));
     }
 } catch (const exception& e) {
     cerr << e.what() << endl;

@@ -89,6 +89,21 @@ def check(binary, policy, checkpoint, rollout):
         event = make_row(3)
         event["ev_meta"][0, 4] = 64
         valid = request(1, [small])
+        # 同一请求横跨原尺寸批次和图批次。客户端提前发下一帧，前一帧的行必须仍然有效。
+        split = request(3, [make_row(4, 3)] * 256 + [components])
+        with connect() as sock, sock.makefile("rb") as stream:
+            sock.sendall(frame(split) + frame(valid))
+            assert read_frame(stream) == Handler.infer(handler, split)
+            assert read_frame(stream) == Handler.infer(handler, valid)
+
+        # 每个连接都恰好占满一批，合批顺序不会改变数值。断开的连接不能影响其余回包。
+        full = [request(3, [make_row(4, actions)] * 256) for actions in (2, 5)]
+        expected = [Handler.infer(handler, data) for data in full]
+        with connect() as dropped:
+            dropped.sendall(frame(full[0]))
+        with ThreadPoolExecutor(2) as pool:
+            assert list(pool.map(rpc, full)) == expected
+
         invalid = (valid[:-1], valid + b"x", request(3, [bad]), request(1, [nan]), request(2, [delta]),
                    REQUEST_HEADER.pack(2, 0, 65535), valid[:1] + b"\x01" + valid[2:],
                    request(2, [event]), request(2, [with_history(make_row(2), 257)]))
@@ -147,7 +162,8 @@ def check(binary, policy, checkpoint, rollout):
         with ThreadPoolExecutor(8) as pool:
             list(pool.map(concurrent, rows[3]))
         print("identical_rows", checked, "synthetic_rows", len(synthetic), "mixed_rows", 2, "concurrent_rows", len(rows[3]),
-              "grouped_rows", grouped, "invalid_frames", len(invalid), "server", control_rpc(port, "stats"))
+              "grouped_rows", grouped, "pipelined_rows", 258, "parallel_rows", 512,
+              "invalid_frames", len(invalid), "server", control_rpc(port, "stats"))
     finally:
         worker.close()
         server.terminate()

@@ -135,7 +135,7 @@ uv run --active python exp/test_native_server.py native/build/policy_server nati
 
 服务支持 V3 架构、128/44/6 维协议、最多 256 条事件，以及关闭掩码或使用回合结束掩码 v1 至 v3。把 `ckpt` 换成 `checkpoints/hearthpilot-v6-3722-baseline.pt` 或 `checkpoints/hearthpilot-r12-eotv3-18k.pt` 并使用独立输出目录，即可导出配套的 V6 或 R12。服务按权重读取历史模式。
 
-- R12a 和 R12 使用 `none`。静态权重允许客户端缓存策略，单独估值仍须保留末事件来判断回合结束。
+- R12a 和 R12 使用 `none`。静态权重允许客户端缓存策略，单独估值仍须保留末事件来判断回合结束。超出 CUDA 图范围的批次及需要消除 BF16 近分歧义的行按原尺寸在独立 CUDA 流执行。已完成的其他连接可以先收到结果。每条连接按请求顺序返回完整的一帧。
 - V6 使用 `full`。导出和推理均按当前玩家的事件游标截取历史。策略和估值分开合批，若前两名分数接近，按原始批次尺寸重算整批，保留 BF16 舍入顺序。
 - `prev_turns` 模式截到上一个对手回合，按实际长度推理。
 

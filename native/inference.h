@@ -5,10 +5,12 @@
 #include <c10/cuda/CUDAGuard.h>
 #include <torch/script.h>
 #include <map>
+#include <mutex>
 
 namespace inference {
 using wire::Row;
 using Rows = std::span<Row*>;
+using ExactBatches = std::vector<std::vector<Row*>>;
 
 struct Shape {
     int rows, deck = 0, played = 0, tokens = 0, actions = 0, history;
@@ -204,6 +206,13 @@ struct Engine {
     const wire::Masks& masks;
     std::map<Shape, Batch> cache;
     int64_t batches = 0, rows = 0, ties = 0, fallback = 0;
+    std::mutex capture{};
+
+    void predict_exact(Rows batch) {
+        // CUDA 全局录图期间，另一条流不能分配内存或同步。
+        std::lock_guard lock(capture);
+        Batch(model, Shape(batch, masks.history), false).predict(batch, false);
+    }
 
     // 同批先放所有根，再按请求顺序放候选。每个候选只与自己的根做交叉注意力。
     void predict_groups(std::span<wire::Request*> requests, int op) {
@@ -257,28 +266,37 @@ struct Engine {
         }
     }
 
-    void predict(Rows pending, bool policy) {
+    void predict(Rows pending, bool policy, ExactBatches& deferred) {
+        auto exact = [&](Rows batch) {
+            if (masks.history) return predict_exact(batch);
+            // 空结果标记需要等待原尺寸前向的请求，保留每一批的行顺序和尺寸。
+            for (Row* row : batch) row->output.clear();
+            deferred.emplace_back(batch.begin(), batch.end());
+        };
         while (!pending.empty()) {
             Rows batch = pending.first(std::min<size_t>(pending.size(), 256));
             pending = pending.subspan(batch.size());
             ++batches;
             rows += batch.size();
-            const Shape exact(batch, masks.history);
-            Shape s = exact;
+            Shape s(batch, masks.history);
             if (masks.previous || !s.bucket(policy)) {
                 fallback += batch.size();
-                Batch(model, exact, false).predict(batch, false);
+                exact(batch);
                 continue;
             }
-            cache.try_emplace(s, model, s, true).first->second.predict(batch, true);
+            auto it = cache.find(s);
+            if (it == cache.end()) {
+                std::lock_guard lock(capture);
+                it = cache.try_emplace(s, model, s, true).first;
+            }
+            it->second.predict(batch, true);
             std::vector<Row*> near;
             for (Row* row : batch)
                 if (retry(*row, masks.history)) near.push_back(row);
             if (!near.empty()) {
                 ties += near.size();
                 // 全历史注意力的 BF16 舍入还依赖同批其他行的长度。
-                Rows replay = masks.history ? batch : Rows(near);
-                Batch(model, Shape(replay, masks.history), false).predict(replay, false);
+                exact(masks.history ? batch : Rows(near));
             }
         }
     }
