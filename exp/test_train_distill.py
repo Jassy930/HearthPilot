@@ -155,6 +155,9 @@ class DistillTests(unittest.TestCase):
             fitted, _ = auto.load_checkpoint(root / "fit/final.pt", "cpu")
             torch.testing.assert_close(fitted.priv_critic.state_dict(), model.priv_critic.state_dict(), rtol=0, atol=0)
             self.assertFalse(torch.equal(model.pol_head2.weight, fitted.pol_head2.weight))
+            # 保持同一公开局面和搜索结果，只替换对手的手牌和牌库真值。
+            g["Steps"][0].update(OppHandIds=["a", "b"], OppDeckCounts=[dict(Id="s", Count=7)])
+            (root / "rollout-0.jsonl").write_text(json.dumps(g) + "\n" + json.dumps(dict(g, Seed=10)))
             index = root / "index.pt"
             args = SimpleNamespace(offline_dirs=[root], data_index=index, holdout_seeds=None, evaluate=None)
             stats = deepcopy(model)
@@ -162,7 +165,8 @@ class DistillTests(unittest.TestCase):
             self.assertFalse(torch.equal(stats.dense_mean, model.dense_mean))
             argv[argv.index(str(root / "fit"))] = str(root / "indexed")
             argv.extend(["--data-index", str(index)])
-            with (patch.object(sys, "argv", argv),
+            with (patch.object(sys, "argv", argv), patch.object(auto.AutoStoneNet, "forward_game_trajectory", check),
+                  patch.object(auto.AutoStoneNet, "predict_omniscient_value", side_effect=AssertionError("private value")),
                   patch.object(auto, "index_offline_games", side_effect=AssertionError("unexpected rescan"))):
                 auto.main()
             indexed, _ = auto.load_checkpoint(root / "indexed/final.pt", "cpu")
@@ -213,10 +217,36 @@ class DistillTests(unittest.TestCase):
             self.assertEqual(vocab, random_selfplay.public_vocab())
             torch.testing.assert_close(model.state_dict(), random_model(len(vocab) + 1, 42).state_dict(), atol=0, rtol=0)
 
+    def test_collector_only_affects_the_reconstructed_target(self):
+        from test_distill_resume import tiny
+
+        for deck in (False, True):
+            options = dict(action_head="flat", public_history="public_counts") if deck else {}
+            results, targets = [], []
+            for seed in (1, 2):
+                prior = tiny(5, seed).eval().requires_grad_(False)
+                student = tiny(5, 42, deck, **options)
+                inputs, y = auto.trajectory_batch([game()], VOCAB, "cpu", self.args, config=student.config)
+                output = prior.forward_game_trajectory(*inputs)
+                targets.append(auto.search_policy_target(output, inputs[0], y, y["has_search_q"], self.args))
+                # 固定重建分布后，更换先验不能隐式增加第二项教师 KL 或价值锚定。
+                with patch.object(auto, "search_policy_target", return_value=targets[0]) as rebuild:
+                    update(student, prior, auto.online_optimizer(student, 3e-4), inputs, y, self.args)
+                rebuild.assert_called_once()
+                results.append(student.state_dict())
+            self.assertFalse(torch.equal(*targets))
+            torch.testing.assert_close(*results, rtol=0, atol=0)
+
     def test_frozen_collector_and_random_students(self):
         collector = random_model(5, 1).eval().requires_grad_(False)
         for multideck in (False, True):
-            student = random_model(5, 42, multideck)
+            with (patch("torch.load", side_effect=AssertionError("external weights")),
+                  patch.object(auto, "load_semantic", side_effect=AssertionError("text vectors"))):
+                student = random_model(5, 42, multideck)
+            torch.manual_seed(42)
+            reference = auto.AutoStoneNet(5, student.config)
+            reference.sem_emb[1:].normal_(std=student.config.sem_dim ** -.5)
+            torch.testing.assert_close(student.state_dict(), reference.state_dict(), rtol=0, atol=0)
             self.assertIsNone(student.priv_critic)
             self.assertFalse(torch.equal(student.sem_emb, collector.sem_emb))
             self.assertFalse(torch.equal(student.sem_emb[1], student.sem_emb[2]))
