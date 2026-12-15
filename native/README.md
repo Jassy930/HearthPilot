@@ -83,6 +83,14 @@ uv run --with backports.zstd exp/check_matchups.py "$run/plan.json" "$run"/rollo
 
 每个标准 zstd 帧只存一局，可以用 `zstd -dc` 还原。Python 3.14 起可用标准库，较早版本读取压缩分片需 `backports.zstd`。使用现有训练环境时可用 `uv run --active --with backports.zstd python` 运行相同命令。离线 ExIt、蒸馏、价值和分支训练按压缩文件的字节偏移随机读回单局。不要将多局合成一个 zstd 帧。格式、随机回读和速度见[压缩实验](../docs/experiments/perf.md)。
 
+在训练机复核新版完整训练批时，用采样前留存的公开候选 JSON（牌组标签映射到代码）作为 `$population`。普通组为整个公开池，聚类留出组为排除留出构筑后的公开池。不要用实战排表反推候选。
+
+```sh
+uv run --active --with backports.zstd python exp/audit_training.py "$run" --population "$population" --workers 4
+```
+
+这一步按 `sample.sh` 的种子范围读每个分片，同时复核 `checked.json`、训练标签、双方可见事件、手牌年龄、公开出牌与构筑后验。校验失败或 `privacy.violations` 非空时返回非零。`privacy.review` 另列需调查的样本，尤其要用 `exp/decision_probe_own_deck.py` 排查已知余牌超额。验证过程可以读取事后标签，模型输入禁止引用。复核耗时不计入采样。
+
 ## 在现有训练和评测脚本里使用 C++
 
 Python 训练器、评测脚本、回合样本生成器和顾问桥接程序优先使用 `native/build/cpp/Experiment`。缺少该文件时沿用各脚本原有的 DLL 路径。可以用 `--worker` 显式指定原生程序或托管程序集。旧的 `lab.py`、`meta_driver.py`、`rerank_driver.py` 和 V7 PPO 仍使用参数名 `--dll`，同样支持这两种文件。只有传入 DLL 时才会启动 dotnet。旧的客户端配置若写死了 DLL，请删除 `--worker` 和对应路径，或改成相对于 `backend_cwd` 的原生程序路径。
