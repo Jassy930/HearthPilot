@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import numpy as np
 import torch
 
-from decision_probe import model_inputs, predict, public_batch, run, search_scores
+from decision_probe import add_holdout_options, model_inputs, predict, public_batch, run, search_scores
 from eval_opponent import paired_gain
 from multideck import add_history
 import train_autostone as auto
@@ -211,7 +211,7 @@ if __name__ == "__main__":
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu", help="模型前向设备，目标恢复与统计使用 CPU")
     parser.add_argument("--offline-dirs", type=Path, nargs="+", required=True)
     parser.add_argument("--data-index", type=Path, help="复用同批训练索引，按偏移只解压所选对局")
-    parser.add_argument("--holdout-seeds", type=Path)
+    add_holdout_options(parser)
     count = parser.add_mutually_exclusive_group()
     count.add_argument("--per-dir", type=int, default=16, help="每目录每个集合取前 N 个种子的两座位")
     count.add_argument("--all", action="store_const", dest="per_dir", const=None, help="核对完整验证和留出集")

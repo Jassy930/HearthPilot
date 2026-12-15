@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import numpy as np
 import torch
 
-from decision_probe import model_inputs, predict, prepare_public_models, run
+from decision_probe import add_holdout_options, model_inputs, predict, prepare_public_models, run
 from decision_probe_causality import check_cursors
 from deck_pool import read_holdout, read_plans, similar_groups
 from distill_probe import groups, scores, value_metrics
@@ -131,7 +131,7 @@ if __name__ == "__main__":
     parser.add_argument("--offline-dirs", type=Path, nargs="+", required=True)
     parser.add_argument("--data-index", type=Path, help="复用同批训练索引，仅加载所选对局")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
-    parser.add_argument("--holdout-seeds", type=Path)
+    add_holdout_options(parser)
     parser.add_argument("--per-dir", type=int, help="每目录每个切分取前 N 个种子的两座位，默认全量")
     parser.add_argument("--collector", type=Path, required=True, help="实际采集这批对局的模型")
     parser.add_argument("--model", action="append", required=True, help="NAME=CHECKPOINT，第一个学生为配对参照")

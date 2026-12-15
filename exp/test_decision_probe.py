@@ -189,6 +189,13 @@ class ProbeTests(unittest.TestCase):
             torch.save(dict(source=source, splits=[offsets[2:4], offsets[4:], offsets[:2]]), args.data_index)
             with patch("decision_probe.read_shard", side_effect=AssertionError("unexpected rescan")):
                 self.assertEqual(run(args), metrics)
+            args.defer_holdout = True
+            with patch.object(auto, "load_indexed_games", wraps=auto.load_indexed_games) as load:
+                self.assertEqual(run(args), {"validation": metrics["validation"]})
+                self.assertEqual([call.args[0][0].seed for call in load.call_args_list], [20, 20])
+            with patch.object(args, "holdout_seeds", None), self.assertRaisesRegex(ValueError, "requires"):
+                run(args)
+            args.defer_holdout = False
             torch.save(dict(source=source, splits=[[], [(0, 0, 20)], offsets[:2]]), args.data_index)
             with self.assertRaisesRegex(ValueError, "indexed seed"):
                 run(args)

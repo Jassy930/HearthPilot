@@ -133,7 +133,7 @@ class ValueProbe:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--offline-dirs", type=Path, nargs="+", required=True)
-    parser.add_argument("--holdout-seeds", type=Path)
+    decision_probe.add_holdout_options(parser)
     parser.add_argument("--per-dir", type=int, help="每目录每切分取前 N 个种子的两座位")
     parser.add_argument("--data-index", type=Path, help="使用同批索引加速读取")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")

@@ -341,8 +341,16 @@ def read_selected(directory, plan, selected, *, partial=False, offsets=None):
         raise ValueError(f"Missing games in {directory}")
 
 
+def add_holdout_options(parser):
+    parser.add_argument("--holdout-seeds", type=Path, help="额外报告留出种子，并将它们排除出常规验证")
+    parser.add_argument("--defer-holdout", action="store_true", help="选模时排除留出种子，只计算普通验证")
+
+
 def run(args, probe_type=None):
     held = read_holdout(args.holdout_seeds)
+    defer = getattr(args, "defer_holdout", False)
+    if defer and not held:
+        raise ValueError("--defer-holdout requires --holdout-seeds")
     decks, plans, seeds = {}, {}, set()
     for path in args.offline_dirs:
         plan = read_plan(path / "plan.json", decks)
@@ -358,7 +366,7 @@ def run(args, probe_type=None):
         return Probe(models, getattr(args, "device", "cpu")) if probe_type is None else probe_type(models, decks)
 
     probes = dict(validation=create())
-    if held:
+    if held and not defer:
         probes["holdout"] = create()
     for directory, plan in plans.items():
         selected = {}
@@ -377,7 +385,7 @@ if __name__ == "__main__":
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu", help="模型前向设备，分组统计使用 CPU")
     parser.add_argument("--offline-dirs", type=Path, nargs="+", required=True)
     parser.add_argument("--data-index", type=Path, help="复用同批训练索引，按偏移只解压所选对局")
-    parser.add_argument("--holdout-seeds", type=Path, help="额外报告留出种子，并将它们排除出常规验证")
+    add_holdout_options(parser)
     parser.add_argument("--per-dir", type=int, help="已校验分片，每目录每个集合取前 N 个种子的两座位")
     parser.add_argument("--model", action="append", default=[], help="NAME=CHECKPOINT，可重复。省略时只统计轨迹")
     args = parser.parse_args()
