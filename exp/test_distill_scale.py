@@ -14,6 +14,7 @@ import torch
 import train_autostone as auto
 import train_distill as distill
 import distill_data
+import random_selfplay
 from distill_curve import curves, read_run
 from distill_data import prepare_data, write_export_example
 from test_distill_resume import tiny
@@ -283,6 +284,26 @@ def zstd():
     except ImportError:
         zstd = pytest.importorskip("backports.zstd")
     return zstd
+
+
+def test_cold_start_checks_raw_states_before_network_masking():
+    g = sample(0.)
+    for row in g["Steps"]:
+        row.pop("OppHandIds")
+        row["OppDeckCounts"] = None
+    random_selfplay.check_public_game(g)
+    for key in ("OppHandIds", "OppDeckCounts"):
+        g["Steps"][1][key] = []
+        with pytest.raises(ValueError, match="private labels"):
+            random_selfplay.check_public_game(g)
+        del g["Steps"][1][key]
+    for key in ("Turn0Samples", "EotSamples", "Steps"):
+        row = g[key][-1]
+        row["State"] = dict(row["State"], Dense128=[0.] * 128)
+        row["State"]["Dense128"][88] = 1
+        with pytest.raises(ValueError, match=key):
+            random_selfplay.check_public_game(g)
+        row["State"]["Dense128"][88] = 0
 
 
 def test_parallel_index_chunks_keep_physical_offsets_and_moments(tmp_path, zstd):
