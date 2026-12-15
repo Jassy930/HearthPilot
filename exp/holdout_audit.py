@@ -66,7 +66,7 @@ def partition(pairs, decks, exact, groups, archetypes):
     return held, report
 
 
-def verify_index(paths, pairs, held, index):
+def verify_index(paths, pairs, held, index, *, bound_attacks=False):
     import torch
     import train_autostone as auto
     from distill_data import file_stamp
@@ -75,6 +75,8 @@ def verify_index(paths, pairs, held, index):
     data = torch.load(index, map_location="cpu", weights_only=True)
     expected = dict(files=list(map(file_stamp, shards + paths)), held=sorted(held), dense_dim=128,
                     mask_hand_age=True, eot=(True, 3))
+    if bound_attacks:
+        expected["bound_attacks"] = True
     if data["source"] != expected:
         raise ValueError("Index sources, held seeds or strict preprocessing differ")
     remaining = {(s, seat) for s in pairs for seat in (1, 2)}
@@ -95,7 +97,8 @@ def verify_index(paths, pairs, held, index):
         if remaining or splits != data["splits"]:
             raise ValueError("Incomplete games or mismatched split offsets")
 
-    config = auto.AutoConfig(mask_hand_age=True, mask_eot_dead_features=True, eot_mask_version=3)
+    config = auto.AutoConfig(mask_hand_age=True, mask_eot_dead_features=True, eot_mask_version=3,
+                             bound_attacks=bound_attacks)
     stats = SimpleNamespace(config=config, dense_mean=torch.zeros(128), dense_std=torch.ones(128))
     auto.set_dense_stats(stats, training_games())
     if not torch.equal(stats.dense_mean, data["mean"]) or not torch.equal(stats.dense_std, data["std"]):
@@ -117,7 +120,7 @@ def run(args):
             saved = directory / "population.json"
             if not saved.is_file() or json.loads(saved.read_text()) != population:
                 raise ValueError(f"Missing or mismatched training population in {directory}")
-        verify_index(paths, pairs, held, args.data_index)
+        verify_index(paths, pairs, held, args.data_index, bound_attacks=getattr(args, "bound_attacks", False))
     else:
         out.mkdir(parents=True)
         (out / "held.json").write_text(json.dumps(sorted(held)) + "\n")
@@ -133,4 +136,5 @@ if __name__ == "__main__":
     parser.add_argument("--archetype", action="append", default=[], help="留出整个流派及其相似组")
     parser.add_argument("--out", type=Path, required=True, help="采集前新建的切分目录")
     parser.add_argument("--data-index", type=Path, help="给出时仅复核实际采集目录及既有索引")
+    parser.add_argument("--bound-attacks", action="store_true", help="核对攻击限幅索引与训练局统计")
     print(json.dumps(run(parser.parse_args()), sort_keys=True))

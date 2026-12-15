@@ -80,6 +80,8 @@ def prepare_data(args, model, *, keep_stats=False, index_workers=0):
                   dense_dim=model.config.dense_dim, eot=auto.eot_mask_settings(model.config))
     if model.config.mask_hand_age:
         source["mask_hand_age"] = True
+    if model.config.bound_attacks:
+        source["bound_attacks"] = True
     index = args.data_index
     if index and index.is_file():
         data = torch.load(index, map_location="cpu", weights_only=True)
@@ -146,12 +148,13 @@ if __name__ == "__main__":
     parser.add_argument("--data-index", type=Path, required=True)
     parser.add_argument("--workers", type=int, default=0, help="并行解压和统计分片的进程数，0 为串行流式读取")
     parser.add_argument("--holdout-seeds", type=Path)
+    parser.add_argument("--bound-attacks", action="store_true", help="以有界攻击特征计算统计，单独保存索引")
     parser.set_defaults(evaluate=None)
     args = parser.parse_args()
     if args.workers < 0:
         parser.error("--workers must be non-negative")
     config = auto.AutoConfig(history_mode="none", mask_eot_dead_features=True, eot_mask_version=3,
-                             mask_hand_age=args.mask_hand_age)
+                             mask_hand_age=args.mask_hand_age, bound_attacks=args.bound_attacks)
     stats = SimpleNamespace(config=config, dense_mean=torch.zeros(config.dense_dim), dense_std=torch.ones(config.dense_dim))
     train, val, holdout, _ = prepare_data(args, stats, index_workers=args.workers)
     print(json.dumps(dict(train_games=len(train), val_games=len(val), holdout_games=len(holdout))))

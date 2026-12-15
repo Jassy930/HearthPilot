@@ -39,6 +39,9 @@ DEFAULT_WORKER = default_worker(EXP / "bin/snap-v8-3/Experiment.dll")
 DEFAULT_DOTNET = Path.home() / ".dotnet/dotnet.exe"
 END_TURN = 5
 HAND_AGE = slice(84, 89)
+# FillDense64 的场攻、本人武器与可用攻击。END_012 会把有限的整数上限带入这七列。
+ATTACK_COLUMNS = (8, 9, 23, 29, 30, 31, 32)
+ATTACK_LIMIT = 50.
 ACTION_FLAGS = ("HasTarget", "TargetIsOwnHero", "TargetIsEnemyHero", "IsMinionPlayWithBoard")
 HISTORY_MODES = ("full", "prev_turns", "none")
 ACTION_HEADS = ("v3", "flat", "hierarchical", "query")
@@ -91,6 +94,7 @@ class AutoConfig:
     card_seed: int | None = None
     match_c_init: bool = False
     combat_bias: bool = False
+    bound_attacks: bool = False
 
     def __post_init__(self):
         if self.combat_bias and self.action_head != "flat":
@@ -141,6 +145,8 @@ class AutoConfig:
             fields["action_head"] = self.action_head
         if self.combat_bias:
             fields["combat_bias"] = True
+        if self.bound_attacks:
+            fields["bound_attacks"] = True
         if self.resource_encoder != "mean":
             fields["resource_encoder"] = self.resource_encoder
         if self.public_history != "counts":
@@ -397,6 +403,10 @@ class AutoStoneNet(nn.Module):
 
         self.register_buffer("dense_mean", torch.zeros(c.dense_dim))
         self.register_buffer("dense_std", torch.ones(c.dense_dim))
+        if c.bound_attacks:
+            mask = torch.zeros(c.dense_dim, dtype=torch.bool)
+            mask[list(ATTACK_COLUMNS)] = True
+            self.register_buffer("attack_columns", mask, persistent=False)
         self.cls_proj = nn.Linear(c.dense_dim + 2 * e + d, d)
         self.zone_attr_proj = nn.Linear(c.tok_attr_dim, e)
         self.tok_proj = nn.Linear(e, d)
@@ -564,6 +574,9 @@ class AutoStoneNet(nn.Module):
         if self.config.mask_hand_age:
             dense = dense.clone()
             dense[:, HAND_AGE] = 0
+        if self.config.bound_attacks:
+            # 输入与冻结教师共用，不能就地修改。
+            dense = torch.where(self.attack_columns, dense.clamp(-ATTACK_LIMIT, ATTACK_LIMIT), dense)
         return (dense - self.dense_mean) / self.dense_std
 
     def score_states(self, batch, memory, hist_last, hist_mask, privileged=False, return_aux=False, return_rep=False,
@@ -838,6 +851,8 @@ def save_checkpoint(path, model, vocab, **extra):
         del config["action_head"]
     if not model.config.combat_bias:
         del config["combat_bias"]
+    if not model.config.bound_attacks:
+        del config["bound_attacks"]
     if model.config.resource_encoder == "mean":
         del config["resource_encoder"]
     if model.config.public_history == "counts":
@@ -1377,6 +1392,8 @@ def dense_moments(game, config):
                              for s in game.get(key, ())], dtype=np.float64)
         if not len(values):
             continue
+        if config.bound_attacks:
+            values[:, ATTACK_COLUMNS] = values[:, ATTACK_COLUMNS].clip(-ATTACK_LIMIT, ATTACK_LIMIT)
         if config.mask_hand_age:
             values[:, HAND_AGE] = 0
         if key == "EotSamples" and config.mask_eot_dead_features:

@@ -108,7 +108,7 @@ def prepared_inputs(batch, mode):
 @torch.no_grad()
 def export(checkpoint, rollout, out, *, device="cuda", expect_student=None, mask_hand_age=False,
            expect_action_head=None, expect_resource_encoder=None, expect_public_history=None, expect_aux_task=None,
-           expect_card_init=None, expect_combat_bias=None, prepared=False):
+           expect_card_init=None, expect_combat_bias=None, expect_bound_attacks=None, prepared=False):
     model, vocab = load_checkpoint(checkpoint, device, mask_hand_age=mask_hand_age)
     model.eval().requires_grad_(False)
     cfg = model.config
@@ -120,6 +120,8 @@ def export(checkpoint, rollout, out, *, device="cuda", expect_student=None, mask
         raise ValueError(f"Expected action head {expect_action_head}, got {cfg.action_head}")
     if expect_combat_bias is not None and cfg.combat_bias != expect_combat_bias:
         raise ValueError(f"Expected combat bias {expect_combat_bias}, got {cfg.combat_bias}")
+    if expect_bound_attacks is not None and cfg.bound_attacks != expect_bound_attacks:
+        raise ValueError(f"Expected bound_attacks={expect_bound_attacks}, got {cfg.bound_attacks}")
     if expect_resource_encoder is not None and cfg.resource_encoder != expect_resource_encoder:
         raise ValueError(f"Expected resource encoder {expect_resource_encoder}, got {cfg.resource_encoder}")
     if expect_public_history is not None and cfg.public_history != expect_public_history:
@@ -287,6 +289,7 @@ if __name__ == "__main__":
     parser.add_argument("--expect-student", choices=("base", "multideck"), help="核对 B/C 学生类型后再导出")
     parser.add_argument("--expect-action-head", choices=ACTION_HEADS, help="核对训练检查点的动作头")
     parser.add_argument("--expect-combat-bias", action=argparse.BooleanOptionalAction, help="核对是否启用攻血差偏置")
+    parser.add_argument("--expect-bound-attacks", action=argparse.BooleanOptionalAction, help="核对归一化前的攻击限幅")
     parser.add_argument("--expect-resource-encoder", choices=RESOURCE_ENCODERS, help="核对剩余牌库编码方式")
     parser.add_argument("--expect-public-history", choices=PUBLIC_HISTORIES, help="核对公开历史编码方式")
     parser.add_argument("--expect-aux-task", choices=("none", *TASKS), help="核对仅训练使用的辅助监督")
@@ -297,4 +300,5 @@ if __name__ == "__main__":
            mask_hand_age=args.mask_hand_age,
            expect_action_head=args.expect_action_head, expect_resource_encoder=args.expect_resource_encoder,
            expect_public_history=args.expect_public_history, expect_aux_task=args.expect_aux_task,
-           expect_card_init=args.expect_card_init, expect_combat_bias=args.expect_combat_bias, prepared=args.prepared)
+           expect_card_init=args.expect_card_init, expect_combat_bias=args.expect_combat_bias,
+           expect_bound_attacks=args.expect_bound_attacks, prepared=args.prepared)

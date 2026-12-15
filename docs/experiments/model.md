@@ -1417,3 +1417,79 @@ student=("${fit[@]}" --collector "$r12a" --epochs 1 --workers 3)
 ```bash
 "$py" exp/train_distill.py "${common[@]}" --collector "$r12a" --evaluate "$locked/final.pt"
 ```
+
+## 2026-12-16 · 随机学生的攻击极值限幅对照
+
+**只改学生的七列归一化。** 在下述 5,996 个训练状态上，旧统计经 BF16 舍入后，七列都无法区分原值 0 和 0.2。用 `--bound-attacks` 后七列均能区分。这里的 0.2 对应一攻除以 5。只验证了分辨力和训练、导出一致性，尚无真实学生的策略 KL、价值 AUC 或胜率结果。
+
+代码基于 `260e7cb`，另在 `e72bf39` 的独立副本验证并行统计、迁移和查询头。北京时间 00:01–00:15，dt Ryzen 9 9950X3D，核 23、nice 18、内存组 1800 MiB、禁用交换和 CUDA。沿用第三批 `a866812` 引擎、`29541b1` 服务、37.2.2 Top100、严格 R12a 的逐局压缩轨迹。保留该批既有搜索局限。
+
+### 极值来自哪些字段
+
+[InfinityRules](../../fasterstone/engine/SabberStoneCore/src/Actions/InfinityRules.cs) 用 `int.MaxValue` 表示无限属性。装备 `END_012` 时攻击达到该值，即使武器不能打英雄，[FillDense64](../../exp/MetaSearchNet.cs) 仍把它计入未冻结随从与武器的攻击和。这个和不检查所有行动条件，不能当作实际可造成的伤害。`TIME_024` 在回合开始触发后也能把随从攻击设为同一值，此处只核对了源码。`END_018` 改动手牌费用，手牌费用和逐张取至多 10。
+
+按原共享索引在两个目录各取前 48 个种子（9000000–9000047、9002048–9002095），排除普通验证和下文四个留出种子后只读训练局。168 局、18,431 个状态，耗时 3.51 秒。42 个决策和 2 个回合末出现绝对值超过一百万的攻击特征。其中 30 个决策只涉及第 23、30、31 列，另 8 个同时涉及第 8、23、30、31 列，剩下 4 个涉及第 9、29、32 列。两处回合末均涉及第 8、30、31 列。开局未见。普通攻击特征最高 11.4，其余列均未超过 50。
+
+例如种子 9000039 主座 1 的 `Steps[37]` 由座 2 行动，第 23 列为 858,993,500，第 30、31 列为 429,496,740。另一个主座的 `Steps[30]` 在座 1 视角出现第 8 列极值，`Steps[33]` 换到座 2 视角后对应第 9、29、32 列，场上有 `CORE_NEW1_018`。这些是浮点序列化值。
+
+### 只用训练局拟合
+
+在每个目录的前 16 个种子中留出 9000000、9000011、9002050、9002055 的双座，其余按种子能否被 10 整除区分验证与训练。52 训、4 验、8 留出。仅训练局的 `Steps`、`EotSamples`、`Turn0Samples` 贡献均值和标准差。参考 `MetaSearchNet.NormalizeDense` 的 ±50 界，在计算统计前只截断下表七列。[模型](../../exp/train_autostone.py) 在 `normalized_dense` 做同样的非原地截断，训练、单步和导出共用。范围内原值保留，超过界限的不同攻击值会合并。冻结教师始终收到原始攻击值。
+
+| Dense128 下标 | 原特征，均除以 5 | 原标准差 | 限幅后标准差 |
+| --- | --- | ---: | ---: |
+| 8 | 己方场攻 | 13,579,610 | 2.312835 |
+| 9 | 对手场攻 | 5,546,165.5 | 1.748348 |
+| 23 | 己方武器攻击乘耐久 | 35,890,264 | 2.957663 |
+| 29 | 对手攻击和减己方血甲加一，最低为零 | 5,546,165.5 | 1.051907 |
+| 30 | 己方攻击和减对手血甲加一，最低为零 | 33,683,344 | 3.145824 |
+| 31 | 己方攻击和 | 33,683,344 | 3.395139 |
+| 32 | 对手攻击和 | 5,546,165.5 | 1.763910 |
+
+5,996 个训练状态中仅 23 行触发截断。串行及单进程预读建索引分别用 1.33、2.14 秒，索引相同。[留出核验](../../exp/holdout_audit.py) 及独立重算的全部 FP32 统计和标准化结果逐位一致，复核用 2.00 秒。第一次比较无索引路径时，按行断言在留出部分失败。核实后，训练与普通验证顺序、训练统计及三个集合成员均相同。无索引时先收集原训练部分再收集原验证部分的留出局，有索引时按物理分片顺序。保留原顺序，两组均用各自索引，避免评测组批差异。
+
+**另一个输入风险。** 对手武器乘耐久的第 24 列在抽样中最大 2.4，未来其他构筑仍可能超界。[AutoStoneWorker.AddEffects](../../exp/AutoStoneWorker.cs) 把武器攻击除以 5 放入效果 token 的 `Attrs[8]`，抽样有 38 处己方区域 6 的 `END_012` 为 429,496,740。该输入不计入 Dense 统计，本轮两组都保留。不能据此推断所有极值已消除。
+
+### 小测试和导出
+
+```bash
+"$py" -m pytest -q exp/test_bound_attacks.py
+```
+
+[四项 CPU 回归](../../exp/test_bound_attacks.py) 用单层、16 维、2 头小模型，随机学生种子 42、教师 43。合成 6 训、2 验、4 留出，批量 3，一轮两步，学习率 3e−4。初值及 RNG 不变，冻结教师的输入、策略、估值和搜索目标逐位相同。中断一步续训和完整训练的最终权重相同，混用旧索引、错配断点或错配导出标记会被拒绝。分支 4 项通过，集成副本连同迁移回归共 19 项通过，耗时 2.59 秒，峰值 RSS 843,436 KiB。另有曲线、留出、规模回归共 24 项通过。
+
+只取训练种子 9000009 主座 2 的一局输入，复用原卡号词表。以种子 42 的随机小模型、上述 52 局统计、`both` 和 `public_counts` 分别导出 `flat` 与集成版 `query`。CPU BF16 TorchScript 重载后，1、8、32 行的策略与价值在普通方法和预处理方法下均与直接前向逐位一致，手工预先截断也相同。32 行中含 1 行极值。把每行第 8 列增加 0.2，分别有 32、31 行的策略或价值变化。用时 1.46 秒，峰值 RSS 779,624 KiB。跟踪时仍有按动作宽度选择分支的 PyTorch 警告，仅覆盖上述多动作输入。未跑 CUDA、C++ 实机回放或真实训练。
+
+[原生解包](../../native/wire.h) 对 Dense 只做有限性检查与原有回合末掩码，[推理服务](../../native/inference.h) 复制原值。新变换随 TorchScript 模型导出，不改协议，`vocab.json` 记录 `bound_attacks=true`。默认关闭，不写该字段，旧检查点和索引照旧。显式开启仅适用于随机学生，已有模型评估时只核对。A′、迁移初始化和正式 V4-S 的默认行为不变。
+
+### 主线同预算复核
+
+8,192 局无独立留出时沿用 7,372 训、820 验、1,843 步。先比较完整验证的配对策略 KL、回合末及开局 AUC，再做独立对局。两组统一保存间隔，切勿跨组复用统计。若启用独立留出，按上节流程固定 `held`，建索引后用 `holdout_audit.py` 的同一选择复核，限幅组另加 `--bound-attacks`。模型冻结后才用相应索引执行 `--evaluate`。导出样例从训练局取，旁边提供对应的 `plan.json`。以下为集成版主线排期命令，本轮仅校验训练参数解析及脚本语法。
+
+```bash
+set -euo pipefail
+# py、r12a、a、b、out、shard 由主线指定。shard 取含 plan.json 的目录中的训练分片。
+data=(--offline-dirs "$a" "$b" --mask-hand-age)
+blind=()
+# 独立留出实验时两组同时启用下面两行
+# data+=(--holdout-seeds "$held")
+# blind+=(--defer-holdout)
+train=(--collector "$r12a" --student multideck --public-history public_counts
+       --token-init both --action-head flat --lr 3e-4 --seed 42 --epochs 1
+       --batch-games 4 --workers 3 --save-every 500 --device cuda --bf16)
+for name in control bounded; do
+    flags=()
+    expect=--no-expect-bound-attacks
+    if [[ $name == bounded ]]; then
+        flags=(--bound-attacks)
+        expect=--expect-bound-attacks
+    fi
+    inputs=("${data[@]}" --data-index "$out/$name-index.pt" "${flags[@]}")
+    "$py" exp/distill_data.py "${inputs[@]}" --workers 4
+    "$py" exp/train_distill.py "${inputs[@]}" "${train[@]}" "${blind[@]}" --out "$out/$name"
+    "$py" exp/export_native_policy.py "$out/$name/final.pt" "$shard" "$out/$name-export" \
+        --expect-student multideck --expect-action-head flat --expect-public-history public_counts \
+        "$expect" --prepared
+done
+"$py" exp/distill_curve.py --run "control=$out/control" --run "bounded=$out/bounded"
+```
