@@ -37,6 +37,8 @@ for variant in ref native; do
     else
         app=("${worker[@]}")
     fi
+    "${app[@]}" mulligan-sampling-verify > "$run/$variant.mulligan"
+    grep -Fxq 'Mulligan sampling regression passed.' "$run/$variant.mulligan"
     "${app[@]}" autostone-srb-sample "${srb[@]}" fixture=1 score_s5=0 seeds=3 target_roots=4 \
         search_mode=gumbel rollout_k=16 out="$run/$variant.roots"
     "${app[@]}" autostone-srb-render "${srb[@]}" in="$run/$variant.roots" out="$run/$variant.render"
@@ -58,7 +60,7 @@ for stage in disagree rollouts scores delta meta; do
     test "$(wc -l < "$run/ref.$stage")" -eq 2
     cmp "$run/ref.$stage" "$run/native.$stage"
 done
-for stage in roots render audit; do
+for stage in mulligan roots render audit; do
     cmp "$run/ref.$stage" "$run/native.$stage"
 done
 "${worker[@]}" autostone-srb-render-verify "${srb[@]}" in="$run/native.roots" cases=4
@@ -122,7 +124,7 @@ isolated "$bin/EngineProof" --snapshot-export "$run/native/exchange"
 isolated "$bin/EngineProof" --snapshot-child "$run/ref/exchange"
 dotnet "$proof" --snapshot-child "$run/native/exchange"
 diff -qr "$run/ref/exchange" "$run/native/exchange"
-for suite in runtime shared-fixtures clone events hero-shield poisonous targeting achievement-history offline-pool-decisions snapshot-schema-ids rewind cross-class standard-sets; do
+for suite in runtime shared-fixtures clone mulligan-replacements events hero-shield poisonous targeting achievement-history offline-pool-decisions snapshot-schema-ids rewind cross-class standard-sets; do
     isolated "$bin/EngineProof" "--$suite-only"
 done
 isolated "$bin/EngineProof" --decisions-only --full
