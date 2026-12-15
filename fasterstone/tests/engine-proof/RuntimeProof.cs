@@ -99,6 +99,22 @@ internal static class RuntimeProof
             !typeof(List<Order[]>).IsVisible && typeof(List<string>).IsVisible &&
             typeof(List<string>).GetDefaultMembers().Single() is PropertyInfo { Name: "Item" },
             "enum, type visibility and collection indexer metadata");
+        var sorted = (SortedSet<string>)typeof(SortedSet<string>).GetConstructor(Type.EmptyTypes)?.Invoke(null);
+        Core2026Proof.Check(sorted != null && sorted.Add("b") && sorted.Add("a") && sorted.Min == "a",
+            "set constructor and order");
+        Core2026Proof.Check(!typeof(string[]).IsDefined(typeof(SerializableAttribute), true) &&
+            typeof(string[]).GetCustomAttributes(false).Length == 0 &&
+#if HEARTHPILOT_NATIVE_AOT
+            // NativeAOT 只保留数组的可序列化标记，特性列表为空。
+            (typeof(int[,]).Attributes & TypeAttributes.Serializable) != 0 &&
+            typeof(int[,]).GetCustomAttributesData().Count == 0 &&
+#else
+            typeof(int[,]).GetCustomAttributesData().Single().AttributeType == typeof(SerializableAttribute) &&
+#endif
+            typeof(string).IsDefined(typeof(SerializableAttribute), false) &&
+            typeof(string).GetCustomAttributesData().Count(a => a.AttributeType == typeof(SerializableAttribute)) == 1 &&
+            typeof(System.Collections.IDictionary).GetCustomAttribute<DefaultMemberAttribute>()?.MemberName == "Item",
+            "array and interface metadata");
         var property = typeof(Fault).GetProperty(nameof(Fault.Value));
         var getter = property.GetMethod;
         Expect<TargetInvocationException>(() => getter.Invoke(null, null));
