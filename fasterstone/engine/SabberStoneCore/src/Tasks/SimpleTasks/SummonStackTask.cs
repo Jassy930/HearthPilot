@@ -11,6 +11,7 @@
 // MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 // GNU Affero General Public License for more details.
 #endregion
+using System.Collections.Generic;
 using SabberStoneCore.Actions;
 using SabberStoneCore.Model;
 using SabberStoneCore.Model.Entities;
@@ -40,20 +41,22 @@ namespace SabberStoneCore.Tasks.SimpleTasks
 			in IPlayable target,
 			in TaskStack stack = null)
 		{
-			if (controller.BoardZone.IsFull || stack?.Playables.Count == 0) return TaskState.STOP;
+			if (stack?.Playables is not { Count: > 0 } selected) return TaskState.STOP;
 
-			for (int i = 0; i < stack?.Playables.Count; i++)
+			// 后续突袭或亡语只作用于实际召唤的随从，双方场位独立。
+			var summoned = new List<IPlayable>(selected.Count);
+			foreach (var card in selected)
 			{
-				IPlayable p = stack.Playables[i];
-
-				if (p is BoardObject || p.Controller.BoardZone.IsFull) continue;
+				if (card is not Minion minion || minion.Controller.BoardZone.IsFull) continue;
 
 				if (RemoveFromZone)
-					p.Zone.Remove(p);
-				Generic.SummonBlock(game, (Minion) p, -1, source);
+					minion.Zone.Remove(minion);
+				Generic.SummonBlock(game, minion, -1, source);
+				summoned.Add(minion);
 			}
 
-			return TaskState.COMPLETE;
+			stack.Playables = summoned;
+			return summoned.Count == 0 ? TaskState.STOP : TaskState.COMPLETE;
 		}
 	}
 }
