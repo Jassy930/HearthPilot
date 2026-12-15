@@ -35,7 +35,7 @@ def load_decks(directories, vocab):
     return decks
 
 
-def add_context(inputs, states):
+def add_context(inputs, states, *, defer_log=False):
     batch, history, rows, cursors = inputs
     # 批内相同的本人牌表共享集合编码，索引只用于取行。
     unique = {}
@@ -49,4 +49,5 @@ def add_context(inputs, states):
     visible = (kind > 0) & (kind != 5) & (kind != 8) & (kind != 10)
     events = F.one_hot(kind + 16 * own, 32) * visible.unsqueeze(-1)
     prefixes = F.pad(events.cumsum(1), (0, 0, 1, 0))
-    batch["event_counts"] = prefixes[rows, cursors].float().log1p()
+    counts = prefixes[rows, cursors].float()
+    batch["event_counts"] = counts if defer_log else counts.log1p()

@@ -1389,7 +1389,7 @@ def reference_trajectory_inputs(reference, config, inputs, games, vocab, args, *
     return trajectory_batch(games, vocab, args.device, args, privileged=privileged, config=reference.config)[0]
 
 
-def pack_trajectories(games, device, privileged=False, config=AutoConfig()):
+def pack_trajectories(games, device, privileged=False, config=AutoConfig(), *, defer_event_log=False):
     rows, histories, history_rows, cursors = [], [], [], []
     targets, hp, turns, state_turns, weights, offsets_by_row, kinds = [], [], [], [], [], [], []
     step_rows, eot_rows, policy_rows, chosen, soft_targets, private_rows = [], [], [], [], [], []
@@ -1452,7 +1452,7 @@ def pack_trajectories(games, device, privileged=False, config=AutoConfig()):
     inputs = batch, pack_history(histories, device), tensor(history_rows, torch.long), tensor(cursors, torch.long)
     if config.use_deck_context:
         from multideck import add_context
-        add_context(inputs, rows)
+        add_context(inputs, rows, defer_log=defer_event_log)
     return inputs, {
         "outcome": tensor(targets), "hp": tensor(hp), "turns": tensor(turns),
         "state_turns": tensor(state_turns, torch.long), "weights": tensor(weights),

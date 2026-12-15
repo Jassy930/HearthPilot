@@ -212,7 +212,8 @@ class DistillTests(unittest.TestCase):
             zero["SearchVisits"] = [0, 0]
             g["Steps"].append(zero)
             before = student.pol_head2.weight.detach().clone()
-            count, kl = update(student, collector, auto.online_optimizer(student, 3e-4), [g], VOCAB, self.args)
+            batch = auto.trajectory_batch([g], VOCAB, self.args.device, self.args, config=student.config)
+            count, kl = update(student, collector, auto.online_optimizer(student, 3e-4), *batch, self.args)
             self.assertEqual(count, 1)
             self.assertGreater(kl, 0.)
             self.assertFalse(torch.equal(before, student.pol_head2.weight))

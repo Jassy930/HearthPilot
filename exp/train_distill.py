@@ -12,7 +12,7 @@ import time
 import torch
 from torch.nn import functional as F
 
-from distill_data import file_stamp, prepare_data
+from distill_data import file_stamp, prepare_data, training_batches
 import train_autostone as auto
 
 
@@ -27,8 +27,7 @@ def random_model(vocab_size, seed, multideck=False):
     return model
 
 
-def update(model, collector, optimizer, games, vocab, args):
-    inputs, targets = auto.trajectory_batch(games, vocab, args.device, args, config=model.config)
+def update(model, collector, optimizer, inputs, targets, args):
     select = targets["has_search_q"]
     rows = targets["policy_rows"][select]
     with torch.no_grad(), auto.autocast(args):
@@ -158,13 +157,13 @@ def run(args):
         if not start:
             count = kl_sum = 0
         model.train()
-        for entries in auto.batches(train[start * args.batch_games:], args.batch_games):
+        for inputs, targets in training_batches(train[start * args.batch_games:], args, vocab, model.config):
             step += 1
             lr = (args.lr * step / warmup if step <= warmup else
                   auto.schedule(args.lr, args.lr * 0.1, (step - warmup) / (steps - warmup)))
             for group in optimizer.param_groups:
                 group["lr"] = lr
-            n, kl = update(model, collector, optimizer, auto.load_indexed_games(entries), vocab, args)
+            n, kl = update(model, collector, optimizer, inputs, targets, args)
             count += n
             kl_sum += kl
             complete = step % per_epoch == 0
@@ -201,6 +200,7 @@ def main():
     parser.add_argument("--bf16", action="store_true")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--batch-games", type=int, default=4)
+    parser.add_argument("--workers", type=int, default=0, help="并行读取和编码训练批次的 CPU 进程数，0 为串行")
     parser.add_argument("--epochs", type=int, default=1)
     parser.add_argument("--lr", type=float, default=3e-4)
     parser.set_defaults(in_turn_vf_weight=0.25, eot_vf_weight=2.5, turn0_weight=1.5,
@@ -209,6 +209,8 @@ def main():
     args = parser.parse_args()
     if args.student and args.out is None:
         parser.error("--student requires --out")
+    if args.workers < 0:
+        parser.error("--workers must be non-negative")
     if args.from_collector and args.student != "multideck":
         parser.error("--from-collector requires --student multideck")
     if args.evaluate and (args.resume or args.max_updates is not None):
