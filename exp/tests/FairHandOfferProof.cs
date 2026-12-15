@@ -7,6 +7,12 @@ using SabberStoneCore.Tasks.PlayerTasks;
 
 internal static partial class TurnValueExperiment
 {
+    private static FairBotState.FairWorldTemplate FairChoiceTemplate(Game game, int seat, AutoMatchTrace trace) =>
+        FairBotState.CreateTemplate(game, seat, DeckStyle.Control, new FairOptions {
+            TrackOwnDeck = true, Observations = trace.Ledger(seat), RemoveOpponentSecrets = true,
+            MaterializeOwnDeckTriggers = true, ShowOwnCarriedCards = true, ShowPublicCaptures = true
+        });
+
     private static void VerifyHandOffers()
     {
         foreach (int seat in new[] { 1, 2 })
@@ -58,10 +64,7 @@ internal static partial class TurnValueExperiment
             FairMove(game, trace, t => t.Source == augur);
             var (root, events) = SrbEncode(game, trace, seat);
             var rows = new List<string> { JsonSerializer.Serialize(root, AutoJson), JsonSerializer.Serialize(events, AutoJson) };
-            var template = FairBotState.CreateTemplate(game, seat, DeckStyle.Control, new FairOptions {
-                TrackOwnDeck = true, Observations = trace.Ledger(seat), RemoveOpponentSecrets = true,
-                MaterializeOwnDeckTriggers = true, ShowOwnCarriedCards = true, ShowPublicCaptures = true
-            });
+            var template = FairChoiceTemplate(game, seat, trace);
             foreach (int world in new[] { 3, 5 })
             {
                 var state = template.Instantiate(world);
