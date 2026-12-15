@@ -12,6 +12,7 @@ import card_semantics as cards
 from deck_pool import Deck
 from export_native_policy import export, prepared_inputs
 from multideck import deck_tokens
+from test_distill_aux import DECKS as PAIRED_DECKS, damage_game
 from test_distill_resume import tiny
 from test_train_distill import VOCAB, game
 from test_v4 import DECKS
@@ -67,17 +68,22 @@ def test_public_bag_keeps_identity_scale_and_shared_random_stream(catalog, mode)
         cards.initialize_cards(tiny(2, 42), {"unknown": 1}, mode, 42)
 
 
-@pytest.mark.parametrize("mode", auto.CARD_INITS)
-def test_public_card_training_resume_and_export(tmp_path, monkeypatch, catalog, mode):
+@pytest.mark.parametrize(("mode", "damage_history", "head"), [
+    *((mode, None, "flat") for mode in auto.CARD_INITS),
+    *(("lexical", history, head) for history in ("public_counts", "recent")
+      for head in auto.ACTION_HEADS if head in ("flat", "query"))])
+def test_public_card_training_resume_and_export(tmp_path, monkeypatch, catalog, mode, damage_history, head):
     monkeypatch.setattr(distill, "random_model", tiny)
-    monkeypatch.setattr("multideck.load_decks", lambda *_: DECKS)
-    monkeypatch.setattr("export_native_policy.load_decks", lambda *_: DECKS)
+    decks = PAIRED_DECKS if damage_history else DECKS
+    monkeypatch.setattr("multideck.load_decks", lambda *_: decks)
+    monkeypatch.setattr("export_native_policy.load_decks", lambda *_: decks)
     collector = tmp_path / "collector.pt"
     auto.save_checkpoint(collector, tiny(5, 9), VOCAB)
     assert "card_init" not in torch.load(collector, weights_only=True)["config"]
     shard = tmp_path / "rollout-0.jsonl"
-    sample = game()
-    sample["Steps"] *= 8
+    sample = damage_game() if damage_history else game()
+    if not damage_history:
+        sample["Steps"] *= 8
     shard.write_text("".join(json.dumps(dict(sample, Seed=s)) + "\n" for s in (1, 2, 10)))
 
     def run(*options):
@@ -90,7 +96,9 @@ def test_public_card_training_resume_and_export(tmp_path, monkeypatch, catalog, 
         run("--student", "multideck", "--out", str(tmp_path / name), *options)
         return tmp_path / name / "final.pt"
 
-    base = ["--token-init", "both", "--action-head", "flat", "--public-history", "public_counts"]
+    base = ["--token-init", "both", "--action-head", head, "--public-history", damage_history or "public_counts"]
+    if damage_history:
+        base.extend(["--aux-task", "damage"])
     opts = [*base, "--card-init", mode]
     other = "lexical" if mode == "stats" else "stats"
     fit("part", *opts, "--max-updates", "1")
@@ -108,6 +116,9 @@ def test_public_card_training_resume_and_export(tmp_path, monkeypatch, catalog, 
     torch.testing.assert_close(resumed.state_dict(), model.state_dict(), atol=0, rtol=0)
     assert model.config == resumed.config
     meta = dict(card_init=mode, card_seed=42, card_source="example/build/bag-v1")
+    if damage_history:
+        meta.update(action_head=head, public_history=damage_history, aux_task="damage", aux_weight=.1,
+                    privileged_supervision=False)
     assert meta.items() <= model.config.variants().items()
     for line in (full.parent / "metrics.jsonl").read_text().splitlines():
         assert meta.items() <= json.loads(line).items()
@@ -122,10 +133,15 @@ def test_public_card_training_resume_and_export(tmp_path, monkeypatch, catalog, 
     run("--evaluate", str(full), "--card-init", mode)
     with pytest.raises(ValueError, match="card initialization"):
         export(full, shard, tmp_path, device="cpu", expect_card_init="none")
-    export(full, shard, tmp_path, device="cpu", expect_card_init=mode, expect_student="multideck")
-    files = {"vocab.json": ""}
-    torch.jit.load(str(tmp_path / "policy.pt"), _extra_files=files)
+    export(full, shard, tmp_path, device="cpu", expect_card_init=mode, expect_student="multideck",
+           prepared=bool(damage_history), expect_aux_task="damage" if damage_history else "none")
+    files = {"vocab.json": "", "prepared": ""}
+    policy = torch.jit.load(str(tmp_path / "policy.pt"), _extra_files=files)
     assert meta.items() <= json.loads(files["vocab.json"]).items()
+    if damage_history:
+        assert files["prepared"] == f"flat_v1 {damage_history}".encode()
+        for method in (policy.forward, policy.values, policy.prepared_policy, policy.prepared_values):
+            assert "aux_head" not in str(method.inlined_graph)
     auto.save_checkpoint(collector, model, VOCAB)
     updated, _ = auto.load_checkpoint(fit("next", "--from-collector", "--seed", "43"), "cpu")
     assert updated.config == model.config and torch.equal(updated.sem_emb, model.sem_emb)
