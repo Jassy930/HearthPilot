@@ -209,21 +209,8 @@ namespace SabberStoneCore.Model
 			}
 		}
 
-		// History only: separateActivation keeps a queued repeat wave separate even when aura rows precede its DEATHS block.
-		public void Enqueue(in ISimpleTask task, in Controller controller, in IEntity source, in IPlayable target,
-            int deathId = 0, bool orderDeathByPlay = false, int? deathOrder = null, Trigger deathTrigger = null, QueuedSpellActivation historyCast = null,
-            bool historyTrigger = false, int? triggerKeyword = null, int subOption = -1, bool separateActivation = false, Trigger triggerActivation = null)
+		private Queue<TaskInstance> EnsureCurrentQueue()
 		{
-			//if (_eventFlag)	// flag = true means Event starts and no tasks queue yet
-			//{
-			//	if (CurrentQueue.Count != 0) // Check if an ongoing event exists
-			//		_eventStack.Push(new Queue<TaskInstance>());
-
-			//	_eventFlag = false;
-			//	_numEventsStarted--;
-			//}
-
-			//Stack<Queue<TaskInstance>> stack = _eventStack;
 			Queue<TaskInstance> queue = CurrentQueue;
 			if (queue == null)
 			{
@@ -236,7 +223,15 @@ namespace SabberStoneCore.Model
 				else queue = _baseQueue ??= new Queue<TaskInstance>();
 				CurrentQueue = queue;
 			}
+			return queue;
+		}
 
+		// History only: separateActivation keeps a queued repeat wave separate even when aura rows precede its DEATHS block.
+		public void Enqueue(in ISimpleTask task, in Controller controller, in IEntity source, in IPlayable target,
+            int deathId = 0, bool orderDeathByPlay = false, int? deathOrder = null, Trigger deathTrigger = null, QueuedSpellActivation historyCast = null,
+            bool historyTrigger = false, int? triggerKeyword = null, int subOption = -1, bool separateActivation = false, Trigger triggerActivation = null)
+		{
+			var queue = EnsureCurrentQueue();
 			var capturedTarget = target ?? Actions.PayloadRules.ExecutionCapture(source);
             int repeats = triggerKeyword == (int)GameTag.DEATHRATTLE ? Actions.DeathrattleRules.Repeats(controller,source) : 1;
             // A task queued by its source's own running effect rejoins that block (PowerHistory.JoinQueuedContinuation): any
@@ -286,9 +281,8 @@ namespace SabberStoneCore.Model
 			if (!_hasPendingTask) return;
 			_hasPendingTask = false;
 
-			if (CurrentQueue == null && (_eventStack?.Count is null or 0))
-				CurrentQueue = _baseQueue ??= new Queue<TaskInstance>();
-			do CurrentQueue.Enqueue(_pendingTasks.Dequeue());
+			var queue = EnsureCurrentQueue();
+			do queue.Enqueue(_pendingTasks.Dequeue());
 			while (_pendingTasks.Count != 0);
 		}
 
