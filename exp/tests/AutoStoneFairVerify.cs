@@ -416,7 +416,7 @@ internal static partial class TurnValueExperiment
             Require(history.Length == 2 && !history[0].IsOwn && history[0].SourceCardId == (secret ? "UNKNOWN_SECRET" : id),
                 "Opponent action visibility is wrong.");
             Require(secret ? state.OppPlayed.Length == 0 : state.OppPlayed.SequenceEqual([new CountAtom(id, 1)]),
-                "Opponent posterior must include only visible plays from the starting deck.");
+                "Opponent posterior must include only visible plays.");
             FairMove(game, trace, t => t.PlayerTaskType == PlayerTaskType.END_TURN);
             var step = trace.Steps.Last();
             Require(step.OppHandIds.Contains(id) && step.OppDeckCounts.Single().Id == id &&
@@ -428,6 +428,25 @@ internal static partial class TurnValueExperiment
         Require(Observe("EX1_287", true) == Observe("EX1_289", true),
             "Two unrevealed Mage secrets produced different public states or histories.");
         Observe("CS2_182", false);
+
+        var game = FairFixture();
+        var p = game.CurrentPlayer;
+        p.BaseMana = 10;
+        var trace = FairTrace(game);
+        var first = p.HandZone.First();
+        FairMove(game, trace, t => t.Source == first);
+        var before = SrbEncode(game, trace, 2).State;
+        p.HandZone.Add(p.BoardZone.Remove((Minion)first));
+        trace.BeforeDecision(game);
+        var after = SrbEncode(game, trace, 2).State;
+        Require(before.OppPlayed.SequenceEqual([new CountAtom("CS2_182", 1)]) &&
+            before.OppPlayed.SequenceEqual(after.OppPlayed) && before.Dense128[95] == after.Dense128[95],
+            "A private return changed public play evidence.");
+        var fork = trace.ForkReplay();
+        FairMove(game, trace, t => t.Source == first);
+        Require(SrbEncode(game, trace, 2).State.OppPlayed.SequenceEqual([new CountAtom("CS2_182", 2)]) &&
+            SrbEncode(game, fork, 2).State.OppPlayed.SequenceEqual(before.OppPlayed),
+            "A replayed card must count only in the branch where it was played.");
     }
 
     private static void FairImportedHistory()
@@ -467,6 +486,16 @@ internal static partial class TurnValueExperiment
             action with { EventType = 5 }, action with { EventType = 8 }, action with { EventType = 10 }, future
         ]), game.Turn);
         var reversed = AutoMatchTrace.ForTruncatedRollout(game, 37, 1, log, null, trace.Brain).Log(2);
+        Require(log.OpponentPlays.Length == 0 && reversed.OpponentPlays.Length == 256,
+            "The 256-event history window truncated full-game play counts.");
+        var branch = new AutoEventLog(1).Clone();
+        branch.AddStartOfGame(2, "REV_018", 0);
+        branch.SeedHistory(new[] { "UNKNOWN", "INVALID", "EX1_287", "COIN_01", "GAME_005" }
+            .Select(id => visible with { IsOwn = false, SourceCardId = id }), game.Turn);
+        Require(branch.OpponentPlays.SequenceEqual(["GAME_005", "GAME_005"]),
+            "Imported actions leaked unknown cards or discarded repeated plays.");
+        branch.SeedHistory([visible], game.Turn);
+        Require(branch.OpponentPlays.Length == 0, "Replacing history retained stale play counts.");
         foreach (var history in new[] { log, reversed, reversed.CloneForSampledReply(log) })
         {
             int code = history == log ? 17 : 1;

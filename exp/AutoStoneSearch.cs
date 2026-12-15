@@ -793,7 +793,7 @@ internal static partial class TurnValueExperiment
         private V63Turn CreateV63Turn(Game game, FairBotState root, bool finalistTeacher = false)
         {
             var ctrl = Seat(game, actor);
-            var played = AutoPublicPlays(game, ctrl);
+            var played = PolicyPublicPlays(trace.Log(actor), ctrl);
             var evaluator = CreateV63Evaluator(root, played);
             if (!finalistTeacher && search.EotEval != "v63_deep" && search.ReplyMode != "v63_minimax")
                 return new V63Turn(evaluator, played, null, 0, 0, 0, 0);
@@ -954,7 +954,7 @@ internal static partial class TurnValueExperiment
             {
                 var ctrl = Seat(game, actor);
                 var facts = trace.Facts(game, ctrl);
-                var played = AutoPublicPlays(game, ctrl);
+                var played = PolicyPublicPlays(rootLog, ctrl);
                 rootSample = EncodeAutoState(game, ctrl, facts, played, trace.Temporal(game, ctrl, facts, played),
                     rootLog.TurnStep, out _);
                 WithContext(rootSample, rootLog, ctrl.PlayerId == actor);

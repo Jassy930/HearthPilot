@@ -505,8 +505,8 @@ internal static partial class TurnValueExperiment
     {
         var ctrl = Seat(game, seat);
         var facts = trace.Facts(game, ctrl);
-        var played = AutoPublicPlays(game, ctrl);
         var log = trace.Log(seat);
+        var played = log.OpponentPlays;
         var sample = EncodeAutoState(game, ctrl, facts, played, trace.Temporal(game, ctrl, facts, played),
             log.TurnStep, out _);
         return (sample, log.Recent());
@@ -1434,7 +1434,7 @@ internal static partial class TurnValueExperiment
         public double SrbTruncatedStatic(Game game, int worldSeed)
         {
             var state = SrbFair(game, actor, worldSeed, trace.Ledger(actor));
-            var evaluator = CreateV63Evaluator(state, AutoPublicPlays(game, Seat(game, actor)));
+            var evaluator = CreateV63Evaluator(state, PolicyPublicPlays(trace.Log(actor), Seat(game, actor)));
             return WithV63Hooks(() => state.Evaluate(evaluator) / 100.0);
         }
 

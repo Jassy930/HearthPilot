@@ -138,12 +138,6 @@ internal static partial class TurnValueExperiment
         }
     }
 
-    private static string[] AutoPublicPlays(Game game, Controller controller)
-    {
-        var (history, hidden) = ReadableAutoHistory(game, controller);
-        return CollectOpponentPlays(history, controller, hidden);
-    }
-
     private static bool AutoKnown(FairCard card) => card != null && !card.Unknown && !string.IsNullOrEmpty(card.CardId);
     // Watfin 以特殊定义和部件字段保存正确答案。只投影卡号，费用、身材、种族仍取可见的变体。
     private const string WatfinAnswer = DiscoverRealRules.WatfinAnswer;
@@ -981,6 +975,7 @@ internal static partial class TurnValueExperiment
         private int burnedHistoryCursor;
         public int TurnStep { get; private set; }
         public int Count => count;
+        public string[] OpponentPlays { get; private set; } = [];
 
         public AutoEventLog(int seat)
         {
@@ -993,6 +988,7 @@ internal static partial class TurnValueExperiment
             turn = source.turn;
             TurnStep = source.TurnStep;
             burnedHistoryCursor = source.burnedHistoryCursor;
+            OpponentPlays = source.OpponentPlays;
             count = source.count;
             fork = true;
             prefixCount = source.fork ? source.prefixCount : source.count;
@@ -1068,6 +1064,10 @@ internal static partial class TurnValueExperiment
 
         private void Add(AutoEvent item)
         {
+            // 只累加出牌当时看见的牌名。洗回、暂存、变形不能回写先前的公开记录。
+            if (!item.IsOwn && item.EventType == AutoPlay + 1 && !string.IsNullOrEmpty(item.SourceCardId)
+                && item.SourceCardId is not ("UNKNOWN" or "INVALID" or "UNKNOWN_SECRET" or WatfinAnswer))
+                OpponentPlays = [.. OpponentPlays, item.SourceCardId];
             if (fork)
             {
                 tail = new EventTail(item, tail);
@@ -1087,10 +1087,11 @@ internal static partial class TurnValueExperiment
         public void SeedHistory(IEnumerable<AutoEvent> history, int currentTurn)
         {
             if (history == null) return;
-            if (shared) events = [];
+            if (shared || fork) events = [];
             else Array.Clear(events, 0, count);
             shared = false;
             count = 0;
+            OpponentPlays = [];
             fork = false;
             tail = null;
             // Recent 和 PublicContext 各自截取窗口，不能让私有事件挤掉公开历史。
@@ -1540,7 +1541,7 @@ internal static partial class TurnValueExperiment
                         options = [.. options, task];
                     }
                 }
-                var played = AutoPublicPlays(game, ctrl);
+                var played = logs[actor].OpponentPlays;
                 var state = EncodeAutoState(game, ctrl, facts, played, Temporal(game, ctrl, facts, played),
                     logs[actor].TurnStep, out var pointers);
                 var actions = Array.ConvertAll(options, t => DescribeAutoAction(t, pointers));
@@ -1570,7 +1571,7 @@ internal static partial class TurnValueExperiment
                 {
                     var ending = Seat(game, seat);
                     var eotFacts = Facts(game, ending);
-                    var played = AutoPublicPlays(game, ending);
+                    var played = logs[seat].OpponentPlays;
                     var state = EncodeAutoState(game, ending, eotFacts, played, Temporal(game, ending, eotFacts, played),
                         logs[seat].TurnStep, out _);
                     var stats = AutoStats.Read(ending);
@@ -1584,7 +1585,7 @@ internal static partial class TurnValueExperiment
             var ctrl = Seat(game, step.Seat);
             var facts = Facts(game, ctrl);
             double value = pbrs.FastPredict(facts.Own, facts.Opponent, facts.Turn, facts.OwnDeckKnowledge, facts.Own.Hand,
-                AutoPublicPlays(game, ctrl));
+                logs[ctrl.PlayerId].OpponentPlays);
             Steps[pbrsIndex] = step with { PbrsEotValue = value };
             pbrsIndex = -1;
         }
@@ -1869,7 +1870,7 @@ internal static partial class TurnValueExperiment
             PlayerTask[] tasks, out AutoState state)
         {
             var (history, hidden) = ReadableAutoHistory(game, ctrl);
-            var played = WithLivePlays(CollectOpponentPlays(history, ctrl, hidden), ctrl.PlayerId == actor ? liveOppPlayed : null);
+            var played = PolicyPublicPlays(trace.Log(ctrl.PlayerId), ctrl);
             (AutoHistoryProgress Own, AutoHistoryProgress Enemy) progress = default;
             ReadHistoryProgress(history, ctrl, hidden, 0, ref progress.Own, ref progress.Enemy);
             var log = trace.Log(actor);
@@ -2004,10 +2005,12 @@ internal static partial class TurnValueExperiment
             }
         }
 
-        private string[] PolicyPublicPlays(Game game, Controller ctrl)
+        private string[] PolicyPublicPlays(AutoEventLog log, Controller ctrl)
         {
-            var simulated = AutoPublicPlays(game, ctrl);
-            return WithLivePlays(simulated, ctrl.PlayerId == actor ? liveOppPlayed : null);
+            if (liveOppPlayed == null || ctrl.PlayerId != actor) return log.OpponentPlays;
+            // 实况事件窗口可能只有最近 256 项。完整计数只追加窗口之后模拟出的新行动。
+            int prefix = trace.Log(actor).OpponentPlays.Length;
+            return log.OpponentPlays.Length <= prefix ? liveOppPlayed : [.. liveOppPlayed, .. log.OpponentPlays.Skip(prefix)];
         }
 
         private AutoState SimulationSample(FairBotState state, AutoEventLog log, out Dictionary<int, int> pointers,
@@ -2017,17 +2020,15 @@ internal static partial class TurnValueExperiment
             var game = state.FingerprintGame;
             var facts = state.Facts;
             var ctrl = Seat(game, facts.Own.PlayerId);
-            string[] played = null;
+            var played = PolicyPublicPlays(log, ctrl);
             CountAtom[] playedAtoms = null;
             AutoTemporalHistory? temporalHistory = null;
             (AutoHistoryProgress Own, AutoHistoryProgress Enemy) progress = default;
-            if (turnEvalCache == null || !turnEvalCache.TryRead(game, ctrl, out played, out playedAtoms, out temporalHistory, out progress))
+            if (turnEvalCache == null || !turnEvalCache.TryRead(game, ctrl, played, out playedAtoms, out temporalHistory, out progress))
             {
                 var (history, hidden) = ReadableAutoHistory(game, ctrl);
-                played = WithLivePlays(CollectOpponentPlays(history, ctrl, hidden), ctrl.PlayerId == actor ? liveOppPlayed : null);
                 ReadHistoryProgress(history, ctrl, hidden, 0, ref progress.Own, ref progress.Enemy);
             }
-            else played ??= PolicyPublicPlays(game, ctrl);
             var deckCounts = reply ? AutoCounts(ctrl.DeckZone.Select(AutoCardId))
                 : turnEvalCache?.OwnDeckAtoms(facts.OwnDeckKnowledge, state.OwnDeckKnowledgeIsSorted) ??
                   EncodeOwnDeck(facts.OwnDeckKnowledge, state.OwnDeckKnowledgeIsSorted);
