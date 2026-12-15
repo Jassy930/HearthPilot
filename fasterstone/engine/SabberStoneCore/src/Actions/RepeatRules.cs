@@ -15,7 +15,8 @@ namespace SabberStoneCore.Actions
             TargetDefinition = (GameTag)32102, ChooseBoth = (GameTag)32108, Payload = (GameTag)32103, Charge = (GameTag)32104;
         public const GameTag OneCost = (GameTag)32105, OtherClass = (GameTag)32106;
         public const GameTag PlayedCost = (GameTag)32107;
-        public static bool IsInternalTag(GameTag tag) => (int)tag >= 32100 && (int)tag <= 32121;
+        private const GameTag AdjacentFirst = (GameTag)32122, AdjacentSecond = (GameTag)32123, AdjacentCount = (GameTag)32124;
+        public static bool IsInternalTag(GameTag tag) => (int)tag >= 32100 && (int)tag <= 32124;
 
         private const GameTag PowerSource = (GameTag)32112, PowerRemaining = (GameTag)32113,
             PowerTarget = (GameTag)32114, PowerTargetDefinition = (GameTag)32115, PowerChoice = (GameTag)32116,
@@ -166,6 +167,47 @@ namespace SabberStoneCore.Actions
                 !(target == target.Controller.Hero || target.Zone == target.Controller.BoardZone)) return null;
             var branch = chooseOne > 0 ? spell.ChooseOnePlayables[chooseOne - 1] : spell;
             return branch.IsValidPlayTarget(target) ? target : null;
+        }
+
+        internal static bool HasAdjacent(Spell spell) => spell.NativeTags.ContainsKey(AdjacentCount);
+
+        // 泽蒂摩在指定目标时锁定邻居，玩家回答前不能把可挂起的法术塞进即时队列。
+        internal static void CaptureAdjacent(Spell spell, IList<IPlayable> targets)
+        {
+            if (targets.Count == 0) return;
+            spell[AdjacentFirst] = targets[0].Id;
+            spell[AdjacentSecond] = targets.Count > 1 ? targets[1].Id : 0;
+            spell[AdjacentCount]++;
+        }
+
+        internal static void ClearAdjacent(Spell spell)
+        {
+            spell.NativeTags.Remove(AdjacentFirst);
+            spell.NativeTags.Remove(AdjacentSecond);
+            spell.NativeTags.Remove(AdjacentCount);
+        }
+
+        internal static void RunAdjacent(Spell spell)
+        {
+            int count = spell[AdjacentCount];
+            int[] targets = { spell[AdjacentFirst], spell[AdjacentSecond] };
+            ClearAdjacent(spell);
+            var game = spell.Game;
+            for (int i = 0; i < count; ++i)
+            foreach (int id in targets)
+            {
+                if (id == 0) continue;
+                if (game.State == State.COMPLETE) return;
+                game.DeathProcessingAndAuraUpdate();
+                if (game.State == State.COMPLETE) return;
+                if (!game.IdEntityDic.TryGetValue(id, out var entity) || entity is not Minion m ||
+                    m.Zone != m.Controller.BoardZone || m.Untouchable || m.IsDead) continue;
+                using var repeat = game.Facts.Cast(spell, HistoryCastKind.Repeat);
+                game.TaskQueue.Execute(spell.Power.PowerTask, spell.Controller, spell, m);
+                Generic.OverloadBlock(spell.Controller, spell, game.History);
+                game.ProcessTasks();
+                repeat.Complete();
+            }
         }
 
         internal static void RunPayloads(Spell spell)
