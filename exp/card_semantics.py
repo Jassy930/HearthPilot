@@ -90,8 +90,7 @@ def extend_checkpoint(checkpoint, out):
             raise ValueError("Card feature source differs from training")
         # 词典、IDF 或投影发生变化时，版本名相同也不能混用两个坐标系。
         torch.random.default_generator.manual_seed(cfg.card_seed)
-        raw = auto.AutoStoneNet(len(vocab) + 1, cfg).sem_emb
-        raw[1:].normal_(std=cfg.sem_dim ** -.5)
+        raw = auto.random_student(len(vocab) + 1, cfg).sem_emb
         _mix(raw, vocab, cfg.card_init, docs)
         if not torch.equal(raw, model.sem_emb):
             raise ValueError("Cannot reproduce the original fixed public card vectors")

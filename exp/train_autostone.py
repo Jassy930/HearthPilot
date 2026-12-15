@@ -89,8 +89,11 @@ class AutoConfig:
     card_init: str | None = None
     card_source: str | None = None
     card_seed: int | None = None
+    match_c_init: bool = False
 
     def __post_init__(self):
+        if self.match_c_init and (self.use_deck_context or self.arch_version != 3 or self.history_mode != "none"):
+            raise ValueError("Matching C initialization requires a base V3 student without history")
         if self.card_init is not None and (self.card_init not in CARD_INITS or not self.card_source
                                            or self.card_seed is None or self.aux_task == "opponent-privileged"):
             raise ValueError("Card initialization needs public features, their source and seed")
@@ -139,6 +142,8 @@ class AutoConfig:
             fields["public_history"] = self.public_history
         if self.token_init:
             fields["token_init"] = self.token_init
+        if self.match_c_init:
+            fields["match_c_init"] = True
         if self.card_init:
             fields.update(card_init=self.card_init, card_source=self.card_source, card_seed=self.card_seed)
         if self.aux_task:
@@ -702,6 +707,18 @@ class AutoStoneNet(nn.Module):
         return self.score_states(batch, selected, selected[row, cursors], valid, privileged, return_aux)
 
 
+def random_student(vocab_size, config):
+    # B 比 C 多两个未使用的历史层。独立构造 B 后，从同一个随机起点重建 C，
+    # 使共享参数、下方固定随机码和随后训练的随机流都与 C 一致。
+    with torch.random.fork_rng(devices=[], enabled=config.match_c_init):
+        model = AutoStoneNet(vocab_size, config)
+    if config.match_c_init:
+        source = replace(config, match_c_init=False, use_deck_context=True, history_layers=1)
+        model.load_state_dict(AutoStoneNet(vocab_size, source).state_dict(), strict=False)
+    model.sem_emb[1:].normal_(std=config.sem_dim ** -0.5)
+    return model
+
+
 def load_semantic(path):
     data = json.loads(Path(path).read_text(encoding="utf-8"))["embeddings"]
     vocab = {card: i + 1 for i, card in enumerate(sorted(data.keys() | {"UNKNOWN_SECRET"}))}
@@ -803,6 +820,8 @@ def save_checkpoint(path, model, vocab, **extra):
         del config["public_history"]
     if model.config.token_init is None:
         del config["token_init"]
+    if not model.config.match_c_init:
+        del config["match_c_init"]
     if model.config.card_init is None:
         del config["card_init"], config["card_source"], config["card_seed"]
     if model.config.aux_task is None:
