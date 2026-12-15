@@ -2651,7 +2651,8 @@ internal static partial class TurnValueExperiment
         ImportedDeck primary, ImportedDeck opponent, AutoMatchTrace trace, AutoStoneSeatPolicy learner,
         AutoStoneSeatPolicy other, MetaPlaySettings settings, bool record, bool recordOther = false,
         AutoAutopsyTracker autopsy = null, Action<Game, List<PlayerTask>, PlayerTask> observeDecision = null,
-        Func<Game, List<PlayerTask>, bool> stopBeforeDecision = null, Action<Game> observeAfterTask = null)
+        Func<Game, List<PlayerTask>, bool> stopBeforeDecision = null, Action<Game> observeAfterTask = null,
+        List<AutoDecisionTime> times = null)
     {
         if (settings != null)
         {
@@ -2683,7 +2684,10 @@ internal static partial class TurnValueExperiment
             if (stopBeforeDecision?.Invoke(live, legal) == true) break;
             bool ours = legal[0].Controller.PlayerId == seat;
             bool capture = record && (ours || recordOther);
+            long start = times == null ? 0 : Stopwatch.GetTimestamp();
             var task = (ours ? learner : other).Choose(live, legal, capture);
+            times?.Add(new AutoDecisionTime(ours ? seat : 3 - seat, live.Step == Step.BEGIN_MULLIGAN ? 0 : live.Turn,
+                1000.0 * (Stopwatch.GetTimestamp() - start) / Stopwatch.Frequency));
             trace.BeforeEndTurn(live, legal, task);
             trace.BeforeTask(live, legal, task, capture);
             autopsy?.ObserveDecision(live, legal, task);
@@ -2768,12 +2772,14 @@ internal static partial class TurnValueExperiment
         return options.ContainsKey("matchups") ? (errors == 0 ? 0 : 1) : (games > 0 ? 0 : 1);
     }
 
+    private readonly record struct AutoDecisionTime(int Seat, int Turn, double Ms);
     private sealed record AutoDuelGame(int Seed, int Seat, string Primary, string Opponent, int Winner, int Turns,
         int Steps, double? AvgDecisionMs, int LethalHits, int PlanReuseHits, int PlanReuseMisses, int LethalBoostHits,
         [property: JsonIgnore] long DecisionTicks, double? MaxDecisionMs = null, double? MaxTurnMs = null,
         double? AvgTurnMs = null, int? TimedTurns = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string Error = null,
-        int TurnsSeat1 = 0, int TurnsSeat2 = 0, int MissedFreeDamageSeat1 = 0, int MissedFreeDamageSeat2 = 0);
+        int TurnsSeat1 = 0, int TurnsSeat2 = 0, int MissedFreeDamageSeat1 = 0, int MissedFreeDamageSeat2 = 0,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<AutoDecisionTime> DecisionTimes = null);
 
     public static int AutoStoneDuel(string[] args) => AutoStoneDuelCore(args, mineHpProbe: false);
 
@@ -2837,6 +2843,7 @@ internal static partial class TurnValueExperiment
                 v63, truncOpp: truncOpp);
             var autopsy = turnOutput == null ? null : new AutoAutopsyTracker(seed, seat, primary.Label, opponent.Label,
                 trace, learner, lethalCap, defenseCap);
+            List<AutoDecisionTime> times = opponentModel == null || mineHpProbe ? null : [];
             int winner = -1, turns = 0;
             string errorMessage = null;
             try
@@ -2845,7 +2852,7 @@ internal static partial class TurnValueExperiment
                     opponentModel, seed, 3 - seat, opponent, 0, lethalMs, opponentSearch, trace,
                     group: 0, mullDraws, v63, truncOpp: truncOpp);
                 (winner, turns) = AutoPlayMatch(run, seed, seat, primary, opponent, trace, learner, adversary, settings,
-                    record: false, autopsy: autopsy, stopBeforeDecision: mineHpProbe ? CaptureProbe : null);
+                    record: false, autopsy: autopsy, stopBeforeDecision: mineHpProbe ? CaptureProbe : null, times: times);
             }
             catch (Exception error) when (error is not OutOfMemoryException)
             {
@@ -2860,7 +2867,7 @@ internal static partial class TurnValueExperiment
                 AutoLatency(learner.DecisionTicks, learner.TimedTurns), learner.TimedTurns, errorMessage,
                 trace.TurnsSeat1, trace.TurnsSeat2, trace.MissedFreeDamageSeat1, trace.MissedFreeDamageSeat2);
             results[index] = result;
-            if (!mineHpProbe) AutoWrite(output, result);
+            if (!mineHpProbe) AutoWrite(output, result with { DecisionTimes = times });
             if (winner >= 0 && autopsy != null)
                 foreach (var turnRecord in autopsy.OnGameFinished(winner, turns))
                     AutoWrite(turnOutput, turnRecord);

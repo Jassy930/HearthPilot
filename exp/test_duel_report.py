@@ -114,6 +114,36 @@ class DuelReportTests(unittest.TestCase):
         report = self.run_report()
         self.assertEqual(report["similar_unseen_side"], {"both": report["total"]})
 
+    def test_clock_keeps_full_result_and_charges_first_timeout_after_swapping(self):
+        for row in self.primary + self.swapped:
+            seat = row["Seat"]
+            row["DecisionTimes"] = [dict(Seat=s, Turn=0, Ms=10) for s in (1, 2)]
+            row["DecisionTimes"] += [dict(Seat=seat, Turn=1, Ms=5) for _ in range(seat)]
+            row["DecisionTimes"].append(dict(Seat=3 - seat, Turn=2, Ms=1))
+        # 首轮候选两次决策累计 11 ms，随后对手也超时。换牌轮同一座位变成基线。
+        self.primary[1]["DecisionTimes"][2]["Ms"] = 6
+        self.primary[1]["DecisionTimes"][-1]["Ms"] = 20
+        self.swapped[-1]["DecisionTimes"][2]["Ms"] = 6
+        report = analyze(self.plan, self.train, self.decks, self.primary, self.swapped, 10)
+        self.assertEqual(report["total"], self.run_report()["total"])
+        clocks = report["turn_budget"]
+        self.assertEqual(clocks["candidate"]["first_timeouts"], 1)
+        self.assertEqual(clocks["baseline"]["first_timeouts"], 1)
+        self.assertEqual(clocks["baseline"]["p99_ms"], 20)
+        self.assertEqual(clocks["total"]["wins"], 4)
+        self.assertEqual(clocks["total"]["draws"], 0)
+        self.assertEqual(clocks["total"]["seeds"], 2)
+        self.assertNotIn("turn_budget", self.run_report())
+
+    def test_clock_rejects_legacy_incomplete_or_invalid_timing(self):
+        for budget in (0, float("nan"), 10):
+            with self.assertRaises(ValueError):
+                analyze(self.plan, self.train, self.decks, self.primary, self.swapped, budget)
+        for ms in (-1, None, float("inf"), 1):
+            self.primary[0]["DecisionTimes"] = [dict(Seat=1, Turn=1, Ms=ms)]
+            with self.assertRaisesRegex(ValueError, "Invalid decision time" if ms != 1 else "Incomplete"):
+                analyze(self.plan, self.train, self.decks, self.primary, self.swapped, 10)
+
     def test_incomplete_or_invalid_round_is_rejected(self):
         for field, value in (("Seat", 2), ("Error", "bad"), ("Winner", -1), ("Primary", "B #2"),
                              ("AvgDecisionMs", float("nan"))):
