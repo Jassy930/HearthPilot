@@ -19,6 +19,83 @@ internal static partial class TurnValueExperiment
         {
             Require(Branch(seat, true, 2).SequenceEqual(Branch(seat, true, 3)), "Augur copied a private resurrection target.");
             Require(Branch(seat, false, 5).SequenceEqual(Branch(seat, false, 10)), "Augur retained a hidden hand position.");
+            foreach (var source in new[] { "JAIL_303", "JAIL_851" })
+            {
+                Require(Observed(seat, source, true).SequenceEqual(Observed(seat, source, false)),
+                    "A public card's matching offer identified a second, hidden copy.");
+                Observed(seat, source, true, differentCost: true);
+                Repeated(seat, source);
+            }
+        }
+
+        static List<string> Observed(int seat, string source, bool duplicate, bool differentCost = false)
+        {
+            var game = FairFixture(seed: 41);
+            var trace = FairTrace(game);
+            if (seat == 2) FairMove(game, trace, t => t is EndTurnTask);
+            var owner = game.CurrentPlayer;
+            var enemy = owner.Opponent;
+            while (enemy.HandZone.Count != 0) enemy.SetasideZone.Add(enemy.HandZone.Remove(0));
+            bool augur = source == "JAIL_303";
+            Add(enemy, duplicate ? "CS2_231" : "CS2_029", Zone.HAND).Cost = 0;
+            int otherCost = differentCost ? 1 : 0;
+            Add(enemy, "CS2_182", Zone.HAND).Cost = otherCost;
+            Add(enemy, "CS2_200", Zone.HAND).Cost = otherCost;
+            if (!augur) Add(enemy, "CS2_004", Zone.HAND).Cost = otherCost;
+            var shown = Add(enemy, "CS2_231", Zone.HAND);
+            shown.Cost = differentCost ? 2 : 0;
+            shown[GameTag.REVEALED] = 1;
+            owner.BaseMana = 10;
+            var card = Add(owner, source, Zone.HAND);
+            var satyr = Add(owner, "EDR_521", Zone.HAND);
+            game.SetRandomSeed(augur ? (duplicate ? 5 : 10) : (duplicate ? 217 : 76));
+            FairMove(game, trace, t => t.Source == card);
+            var first = game.IdEntityDic[owner.Choice.Choices[0]];
+            Require(first.Card.Id == shown.Card.Id && (first[DiscoverRealRules.BoundEntity] != shown.Id) == duplicate,
+                "Expected two different physical origins for the same offer.");
+            var (root, events) = SrbEncode(game, trace, seat);
+            var state = FairChoiceTemplate(game, seat, trace).Instantiate(augur ? 11 : 10);
+            var hand = state.FingerprintGame.CurrentPlayer.Opponent.HandZone;
+            Require(hand.Last().Id == shown.Id && hand.Last().Cost == shown.Cost &&
+                hand.Count(c => c is Unknown) == (differentCost ? 0 : 1), "Wrong public or anonymous slot.");
+            var picks = AutoSearchTasks(state).OfType<ChooseTask>().ToArray();
+            Require(picks.Length == hand.Count - 1, "Missing distinct hand offers.");
+            state = state.ApplyLegal(BotAction.From(picks.First(t => t.Choices.Contains(first.Id))));
+            state = state.ApplyLegal(BotAction.From(AutoSearchTasks(state).First(t => t.Source?.Id == satyr.Id)));
+            var stolen = state.FingerprintGame.CurrentPlayer.HandZone.Last();
+            Require(differentCost ? stolen.Card.Id == "CS2_231" && stolen.Cost == 0 :
+                stolen is Unknown && AutoSearchTasks(state).Length == 0, "Satyr inferred a hidden duplicate.");
+            return new List<string> { JsonSerializer.Serialize(root, AutoJson), JsonSerializer.Serialize(events, AutoJson),
+                JsonSerializer.Serialize(state.Facts.Opponent.Hand.Select(c => c.CardId).ToArray(), AutoJson) };
+        }
+
+        static void Repeated(int seat, string source)
+        {
+            var game = FairFixture(seed: 41);
+            var trace = FairTrace(game);
+            if (seat == 2) FairMove(game, trace, t => t is EndTurnTask);
+            var owner = game.CurrentPlayer;
+            var enemy = owner.Opponent;
+            while (enemy.HandZone.Count != 0) enemy.SetasideZone.Add(enemy.HandZone.Remove(0));
+            int count = source == "JAIL_303" ? 3 : 4;
+            for (int i = 0; i < count; i++) Add(enemy, "CS2_231", Zone.HAND).Cost = i % 2;
+            enemy.HandZone[1][GameTag.REVEALED] = 1;
+            owner.BaseMana = 10;
+            var card = Add(owner, source, Zone.HAND);
+            FairMove(game, trace, t => t.Source == card);
+            var state = SrbFair(game.CloneExact(), seat, 3, trace.Ledger(seat));
+            var world = state.FingerprintGame;
+            var slots = new HashSet<int>();
+            foreach (var pick in AutoSearchTasks(state).OfType<ChooseTask>())
+            {
+                var offer = world.IdEntityDic[pick.Choices.Single()];
+                var bound = world.IdEntityDic[offer[DiscoverRealRules.BoundEntity]];
+                Require(slots.Add(bound.Id) && bound.Cost == offer.Cost && bound.Zone == world.CurrentPlayer.Opponent.HandZone &&
+                    state.ApplyLegal(BotAction.From(pick)).FingerprintGame.CurrentPlayer.Choice == null,
+                    "Repeated hand offers shared a binding or changed cost.");
+            }
+            Require(slots.Count == count && world.CurrentPlayer.Opponent.HandZone[1].Id == enemy.HandZone[1].Id,
+                "Lost a duplicate offer or moved a public card.");
         }
 
         static List<string> Branch(int seat, bool capture, int seed)
