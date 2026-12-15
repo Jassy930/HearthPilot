@@ -5,6 +5,7 @@ from collections import defaultdict, deque
 from contextlib import contextmanager, ExitStack
 from copy import deepcopy
 from dataclasses import dataclass, asdict, replace
+import filecmp
 from itertools import zip_longest
 import json
 import math
@@ -1262,7 +1263,7 @@ def parse_offline_pair(value):
     return directory, checkpoint_path
 
 
-def index_offline_games(pairs):
+def offline_shard_priors(pairs):
     shards = {}
     for directory, prior_path in pairs:
         prior_key = prior_path.resolve() if prior_path is not None else None
@@ -1272,9 +1273,12 @@ def index_offline_games(pairs):
                 raise ValueError(f"Conflicting collector checkpoints for {path}")
     if not shards:
         raise ValueError("No rollout-*.jsonl or sibling-*.jsonl files found in offline directories")
+    return shards
 
+
+def index_offline_games(pairs):
     train, val = [], []
-    for path, prior_key in shards.items():
+    for path, prior_key in offline_shard_priors(pairs).items():
         for offset, game in indexed_games(path):
             if game["Winner"] in (0, 1, 2):
                 seed = game["Seed"]
@@ -3795,7 +3799,7 @@ def main():
                                  metavar="DIR=PRIOR_CKPT",
                                  help="Train jointly from saved rollout shards and their collector checkpoints.")
             add_holdout_options(online)
-            online.add_argument("--data-index", type=Path, help="Use an existing distill_data.py index with --offline-dirs.")
+            online.add_argument("--data-index", type=Path, help="Reuse a distill_data.py index with --offline-dirs or --offline-pairs.")
             online.add_argument("--save-every", type=int, default=0, help="离线 ExIt 每 N 批保存恢复点，默认关闭")
             online.add_argument("--resume", action="store_true", help="从输出目录的离线 ExIt 恢复点接续训练")
             online.add_argument("--dry-run-target-kl", action="store_true",
@@ -3880,8 +3884,13 @@ def main():
                 parser.error("--resume requires an existing resume.pt")
             if args.save_every and not args.resume and (args.out / "resume.pt").exists():
                 parser.error("Existing offline checkpoint, use --resume or a different --out")
-            if args.data_index and (not args.offline_dirs or not args.data_index.is_file()):
-                parser.error("--data-index requires an existing index and --offline-dirs")
+            if args.data_index and (not (args.offline_dirs or args.offline_pairs) or not args.data_index.is_file()):
+                parser.error("--data-index requires an existing index and --offline-dirs or --offline-pairs")
+            for directory, prior in args.offline_pairs or [(d, args.init) for d in args.offline_dirs]:
+                recorded = directory / "collector.pt"
+                if (recorded.is_file() and not recorded.samefile(prior)
+                        and not filecmp.cmp(recorded, prior, shallow=False)):
+                    raise ValueError(f"Collector differs from {recorded}. Use --offline-pairs {directory}={recorded}")
             if args.holdout_seeds and not (args.offline_dirs or args.offline_pairs):
                 parser.error("--holdout-seeds requires --offline-dirs or --offline-pairs")
             if getattr(args, "defer_holdout", False) and not args.holdout_seeds:

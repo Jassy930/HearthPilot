@@ -248,6 +248,33 @@ def test_offline_exit_excludes_validation_and_held_seeds_from_auxiliary_bc(tmp_p
         auto.main()
 
 
+def test_offline_exit_keeps_each_recorded_collector_with_a_shared_index(tmp_path):
+    dirs = [write_games(tmp_path / name, age).parent for name, age in (("one", .1), ("two", .2))]
+    second = dirs[1] / "rollout-0.jsonl"
+    games = [dict(g, Seed=g["Seed"] + 100) for g in auto.read_games([second])]
+    second.write_text("".join(json.dumps(g) + "\n" for g in games))
+    priors = [d / "collector.pt" for d in dirs]
+    init, index = tmp_path / "student.pt", tmp_path / "data.pt"
+    for i, path in enumerate([init, *priors]):
+        auto.save_checkpoint(path, tiny(5, i), VOCAB)
+    args = SimpleNamespace(offline_dirs=dirs, data_index=index, holdout_seeds=None, evaluate=None)
+    prepare_data(args, tiny(5, 0))
+    argv = ["train", "exit", "--device", "cpu", "--init", str(init), "--out", str(tmp_path / "out"),
+            "--seed", "5", "--dry-run-target-kl"]
+    pairs = ["--offline-pairs", *(f"{d}={p}" for d, p in zip(dirs, priors))]
+    with patch.object(auto, "dry_run_target_kl", return_value={}) as probe:
+        for options in ([], ["--data-index", str(index)]):
+            with patch.object(sys, "argv", [*argv, *options, *pairs]):
+                auto.main()
+            entries, references, *_ = probe.call_args.args
+            assert set(references) == set(priors)
+            assert {e.seed: e.prior_key for e in entries} == {10: priors[0], 20: priors[0],
+                                                              110: priors[1], 120: priors[1]}
+            for source in (["--offline-dirs", *map(str, dirs)], [*pairs[:2], f"{dirs[1]}={priors[0]}"]):
+                with patch.object(sys, "argv", [*argv, *options, *source]), pytest.raises(ValueError, match="collector.pt"):
+                    auto.main()
+
+
 @pytest.mark.parametrize("role", ["learner", "collector", "anchor", "self"])
 def test_offline_exit_multideck_roles(tmp_path, role):
     folder = write_games(tmp_path / "games", .8).parent

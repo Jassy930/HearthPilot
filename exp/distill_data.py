@@ -112,7 +112,8 @@ def write_export_example(out, train, held):
 
 def prepare_data(args, model, *, keep_stats=False, index_workers=0):
     fit = not keep_stats and not args.evaluate
-    shards, files = data_files(args.offline_dirs)
+    pairs = getattr(args, "offline_pairs", None)
+    shards, files = data_files([d for d, _ in pairs] if pairs else args.offline_dirs)
     held = read_holdout(args.holdout_seeds)
     source = dict(files=files, held=sorted(held),
                   dense_dim=model.config.dense_dim, eot=auto.eot_mask_settings(model.config))
@@ -125,7 +126,9 @@ def prepare_data(args, model, *, keep_stats=False, index_workers=0):
         data = torch.load(index, map_location="cpu", weights_only=True)
         if data.get("source") != source:
             raise ValueError("Shards, plans, holdout or preprocessing changed; use a fresh data index")
-        train, val, holdout = ([auto.OfflineGame(shards[i], offset, seed, None) for i, offset, seed in rows]
+        # 索引只保存分片和偏移，搜索目标必须按本次指定的逐分片采集器恢复。
+        priors = auto.offline_shard_priors(pairs) if pairs else dict.fromkeys(shards)
+        train, val, holdout = ([auto.OfflineGame(shards[i], offset, seed, priors[shards[i]]) for i, offset, seed in rows]
                                for rows in data["splits"])
         if fit:
             model.dense_mean.copy_(data["mean"])
@@ -160,7 +163,7 @@ def prepare_data(args, model, *, keep_stats=False, index_workers=0):
         # 集成训练器提供逐局物理偏移，可在单次解压中同时完成索引和统计。
         auto.apply_dense_moments(model, training_moments())
     else:
-        train, val = auto.index_offline_games([(path, None) for path in args.offline_dirs])
+        train, val = auto.index_offline_games(pairs or [(path, None) for path in args.offline_dirs])
         train, val, holdout = auto.split_holdout(train, val, held)
         if train and fit:
             auto.set_dense_stats(model, (auto.load_indexed_games([entry])[0] for entry in train))
