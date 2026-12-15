@@ -4,6 +4,42 @@ using static Core2026Proof;
 
 internal static class LegacySpellProof
 {
+    [GroupProof("raiding-party")]
+    internal static void RaidingParty()
+    {
+        foreach (bool second in new[] { false, true })
+        foreach (bool combo in new[] { true, false })
+        foreach (int pirates in new[] { 0, 1, 2, 3 })
+        foreach (int weapons in new[] { 1, 0, 2 })
+        {
+            var g = CorpseProof.NewGame(CardClass.ROGUE, enabled: false);
+            if (second) End(g);
+            var p = g.CurrentPlayer;
+            PoolPilotProof.EmptyHand(p);
+            VhWindowEventsProof.Deck(p, Enumerable.Repeat("NEW1_018", pirates)
+                .Concat(Enumerable.Repeat("CS2_080", weapons)).Append("CS2_008").ToArray());
+            if (combo) Play(g, p, "GAME_005");
+            PoolPilotProof.Resume(g, branch =>
+            {
+                var owner = branch.CurrentPlayer;
+                var before = owner.DeckZone.ToArray();
+                var rng = branch.Random.Clone();
+                var options = before.Take(pirates).ToArray();
+                var expected = (pirates > 2 ? options.ChooseNElements(2, rng) : options).ToList();
+                if (combo && weapons > 0) expected.Add(before[pirates + (weapons == 1 ? 0 : rng.Next(weapons))]);
+                int draws = owner.NumCardsDrawnThisTurn;
+                var spell = Play(branch, owner, "TRL_124");
+                string label = $"Raiding Party P{owner.PlayerId} combo={combo} pirates={pirates} weapons={weapons}";
+                Core2026Proof.Check(owner.HandZone.SequenceEqual(expected) && owner.DeckZone.SequenceEqual(before.Where(c => !expected.Contains(c))) &&
+                    owner.NumCardsDrawnThisTurn == draws + expected.Count, label + " independent draws in order");
+                Core2026Proof.Check(branch.Random.CaptureState().Equals(rng.CaptureState()) &&
+                    branch.HistoryFacts.Query.Combos().Count(f => f.CardEntityId == spell.Id) == (combo ? 1 : 0),
+                    label + " RNG and Combo fact");
+            });
+        }
+        Console.WriteLine("PASS Raiding Party: both seats, Combo and ordinary cast, zero to three Pirates and zero to two weapons");
+    }
+
     [GroupProof("sabotage")]
     internal static void Sabotage()
     {
