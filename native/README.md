@@ -25,7 +25,7 @@ C++ 版本使用 [BDWGC](https://www.hboehm.info/gc/) 管理内存，沿用 Recy
 
 ## 在没有 .NET SDK 的机器上重编
 
-从已完成转译的 Git 工作树打包。三份程序的 C++ 源码、五个 Linux x86-64 原生静态库、授权文件、公开数据和采样工具随包带走。导出的模型和第三方系统依赖单独准备。解包后可直接按[独立包运行说明](il2cxx/README.md)编译。
+从已完成转译的 Git 工作树打包。三份程序的 C++ 源码、四个 Linux x86-64 原生静态库、授权文件、公开数据和采样工具随包带走。EngineProof 的压缩接口直接链接系统 zlib。导出的模型和第三方系统依赖单独准备。解包后可直接按[独立包运行说明](il2cxx/README.md)编译。
 
 ```sh
 bash native/il2cxx/bundle.sh > HearthPilot-cpp.tar.gz
