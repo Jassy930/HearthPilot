@@ -121,8 +121,10 @@ isolated "$bin/EngineProof" --il-calls "$proof"
 # 旧录制使用仓库随附的池。两端都要验证，避免各自能往返但定义、元数据或分支行为不同。
 for suite in recorded-rules fair-ectoplasm suppressed-hand snapshot-definitions snapshot-field-metadata \
     fair-transfer fair-discard fair-augur ev-hooks-regressions b18-t-generated b15-assemble-cards b18-t-misc-rajh-cards; do
-    (cd "$root/exp" && dotnet "$proof" "--$suite-only") > "$run/ref/$suite.txt"
-    (cd "$root/exp" && isolated "$bin/EngineProof" "--$suite-only") > "$run/native/$suite.txt"
+    fixtures="$root/fasterstone"
+    if [[ "$suite" == recorded-rules ]]; then fixtures="$root/exp"; fi
+    (cd "$fixtures" && dotnet "$proof" "--$suite-only") > "$run/ref/$suite.txt"
+    (cd "$fixtures" && isolated "$bin/EngineProof" "--$suite-only") > "$run/native/$suite.txt"
     grep -q '^PASS ' "$run/ref/$suite.txt"
     cmp "$run/ref/$suite.txt" "$run/native/$suite.txt"
     cat "$run/native/$suite.txt"
