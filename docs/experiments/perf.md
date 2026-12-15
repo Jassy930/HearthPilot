@@ -1493,3 +1493,68 @@ B 每秒批数增加 18.31%，平均批量缩小 13.09%，每秒行数只增 2.8
 通过的两片均有序逐请求比较并通过 `check_matchups_zstd --training`。带计数的客户端墙钟分别为 2.24 和 3.87 秒，用户加系统 CPU 分别为 2.19 和 3.73 秒。两次中止均保留断言日志及未完成的压缩片，不计吞吐。首两局两种计数入口均有 8,648 次克隆，克隆内申请从 200,074,524 降至 158,133,604 字节，下降 20.96%。共延后 69,225 次复制，随后记录到 68,196 次附魔物化，两个计数未按对象逐一对应。克隆内物化从 86,999 降至 42,080，全进程却从 1,003,618 增至 1,071,106，增加 6.72%。两套插桩范围不同，且另外两片未通过，不作完整搜索加速结论。
 
 前述 16 局中模拟边的克隆占 1,963 / 16,865 个 CPU 采样点。若其他开销不变、完全消除这一阶段，单线程理想上界也仅为 1.13 倍。连同模拟边的规则执行全部消除，上界为 1.48 倍。这两个估算只描述该批 CPU 样本，不计回收频率变化、共享资源竞争或 GPU 等待。
+
+## 2026-12-15 · 原生搜索内的异常和多动作零访问
+
+22:14 至 22:52（北京时间），Ryzen 9 9950X3D、Linux x86-64、Clang 18，固定逻辑核 20、nice 18、内存组 1,800 MiB，禁用交换和 CUDA。两个独立包均使用原始 `Experiment`，未重链，未叠加附魔试验。HSGuru 37.2.2 Top100 双侧独立抽取换座，双方 R12a BF16，单片单路，Gumbel K16、可能获胜时 K64、`lethal_ms=0`、`group_k=1`、换牌抽样 4、计划复用 0、客户端缓存开启，保留完整训练字段。CPU 服务按原尺寸前向，录制请求与响应。以下回放使用录制响应，不重复运行模型。
+
+### 监测和复查
+
+`TryV7Simulation` 会捕获内存耗尽以外的异常并返回空结果，`Advance` 在应用动作得到空结果时停止该分支。即使分片正常结束、双方都有搜索访问，也可能有部分模拟失败。只离线统计时可直接读已通过 `--training` 的 JSONL 或逐局 zstd。多动作的 `SearchVisits` 之和为零才算零访问。单动作步骤跳过。只有全部候选都是同一来源的选择时才按来源归类，其他记为 `other`。仅凭轨迹无法判断是否抛过异常。
+
+```bash
+python3 native/report_search_failures.py "$run/rollout-0.jsonl.zst" --details
+python3 -B native/test_report_search_failures.py
+```
+
+需要定位到具体步骤时，用目标程序自己的原始生成目录和对应 Clang 预编译头构建独立探针。示例复用已启动的同版模型服务，`port` 为该服务的本机端口。每次使用新的输出目录。若二进制是从别处复制的，须另行指定其原始生成目录，不跨版本使用探针。
+
+```bash
+set -euo pipefail
+bin="$PWD/native/build"
+generated=$(realpath -e "$bin/cpp/..")
+out=$(mktemp -d "$bin/search.XXXXXXXX")
+probe="$out/search-probe.so"
+python3 native/build_search_probe.py "$generated/Experiment" "$probe"
+first=9050239
+seeds=6
+"$bin/matchups" native/hsguru-37.2.2-20261214.tsv 100 "$first" "$seeds" > "$out/plan.json"
+env LD_PRELOAD="$probe" AUTOSTONE_BENCH_CLIENT_CACHE=1 "$bin/cpp/Experiment" autostone-rollout \
+    model="gpu:127.0.0.1:$port/0" opp_model=self search_mode=gumbel rollout_k=16 lethal_k=64 \
+    lethal_ms=0 group_k=1 mull_draws=4 plan_reuse=0 include_privileged=1 workers=1 \
+    matchups="$out/plan.json" first="$first" seeds="$seeds" out=/dev/fd/3 \
+    3>&1 > "$out/rollout-0.log" 2>&1 | "$bin/check_matchups_zstd" --pack > "$out/rollout-0.jsonl.zst.tmp"
+"$bin/check_matchups_zstd" "$out/plan.json" --training "$out/rollout-0.jsonl.zst.tmp"
+mv "$out/rollout-0.jsonl.zst.tmp" "$out/rollout-0.jsonl.zst"
+zstd -qdc "$out/rollout-0.jsonl.zst" | python3 native/report_search_failures.py - \
+    --log "$out/rollout-0.log" --details
+```
+
+只给分片客户端设置 `LD_PRELOAD`。不在正式测速中加载。预编译头按 PIE 生成，最初用 `-fPIC` 直接读取被 Clang 拒绝。改为复用原始 Ninja 参数编译类型访问器，再与独立的 PIC 拦截代码链接。异常原样转发。仅统计栈中有 `ChooseGumbelSearch` 的两类抛出。
+
+- `simulation` 记录 `SimulationFailureException` 的内层异常类型和至多四个栈帧。底层异常与包装异常只计一次。
+- `private` 记录以 `Private historical ` 开头的 `System.NotSupportedException`。不输出消息正文、请求内容或隐藏身份。拒绝可能在更近的调用点被处理，不能把抛出次数直接当作丢弃分支数。
+
+`EvaluateStep` 发出操作码 1 或 0x81 的根请求。根序号从 1 起按整片累加，报告中的 `step` 从 0 起按局计算，`seat` 是排表座次，`actor` 是当前行动方。只适用于这里的同步自博弈配置。需保证轨迹和日志来自同一分片，根数相同不足以证明文件配对正确。多线程共用日志时不给出逐步归因。日志缺少终止汇总、异常行数不符、根号越界或根数与轨迹步数不一致时拒绝关联。包括请求重试、调用方式变化或栈格式变化在内的其他场景须重新验证。未记录到这两类异常不能证明没有其他模拟失败。
+
+### 原版和带探针的回放
+
+种子 8764001 至 8764004 用旧 `none` 录制，另外一组 9050239 至 9050244 用 `29541b1` 的 `none_v2`。每行与各自对应的录制逐请求、完整压缩片和训练校验结果对照。下表是带探针的客户端，时间为秒。
+
+| 起始种子 | 原生版本 | 局 / 步 | 有访问 / 零访问步 | 访问 | 请求 / 行 | zstd 字节 | 墙钟 / 用户 / 系统 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 8764001 | `5ea964a` | 8 / 910 | 813 / 1 | 19,555 | 8,325 / 37,428 | 377,248 | 8.00 / 7.33 / 0.31 |
+| 8764001 | `6667336` | 8 / 910 | 813 / 1 | 19,555 | 8,325 / 37,428 | 377,248 | 7.98 / 7.29 / 0.34 |
+| 9050239 | `5ea964a` | 12 / 1,337 | 1,189 / 7 | 29,047 | 13,619 / 63,351 | 513,173 | 12.75 / 11.72 / 0.48 |
+| 9050239 | `6667336` | 12 / 1,393 | 1,238 / 8 | 31,010 | 14,362 / 67,110 | 534,693 | 13.60 / 12.45 / 0.50 |
+
+第一组两版请求、压缩片、探针记录逐字节相同。第二组用 `6667336` 回放旧录制时，第 8,904 个数据请求首先出现差异。估值的第 0、1、2、5 行 `Dense128[107]` 从 0.1 变成 0，该列为回合内步数。移除探针仍产生相同差异，停止使用该旧应答。改用同一 CPU 服务为 `6667336` 重新实采，客户端 104.41 秒、用户 14.81、系统 0.62、组峰值 1,175,359,488 字节。另一次无探针回放 14.46 秒，用户 13.24、系统 0.54。新录制、无探针及带探针回放三份压缩片和校验结果一致，回放请求逐帧同序相同。未单独定位两版之间步数变化的规则原因。
+
+### 异常与实际访问
+
+- 8764001 两局的 `CAP_405t3` 暗手转移在 `HistoryRecorder.RecordTransfer → HistoryFacts.Definition → Cards.FromId` 查空卡号，55 次。正座第 166、167 步分别 2、3 次，换座第 88、129、152、153 步分别 1、1、35、13 次。六步仍各有 62、61、63、63、29、3 次访问。
+- 8764003 正座 `RatBurglar → LatestHandEntry → RequirePrivateIdentity` 被拒 17 次。第 31 步一次，仍有 15 次访问。第 36 步 16 次，该步零访问。不能为消除报错开放未公开身份。
+- 9050240 正座第 15、79 步和换座第 5、57、108 步，9050244 换座第 113、141 步，两版均为 `BE_851` 首轮选择。对应 `AssembleCatalog.NormalizedHalf` 空键异常 16、64、16、64、64、16、16 次，共 256 次。七步全部零访问。使用公开的已打出配方即可检查该路径，不得读取遮挡的拼装本体。
+- `6667336` 另有 9050242 正座第 144 步、第 28 回合，`JAIL_303` 的 `AncientAugur → Residences → RequireResidenceIdentity` 被拒 16 次，零访问。应按展示牌公开可知的进出手牌事实判断，不能查询对手的完整私有驻留历史。两版均另见 34 次 `Discarded` 和一次 `RequirePrivateIdentity`，所在步骤均有访问。
+
+`a866812` 已含相关规则修复。仅用该版生成目录构建对应探针，0.30 秒、峰值 RSS 674,180 KiB，未在该版完成实际采样。复测应先核验同版无探针与带探针的输出，再检查是否真正进入上述路径。修复可能改变实际选牌和后续轨迹，缺少相同触发场景时不能宣称修复通过。
