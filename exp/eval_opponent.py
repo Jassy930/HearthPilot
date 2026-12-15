@@ -74,6 +74,18 @@ def card_error(candidates, distributions, view, target):
             for name, p in distributions.items()}
 
 
+def card_limits(candidates, view, target):
+    """只作事后分层。实际主牌身份不参与预测，已打出同名牌也未必来自起始构筑。"""
+    visible = dict(view.played).keys()
+    shown = target.main.keys() & visible
+    lists = [set(d.main) for d in candidates]
+    compatible = any(shown <= cards for cards in lists)
+    # 当前未知项同样回退到已知牌表的混合。所有候选一致时无法改变这些卡的边际概率。
+    absent = target.main.keys() - visible - set().union(*lists)
+    fixed = set.intersection(*lists) - visible - target.main.keys() if lists else set()
+    return compatible, len(absent), len(fixed)
+
+
 def paired_gain(gains, cluster):
     mean = float(gains.mean())
     # 同种子的换座局和两个方向相关。保留按样本加权的均值，按种子计算聚类标准误。
@@ -86,8 +98,8 @@ def paired_gain(gains, cluster):
 
 
 def summarize(rows):
-    seeds, cluster = np.unique([s for s, _ in rows], return_inverse=True)
-    values = {name: np.array([scores[name] for _, scores in rows]).T for name in rows[0][1]}
+    seeds, cluster = np.unique([s for s, _, _ in rows], return_inverse=True)
+    values = {name: np.array([scores[name] for _, scores, _ in rows]).T for name in rows[0][1]}
     result = dict(rows=len(rows), seeds=len(seeds))
     for name, (loss, hit, confidence, other, cards) in values.items():
         bins = np.minimum((confidence * 10).astype(int), 9)
@@ -99,6 +111,15 @@ def summarize(rows):
             key: paired_gain(values[base][i] - values["joint"][i], cluster) for i, key in ((0, "nll"), (4, "cards"))}
     result["observed_gain_over_joint"] = {
         key: paired_gain(values["joint"][i] - values["observed"][i], cluster) for i, key in ((0, "nll"), (4, "cards"))}
+    compatible, absent, fixed = np.array([limits for _, _, limits in rows]).T
+    limits = result["card_limits"] = dict(outside_pool=absent.mean(), forced_present=fixed.mean(),
+                                          brier_floor=(absent + fixed).mean())
+    for name, mask in (("compatible", compatible == 1), ("incompatible", compatible == 0)):
+        part = limits[name] = dict(rows=int(mask.sum()))
+        if part["rows"]:
+            _, index = np.unique(cluster[mask], return_inverse=True)
+            delta = values["joint"][0, mask] - values["observed"][0, mask]
+            part["observed_nll_gain"] = paired_gain(delta, index)
     return result
 
 
@@ -121,6 +142,7 @@ def evaluate(decks, pairs, samples, held):
         errors = card_error(candidates, distributions, view, target)
         scores = {name: (-np.log(p[idx]), p.argmax() == idx, p.max(), p[-1], errors[name])
                   for name, p in distributions.items()}
+        row = seed, scores, card_limits(candidates, view, target)
         if seed in held:
             if key in freq:
                 split = "held_seen"
@@ -128,12 +150,12 @@ def evaluate(decks, pairs, samples, held):
                 split = "held_variant"
             else:
                 split = "held_new_group" if archetypes[label] in known_archetypes else "held_new_archetype"
-            by_split["held", view.turns].append((seed, scores))
+            by_split["held", view.turns].append(row)
         else:
             split = "validation"
             if 0 < freq[key] < 30:
-                by_split["rare", view.turns].append((seed, scores))
-        by_split[split, view.turns].append((seed, scores))
+                by_split["rare", view.turns].append(row)
+        by_split[split, view.turns].append(row)
 
     metrics = defaultdict(dict)
     for (split, turns), rows in by_split.items():
