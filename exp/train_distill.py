@@ -114,6 +114,8 @@ def run(args):
         init["from_v3"] = True
     if args.no_dropout:
         init["no_dropout"] = True
+    if args.branch_lr_scale != 1:
+        init["branch_lr_scale"] = args.branch_lr_scale
     if args.mask_hand_age or model.config.mask_hand_age or collector.config.mask_hand_age:
         model.config = replace(model.config, mask_hand_age=True)
         collector.config = replace(collector.config, mask_hand_age=True)
@@ -167,6 +169,9 @@ def run(args):
     if args.init_v3:
         settings["initial_weights"] = file_stamp(args.init_v3)
     optimizer = auto.online_optimizer(model, args.lr)
+    if args.branch_lr_scale != 1:
+        from transfer_v4 import scale_branches
+        scale_branches(model, optimizer, args.branch_lr_scale)
     rng = random.Random(args.seed)
     per_epoch = math.ceil(len(train) / args.batch_games)
     steps = per_epoch * args.epochs
@@ -224,7 +229,7 @@ def run(args):
             lr = (args.lr * step / warmup if step <= warmup else
                   auto.schedule(args.lr, args.lr * 0.1, (step - warmup) / (steps - warmup)))
             for group in optimizer.param_groups:
-                group["lr"] = lr
+                group["lr"] = lr * group.get("lr_scale", 1)
             n, kl = update(model, collector, optimizer, inputs, targets, train_args)
             if task:
                 aux_rows += targets["aux_rows"]
@@ -263,6 +268,8 @@ def main():
     parser.add_argument("--from-collector", action="store_true", help="C 自博弈从本轮采样参数和归一化统计接续更新")
     parser.add_argument("--init-v3", type=Path, help="迁移无历史 V3 的公开决策参数及归一化，搜索先验仍来自 --collector")
     parser.add_argument("--no-dropout", action="store_true", help="训练时关闭 dropout，与离线 ExIt 的前向模式一致")
+    parser.add_argument("--branch-lr-scale", type=float, default=1.,
+                        help="从 V3 迁移到多牌组模型时，新增参数相对主干的学习率倍数")
     parser.add_argument("--token-init", choices=("attributes", "positions", "both"),
                         help="仅随机学生初始化。属性投影权重乘 4、位置向量乘 0.25，或两者同时使用。默认保持原样。")
     parser.add_argument("--action-head", choices=auto.ACTION_HEADS, help="学生动作头，默认 v3，评估时仅核对")
@@ -289,6 +296,9 @@ def main():
     args = parser.parse_args()
     if args.lr is None:
         args.lr = 3e-6 if args.init_v3 else 3e-4
+    if args.branch_lr_scale != 1 and (not args.init_v3 or args.student != "multideck"
+                                      or args.branch_lr_scale <= 0 or not math.isfinite(args.lr * args.branch_lr_scale)):
+        parser.error("--branch-lr-scale requires a positive multiplier with --init-v3 --student multideck")
     if args.init_v3 and (args.from_collector or args.evaluate or args.token_init or args.resource_encoder
                          or args.aux_task or args.action_head == "hierarchical"):
         parser.error("--init-v3 supports only a base or deck student with the original or flat policy")

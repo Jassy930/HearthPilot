@@ -36,8 +36,8 @@ def test_transfer_preserves_public_policy_and_value_and_trains_new_branches(tmp_
             assert student.public_events.output[-1].weight.grad.abs().sum() > 0
 
 
-@pytest.mark.parametrize("disable_dropout", [False, True])
-def test_transfer_separates_prior_preserves_stats_and_checks_resume(tmp_path, monkeypatch, disable_dropout):
+@pytest.mark.parametrize("disable_dropout,scale", [(False, 1), (True, 1), (True, 30)])
+def test_transfer_separates_prior_preserves_stats_and_checks_resume(tmp_path, monkeypatch, disable_dropout, scale):
     path, teacher, out = [tmp_path / p for p in ("init.pt", "teacher.pt", "out")]
     base = tiny(5, 2)
     base.dense_mean.fill_(.7)
@@ -51,22 +51,37 @@ def test_transfer_separates_prior_preserves_stats_and_checks_resume(tmp_path, mo
             "--student", "multideck", "--public-history", "public_counts", "--batch-games", "1", "--init-v3"]
     step = train_distill.update
 
-    def checked_update(model, collector, *args):
+    def checked_update(model, collector, optimizer, *args):
         assert model.training != disable_dropout and not collector.training
         assert torch.is_grad_enabled()
-        return step(model, collector, *args)
+        groups = {p: g for g in optimizer.param_groups for p in g["params"]}
+        assert len(groups) == sum(p.requires_grad for p in model.parameters())
+        lr = groups[model.pol_head2.weight]["lr"]
+        for p in (model.deck_role.weight, model.history_norm.weight, model.event_counts.weight,
+                  model.state_blocks[0].cross.kv.weight, model.state_blocks[0].cross_norm.weight):
+            assert groups[p]["lr"] == scale * lr
+            assert groups[p]["weight_decay"] == .01
+        assert groups[model.card_delta.weight]["lr"] == lr
+        assert groups[model.card_delta.weight]["weight_decay"] == .05
+        return step(model, collector, optimizer, *args)
 
     monkeypatch.setattr(train_distill, "update", checked_update)
     with pytest.raises(SystemExit):
         monkeypatch.setattr(sys, "argv", argv + [str(path), "--card-init", "lexical"])
         train_distill.main()
     flags = ["--no-dropout"] if disable_dropout else []
+    if scale != 1:
+        flags += ["--branch-lr-scale", str(scale)]
     monkeypatch.setattr(sys, "argv", argv + [str(path), "--max-updates", "1", *flags])
     train_distill.main()
     saved = torch.load(out / "resume.pt", weights_only=True)
     assert saved["settings"]["lr"] == 3e-6 and saved["settings"]["from_v3"]
     assert saved["settings"]["collector"] != saved["settings"]["initial_weights"]
     assert saved["settings"].get("no_dropout", False) == disable_dropout
+    assert saved["settings"].get("branch_lr_scale", 1) == scale
+    monkeypatch.setattr(sys, "argv", argv + [str(path), "--resume", *flags, "--branch-lr-scale", "10"])
+    with pytest.raises(ValueError, match="Resume"):
+        train_distill.main()
     monkeypatch.setattr(sys, "argv", argv + [str(teacher), "--resume", *flags])
     with pytest.raises(ValueError, match="Resume"):
         train_distill.main()
@@ -78,3 +93,13 @@ def test_transfer_separates_prior_preserves_stats_and_checks_resume(tmp_path, mo
     model, _ = auto.load_checkpoint(out / "final.pt", "cpu")
     torch.testing.assert_close(model.dense_mean, base.dense_mean, atol=0, rtol=0)
     assert model.priv_critic is None and not torch.equal(model.pol_head2.weight, base.pol_head2.weight)
+
+
+@pytest.mark.parametrize("flags", [[], ["--init-v3", "init", "--student", "base"],
+                                   ["--init-v3", "init", "--branch-lr-scale", "nan"]])
+def test_branch_scale_requires_deck_transfer(monkeypatch, flags):
+    argv = ["train_distill.py", "--collector", "teacher", "--student", "multideck", "--out", "out",
+            "--offline-dirs", "data", "--branch-lr-scale", "10"]
+    monkeypatch.setattr(sys, "argv", argv + flags)
+    with pytest.raises(SystemExit):
+        train_distill.main()

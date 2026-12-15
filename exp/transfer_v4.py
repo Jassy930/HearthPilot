@@ -7,6 +7,21 @@ import torch
 import train_autostone as auto
 
 
+def new_branch(key):
+    return key.startswith(("hist_", "history_", "deck_", "event_counts.", "public_events.",
+                           "pol_interaction.")) or ".cross" in key
+
+
+def scale_branches(model, optimizer, scale):
+    # 按迁移时跳过的参数切分，保留原优化器的衰减和其他选项。
+    branch = {p for name, p in model.named_parameters() if new_branch(name)}
+    for group in list(optimizer.param_groups):
+        fresh = [p for p in group["params"] if p in branch]
+        if fresh:
+            group["params"] = [p for p in group["params"] if p not in branch]
+            optimizer.add_param_group(dict(group, params=fresh, lr_scale=scale))
+
+
 @torch.no_grad()
 def initialize(path, vocab, seed, multideck, *, action_head="v3", public_history="counts"):
     old, ids = auto.load_checkpoint(path, "cpu", mask_hand_age=True)
@@ -23,8 +38,7 @@ def initialize(path, vocab, seed, multideck, *, action_head="v3", public_history
     # 旧模型的事件编码器和跨注意力从未参与无历史前向。新牌表分支从独立初值开始。
     source = old.state_dict()
     for key, tensor in model.state_dict().items():
-        if multideck and (key.startswith(("hist_", "history_", "deck_", "event_counts.", "public_events.",
-                                          "pol_interaction.")) or ".cross" in key):
+        if multideck and new_branch(key):
             continue
         tensor.copy_(source[key])
     if multideck:
