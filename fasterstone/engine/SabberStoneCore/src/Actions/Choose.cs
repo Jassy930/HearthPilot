@@ -305,6 +305,13 @@ namespace SabberStoneCore.Actions
 				return true;
 			};
 
+		internal static bool ValidMulliganKeep(Choice offer, List<int> keep)
+		{
+			for (int i = 0; i < keep.Count; i++)
+				if (!offer.Choices.Contains(keep[i]) || keep.IndexOf(keep[i]) != i) return false;
+			return true;
+		}
+
 		public static Func<Controller, List<int>, bool> ChoiceMulligan
 			=> delegate (Controller c, List<int> choices)
 			{
@@ -314,9 +321,9 @@ namespace SabberStoneCore.Actions
 					return false;
 				}
 
-				if (!choices.TrueForAll(p => c.Choice.Choices.Contains(p)))
+				if (!ValidMulliganKeep(c.Choice, choices))
 				{
-					c.Game.Log(LogLevel.WARNING, BlockType.ACTION, "ChoiceMulligan", !c.Game.Logging? "":$"Choice failed, trying to mulligan a card that doesn't exist in this choice!");
+					c.Game.Log(LogLevel.WARNING, BlockType.ACTION, "ChoiceMulligan", !c.Game.Logging? "":"Choice failed, unoffered or repeated mulligan card!");
 					return false;
 				}
 

@@ -9,6 +9,24 @@ internal static class MulliganReplacementProof
     [GroupProof("mulligan-replacements")]
     internal static void Run()
     {
+        foreach (int seat in new[] { 1, 2 })
+        {
+            var pending = Opening(1, true);
+            var owner = seat == 1 ? pending.Player1 : pending.Player2;
+            int id = owner.HandZone[0].Id;
+            int foreign = (seat == 1 ? pending.Player2 : pending.Player1).HandZone[0].Id;
+            var before = pending.SaveSnapshot();
+            foreach (var invalid in new[] { new List<int> { foreign }, new List<int> { id, id } })
+            {
+                var task = ChooseTask.Mulligan(owner, invalid);
+                Core2026Proof.Check(!pending.Process(task) && !task.Process() && before.SequenceEqual(pending.SaveSnapshot()),
+                    "an unoffered or repeated keep must not consume the offer, history or decision id");
+            }
+            var valid = ChooseTask.Mulligan(owner, new() { id });
+            Core2026Proof.Check(pending.Process(valid) && owner.HandZone[0].Id == id, "valid retry after rejected keep");
+            var after = pending.SaveSnapshot();
+            Core2026Proof.Check(!pending.Process(valid) && after.SequenceEqual(pending.SaveSnapshot()), "answered mulligan cannot be replayed");
+        }
         foreach (int first in new[] { 1, 2 })
         foreach (bool reverse in new[] { false, true })
         foreach (bool history in new[] { true, false })

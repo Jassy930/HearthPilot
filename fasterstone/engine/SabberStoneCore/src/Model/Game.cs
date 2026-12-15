@@ -856,6 +856,13 @@ namespace SabberStoneCore.Model
         {
             RequireMutableSimulation();
             if (gameTask is ConcedeTask) Resolution.RequireQuiescent();
+            // 在 ProcessCore 更新决策编号和历史之前，按当前分支的开局选项校验。
+            if (gameTask is ChooseTask keep && Step == Step.BEGIN_MULLIGAN)
+            {
+                var offer = ControllerById(keep.Controller.Id).Choice;
+                if (offer == null || offer.ChoiceType == ChoiceType.MULLIGAN && !Generic.ValidMulliganKeep(offer, keep.Choices))
+                    return false;
+            }
             if (Rewind?.Stage == RewindStage.Offered && !(gameTask is ConcedeTask))
             {
                 bool answered = gameTask is ChooseTask choose && RewindRules.Answer(this, choose);
