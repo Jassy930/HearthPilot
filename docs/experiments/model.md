@@ -1960,3 +1960,27 @@ python exp/distill_budget.py "$out8192/lexquery" --lr 3e-4 --train-games 90000 -
 建议先统一间隔 1,000，沿用原学习率。末步要先做全量验证才保存，单纯缩短间隔不一定能减小最大重做时间。A′ 的训练循环没有中间抽查，按同批 187.54 秒直接按总局数折算约 19.1 / 38.2 分钟。以上均为预算估算，未测第五批扩量速度。
 
 03:43–03:51，按 `367b572` 所含两张计时表独立复算。8 个已记录步的学习率与调度相差至多 4.17e−9，在 CSV 的八位小数舍入范围内。原始目录核对使用更高精度的 JSONL。新工具和[合成回归](../../exp/test_distill_budget.py)通过语法检查。同期 dt 在运行采样，未启动该组 Python 测试。
+
+### 2026-12-16 · 四局对战的有向职业与流派表
+
+基于 `7625605`，对照第五批冻结的 `110a695` 与 `6d8e776`。[四局报告](../../exp/duel_report.py)已有每格区间，[宽表](../../exp/duel_table.py)只输出胜场/局数。[泛化专项](../../exp/duel_generalization.py)按更新集曝光分段，锁定后比较固定搜索。新增[逐格 CSV](../../exp/duel_matrix.py)复用四局检查和计分。从原始两轮分片读取实际先手、双方耗时和同种子胜场，原有三个入口及排表不变。
+
+```bash
+args=(--run readquery "$q" --compare-run aprime "$a" --opponent R12a
+      --conditions '269c058 29541b1 Top100 Gumbel K16/K64 m4 reuse1 8x6'
+      --training "$t1/plan.json" "$t2/plan.json" --turn-budget-ms 500)
+python exp/duel_matrix.py "${args[@]}" --matrix class > class.csv
+python exp/duel_matrix.py "${args[@]}" --matrix archetype --budget > archetype-budget.csv
+```
+
+- 每个目录需有 `plan.json`、`primary-*.jsonl` 和 `opponent-*.jsonl`，记录含 `FirstSeat` 与双座 `DecisionTimes`。如有原生 `duel.json`，先按未改判的胜负和分别核对两轮及合计。名称和 `declared_*` 只填可公开的启动记录，对手权重、搜索参数、引擎及每进程并发数无法从胜负分片独立证明。
+- 每行按候选持牌 → 对手持牌统计，空格不输出。非镜像格每种子两局，同职业或同流派的对角格每种子四局。和局进分母。去掉 `--compare-run` 可只列单批。配对差为本候选减参照，两者都对共同对手，检查完整排表、先手、公开候选、分片数、时限和换牌专项的发牌。各格按种子聚类做 95% 正态近似，单种子留空，未做多重比较校正。两方向共享种子，不可直接相加。三层留出须在候选锁定后传训练时的 `--holdout-seeds`，表内公开候选数不能替代排表审计。
+- `search` 区分固定搜索与实际限时调度。`clock` 为无时限、事后套用或实际调度。`scoring` 默认按终局，指定 `--budget` 后首个超时方判负。同座同回合累加，换牌按回合 0 计时。表内 `holder/other` 是本次候选所在座和另一座，决策均值取整局换牌之后的所有选择，含等待，超时后仍计入。仅换牌实验中这些行动都由基线控制。`on_play_*` 依据实际先手，原生 `first_wins` 按座位 1 汇总。
+
+[合成回归](../../exp/test_duel_matrix.py)用种子 100–103、三种流派和两个职业，每批 16 局。覆盖两座与反向持牌、强制后手、稀疏格、两种时限、公开候选和发牌不一致。复核命令为 `python -m pytest -q exp/test_duel_matrix.py`。04:20 北京时间 dt 在编译，可用内存 13.26 GiB 低于本轮 18 GiB 门槛，未运行这 16 个场景。仅完成 Python 语法与 Git 差异检查，未读取正式对战或运行模型。
+
+### 2026-12-16 · 普通四局报告的跨批校验
+
+在 `20592c2` 上让 [duel_report.py](../../exp/duel_report.py) 的 `--compare-run` 与[矩阵](../../exp/duel_matrix.py)共用完整排表和公开候选检查。即使某副牌没抽到，也可能参与搜索先验。比较时还会检查两轮分片目录中已有的排表，并核对 `population.json` 的有无和内容。两批的每个种子、主牌所在座位都要匹配实际先手。只缺一批先手时拒绝，两批历史记录都没有时仍可比较，无法验证其真实先手。单批报告和配对 JSON 的格式不变。旧目录如果没有保存公开池或启动记录，不能据此证明实际先验、对手权重和搜索参数相同。
+
+04:26–04:29 北京时间，dt Ryzen 9 9950X3D 核 23，nice 18、512 MiB、禁交换和 CUDA。仅运行[合成双座回归](../../exp/test_duel_report.py)及上一节全部 16 个矩阵场景。普通报告的两批各 8 局，评测种子 1、2，训练排表种子 5、6，无模型和真实牌池。旧版漏报 14 个反例，其中 3 个是先手改变或只缺一侧、6 个是公开池不同或缺失、5 个是未抽中的牌表或另存的换座轮排表变化。初次测试另有两个断言未接受旧版已有的拒绝措辞，修正后复核。新版本 32 项及 25 个子项通过，0.18 秒，峰值 RSS 38,048 KiB。命令为 `python -m pytest -q exp/test_duel_report.py exp/test_duel_matrix.py -k 'not train_does_not_include_validation_or_evaluation_seeds'`，排除一项依赖真实卡表的测试。整合线 `2f8f021` 的两个重叠文件经三方文本检查无冲突，因检测到对局进程，未启动额外整合测试。
