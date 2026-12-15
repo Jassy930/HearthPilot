@@ -39,6 +39,9 @@ internal static class FairChoiceOrder
             .ThenBy(c => DiscoverRealRules.VisibleBase(c.Card)?.Id, StringComparer.Ordinal)
             .ThenBy(c => c.Cost)
             .ThenBy(c => (c as Character)?.Health ?? c.Card.Health)
+            // TIME_429 可将变体和原版调整为同一身材，Zone 8 仍展示各自的定义攻血。
+            .ThenBy(c => c.Card.ATK)
+            .ThenBy(c => c.Card.Health)
             .ThenBy(Keywords)
             .ThenBy(c => c.Card.Id == DiscoverRealRules.WatfinAnswer ? 0 : Part(c, GameTag.MODULAR_ENTITY_PART_1))
             .ThenBy(c => Part(c, GameTag.MODULAR_ENTITY_PART_2))
