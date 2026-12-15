@@ -112,6 +112,8 @@ def run(args):
     init = model.config.variants()
     if args.init_v3:
         init["from_v3"] = True
+    if args.no_dropout:
+        init["no_dropout"] = True
     if args.mask_hand_age or model.config.mask_hand_age or collector.config.mask_hand_age:
         model.config = replace(model.config, mask_hand_age=True)
         collector.config = replace(collector.config, mask_hand_age=True)
@@ -215,7 +217,8 @@ def run(args):
         if not start:
             count = kl_sum = 0
             aux_rows = aux_states = 0
-        model.train()
+        # 与离线 ExIt 一致的无 dropout 对照仍需要梯度，验证后也恢复同一设置。
+        model.train(not args.no_dropout)
         for inputs, targets in training_batches(train[start * args.batch_games:], train_args, vocab, model.config):
             step += 1
             lr = (args.lr * step / warmup if step <= warmup else
@@ -242,7 +245,7 @@ def run(args):
                 save_progress()
                 if step == stop and step < steps:
                     return
-                model.train()
+                model.train(not args.no_dropout)
     split = {"aux_holdout": source["held"]} if task else {}
     auto.save_checkpoint(args.out / "final.pt", model, vocab, epoch=args.epochs, seed=args.seed,
                          student=args.student, step=step, lr=args.lr, from_collector=args.from_collector, **init, **split)
@@ -259,6 +262,7 @@ def main():
     parser.add_argument("--out", type=Path)
     parser.add_argument("--from-collector", action="store_true", help="C 自博弈从本轮采样参数和归一化统计接续更新")
     parser.add_argument("--init-v3", type=Path, help="迁移无历史 V3 的公开决策参数及归一化，搜索先验仍来自 --collector")
+    parser.add_argument("--no-dropout", action="store_true", help="训练时关闭 dropout，与离线 ExIt 的前向模式一致")
     parser.add_argument("--token-init", choices=("attributes", "positions", "both"),
                         help="仅随机学生初始化。属性投影权重乘 4、位置向量乘 0.25，或两者同时使用。默认保持原样。")
     parser.add_argument("--action-head", choices=auto.ACTION_HEADS, help="学生动作头，默认 v3，评估时仅核对")
@@ -294,11 +298,11 @@ def main():
         parser.error("--workers must be non-negative")
     if args.from_collector and args.student != "multideck":
         parser.error("--from-collector requires --student multideck")
-    if args.evaluate and (args.resume or args.max_updates is not None):
+    if args.evaluate and (args.resume or args.max_updates is not None or args.no_dropout):
         parser.error("Evaluation does not update or resume training")
     if args.token_init and (args.from_collector or args.evaluate):
         parser.error("--token-init requires a randomly initialized student")
-    if args.card_init and (args.from_collector or getattr(args, "init_v3", None) or args.aux_task == "opponent-privileged"):
+    if args.card_init and (args.from_collector or args.init_v3 or args.aux_task == "opponent-privileged"):
         parser.error("--card-init cannot use transferred weights or privileged supervision")
     if args.aux_weight is not None and not args.aux_task:
         parser.error("--aux-weight requires --aux-task")

@@ -36,7 +36,8 @@ def test_transfer_preserves_public_policy_and_value_and_trains_new_branches(tmp_
             assert student.public_events.output[-1].weight.grad.abs().sum() > 0
 
 
-def test_transfer_separates_prior_preserves_stats_and_checks_resume(tmp_path, monkeypatch):
+@pytest.mark.parametrize("disable_dropout", [False, True])
+def test_transfer_separates_prior_preserves_stats_and_checks_resume(tmp_path, monkeypatch, disable_dropout):
     path, teacher, out = [tmp_path / p for p in ("init.pt", "teacher.pt", "out")]
     base = tiny(5, 2)
     base.dense_mean.fill_(.7)
@@ -48,15 +49,31 @@ def test_transfer_separates_prior_preserves_stats_and_checks_resume(tmp_path, mo
     monkeypatch.setattr("multideck.load_decks", lambda *_: DECKS)
     argv = ["train_distill.py", "--collector", str(teacher), "--offline-dirs", str(tmp_path), "--out", str(out),
             "--student", "multideck", "--public-history", "public_counts", "--batch-games", "1", "--init-v3"]
-    monkeypatch.setattr(sys, "argv", argv + [str(path), "--max-updates", "1"])
+    step = train_distill.update
+
+    def checked_update(model, collector, *args):
+        assert model.training != disable_dropout and not collector.training
+        assert torch.is_grad_enabled()
+        return step(model, collector, *args)
+
+    monkeypatch.setattr(train_distill, "update", checked_update)
+    with pytest.raises(SystemExit):
+        monkeypatch.setattr(sys, "argv", argv + [str(path), "--card-init", "lexical"])
+        train_distill.main()
+    flags = ["--no-dropout"] if disable_dropout else []
+    monkeypatch.setattr(sys, "argv", argv + [str(path), "--max-updates", "1", *flags])
     train_distill.main()
     saved = torch.load(out / "resume.pt", weights_only=True)
     assert saved["settings"]["lr"] == 3e-6 and saved["settings"]["from_v3"]
     assert saved["settings"]["collector"] != saved["settings"]["initial_weights"]
-    monkeypatch.setattr(sys, "argv", argv + [str(teacher), "--resume"])
+    assert saved["settings"].get("no_dropout", False) == disable_dropout
+    monkeypatch.setattr(sys, "argv", argv + [str(teacher), "--resume", *flags])
     with pytest.raises(ValueError, match="Resume"):
         train_distill.main()
-    monkeypatch.setattr(sys, "argv", argv + [str(path), "--resume"])
+    monkeypatch.setattr(sys, "argv", argv + [str(path), "--resume"] + ([] if disable_dropout else ["--no-dropout"]))
+    with pytest.raises(ValueError, match="Resume"):
+        train_distill.main()
+    monkeypatch.setattr(sys, "argv", argv + [str(path), "--resume", *flags])
     train_distill.main()
     model, _ = auto.load_checkpoint(out / "final.pt", "cpu")
     torch.testing.assert_close(model.dense_mean, base.dense_mean, atol=0, rtol=0)
