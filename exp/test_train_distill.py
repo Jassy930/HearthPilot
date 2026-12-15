@@ -14,6 +14,7 @@ import autostone_fast_inference as fast
 from deck_pool import Deck
 from export_native_policy import export
 from multideck import deck_tokens
+import random_selfplay
 import train_autostone as auto
 from train_distill import random_model, update
 
@@ -119,6 +120,16 @@ class DistillTests(unittest.TestCase):
                 values = traced.values({k: v for k, v in batch.items() if not k.startswith("act_")})
                 torch.testing.assert_close(values[:, 0], expected["value_logit"], rtol=0, atol=0)
 
+    def test_value_wire_eot_uses_last_non_burn_in_window(self):
+        from check_multideck_policy import value_is_eot
+        end = dict(EventType=6, IsOwn=True)
+        burn = dict(EventType=13, IsOwn=False)
+        self.assertTrue(value_is_eot([end] + [burn] * 255, 256))
+        self.assertFalse(value_is_eot([end] + [burn] * 256, 256))
+        self.assertFalse(value_is_eot([end, dict(end, IsOwn=False), burn], 256))
+        self.assertFalse(value_is_eot([end, dict(end, EventType=1), burn], 256))
+        self.assertFalse(value_is_eot([], 256))
+
     def test_exit_without_private_input(self):
         cfg = auto.AutoConfig(sem_dim=8, emb_dim=8, d_model=16, n_heads=2, ffn_dim=32,
                               history_layers=1, state_layers=1, policy_hidden=16, value_hidden=16,
@@ -143,6 +154,45 @@ class DistillTests(unittest.TestCase):
             fitted, _ = auto.load_checkpoint(root / "fit/final.pt", "cpu")
             torch.testing.assert_close(fitted.priv_critic.state_dict(), model.priv_critic.state_dict(), rtol=0, atol=0)
             self.assertFalse(torch.equal(model.pol_head2.weight, fitted.pol_head2.weight))
+
+    def test_native_selfplay_bootstraps_its_own_random_policy(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            plan = root / "plan.json"
+            plan.write_text(json.dumps(dict(First=1, Decks=[dict(Label="other"), dict(Label="mine")], Pairs=[[0, 1]])))
+            out = root / "run"
+            argv = ["random_selfplay.py", "--plan", str(plan), "--out", str(out), "--native-server", "policy_server"]
+            commands = []
+
+            def run(command):
+                commands.append(command)
+                path = Path(next(arg[4:] for arg in command if arg.startswith("out=")))
+                g = game()
+                g["Steps"].append(dict(g["Steps"][0], Seat=2))
+                path.write_text("".join(json.dumps(dict(g, GroupId=0, Seat=i)) + "\n" for i in (1, 2)))
+                return dict(errors=0)
+
+            with (patch.object(sys, "argv", argv), patch.object(auto, "gpu_server") as cpu,
+                  patch.object(auto, "run_worker", side_effect=run), patch("subprocess.Popen") as launcher,
+                  patch("export_native_policy.export") as export_native, patch("autostone_gpu_server.control_rpc") as rpc,
+                  patch("torch.load", side_effect=AssertionError("unexpected external checkpoint")),
+                  patch("build_v82_embeddings.urlopen", side_effect=AssertionError("unexpected embeddings API"))):
+                cpu.return_value.__enter__.return_value = 1001
+                server = launcher.return_value.__enter__.return_value
+                server.stdout.readline.return_value = "READY 1002"
+                rpc.return_value = dict(vocab=random_selfplay.public_vocab())
+                random_selfplay.main()
+            export_native.assert_called_once_with(out / "random.pt", out / "warm.jsonl", out)
+            self.assertEqual(launcher.call_args.args[0], [Path("policy_server"), out / "policy.pt"])
+            server.terminate.assert_called_once()
+            self.assertEqual(len(commands), 2)
+            for command, port in zip(commands, (1001, 1002)):
+                self.assertIn(f"model=gpu:127.0.0.1:{port}/0", command)
+                self.assertIn("opp_model=self", command)
+                self.assertIn("include_privileged=0", command)
+            model, vocab = auto.load_checkpoint(out / "random.pt", "cpu")
+            self.assertEqual(vocab, random_selfplay.public_vocab())
+            torch.testing.assert_close(model.state_dict(), random_model(len(vocab) + 1, 42).state_dict(), atol=0, rtol=0)
 
     def test_frozen_collector_and_random_students(self):
         collector = random_model(5, 1).eval().requires_grad_(False)
