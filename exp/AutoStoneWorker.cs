@@ -391,7 +391,7 @@ internal static partial class TurnValueExperiment
     private static bool VisiblePoweredUp(IPlayable entity)
     {
         if (entity?.Game == null || entity.Controller == null || entity.Card == null) return false;
-        try { return PoweredUp.IsMet(entity); }
+        try { return PoweredUp.IsMet(entity, visibleOnly: true); }
         // 投影可能缺少这张牌的入手历史。只有能确认满足条件时才点亮特征。
         catch (NotSupportedException e) when (entity.Game.HistoryFacts.IsProjected && HistoryFacts.IsPrivateRefusal(e))
         {

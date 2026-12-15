@@ -14,6 +14,7 @@ internal static partial class TurnValueExperiment
         FairStartOfGame();
         FairHiddenShuffle();
         FairHandBinding();
+        VerifyHandConditions();
         FairMapBinding();
         VerifyBoundActions();
         FairCapturedSpell();

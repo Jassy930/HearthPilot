@@ -15,7 +15,7 @@ namespace SabberStoneCore.CardSets.Client.Sets
         {
             card.Implemented = true;
             card.ExcludeFromLegacyRandomPools = true;
-            card.PoweredUpWhen(DeckHasNoMinions);
+            PoweredUp.Register(card, DeckHasNoMinions, readsHiddenCards: true);
             card.Power = new Power { PowerTask = new CustomTask((g, c, s, t, stack) => {
                 var ctx = new EffectContext(g, c.Id, s.Id, stack: stack);
                 ctx.GiveBuff(c.Hero.Id, "TIME_449e1");
