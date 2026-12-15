@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import numpy as np
 import torch
 
-from decision_probe import public_batch, run, search_scores
+from decision_probe import model_inputs, predict, public_batch, run, search_scores
 from eval_opponent import paired_gain
 from multideck import add_history
 import train_autostone as auto
@@ -79,8 +79,9 @@ def parameter_counts(model, batch):
 
 
 class DistillProbe:
-    def __init__(self, models, pool=None, *, mask_hand_age=False):
+    def __init__(self, models, pool=None, *, mask_hand_age=False, device="cpu"):
         self.models = models
+        self.device = device
         self.pool = pool
         self.actors = []
         self.values = defaultdict(list)
@@ -96,6 +97,7 @@ class DistillProbe:
                 raise ValueError("Different vocabularies or EOT preprocessing")
             if net.config.arch_version != 3 or net.config.history_mode != "none":
                 raise ValueError("Expected a V3 feature layout without sequence history")
+            net.to(device)
             if self.strict:
                 net.config = replace(net.config, mask_hand_age=True)
             if not self.config.use_deck_context or net.config.public_history != "counts":
@@ -111,6 +113,7 @@ class DistillProbe:
         teacher, vocab, _ = self.models["collector"]
         inputs, labels = auto.trajectory_batch([game], vocab, "cpu", self.args, config=self.config)
         batch = inputs[0]
+        shared = model_inputs(batch, self.device)
         # E1 先过滤开局触发。旧 C 仍需按旧口径计数，不能复用 E1 的窗口或计数。
         legacy = None
         outputs = {}
@@ -118,11 +121,12 @@ class DistillProbe:
             if (self.config.public_history != "counts" and model.config.public_history == "counts"
                     and model.config.use_deck_context):
                 if legacy is None:
-                    legacy = {k: v for k, v in batch.items() if k not in ("ev_meta", "ev_lengths")}
+                    legacy = {k: v for k, v in shared.items() if k not in ("ev_meta", "ev_lengths")}
                     add_history(legacy, inputs[1]["ev_meta"], inputs[2], inputs[3])
-                outputs[name] = model(legacy)
+                    legacy["event_counts"] = legacy["event_counts"].to(self.device)
+                outputs[name] = predict(model, legacy)
             else:
-                outputs[name] = model(batch)
+                outputs[name] = predict(model, shared)
         if self.pool is not None:
             self.values["kind"].append(labels["kind"])
             self.values["outcome"].append(labels["outcome"])
@@ -132,7 +136,7 @@ class DistillProbe:
             if steps and not self.params:
                 for name, (model, _, decks) in self.models.items():
                     sample = public_batch(game, steps[:1], model.config, vocab, decks)
-                    self.params[name] = parameter_counts(model, sample)
+                    self.params[name] = parameter_counts(model, model_inputs(sample, self.device))
         if not steps:
             return
         select = labels["has_search_q"]
@@ -198,7 +202,9 @@ class DistillProbe:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     auto.add_hand_age_option(parser)
+    parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu", help="模型前向设备，目标恢复与统计使用 CPU")
     parser.add_argument("--offline-dirs", type=Path, nargs="+", required=True)
+    parser.add_argument("--data-index", type=Path, help="复用同批训练索引，按偏移只解压所选对局")
     parser.add_argument("--holdout-seeds", type=Path)
     count = parser.add_mutually_exclusive_group()
     count.add_argument("--per-dir", type=int, default=16, help="每目录每个集合取前 N 个种子的两座位")
@@ -209,4 +215,5 @@ if __name__ == "__main__":
     if args.per_dir is not None and args.per_dir < 1:
         parser.error("Expected positive --per-dir")
     args.model.insert(0, f"collector={args.collector}")
-    print(json.dumps(run(args, partial(DistillProbe, mask_hand_age=args.mask_hand_age)), allow_nan=False, indent=2))
+    probe = partial(DistillProbe, mask_hand_age=args.mask_hand_age, device=args.device)
+    print(json.dumps(run(args, probe), allow_nan=False, indent=2))

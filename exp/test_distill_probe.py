@@ -67,6 +67,28 @@ def test_full_report_uses_acting_deck_and_distinct_value_phases():
     assert {k: r["rows"] for k, r in report["values"].items()} == {"decision": 1, "eot": 1, "opening": 1}
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_cuda_public_forward_matches_cpu_with_mixed_history():
+    decks = {"mine": ((2, 2, 0, 1),)}
+    pool = {"mine": SimpleNamespace(hero_class="MAGE")}
+    models = {"collector": (tiny(5, 1).eval(), VOCAB, {})}
+    for mode in ("counts", "recent"):
+        models[mode] = tiny(5, 2, True, public_history=mode).eval(), VOCAB, decks
+    reports = []
+    for device in ("cpu", "cuda"):
+        probe = DistillProbe(models, pool, mask_hand_age=True, device=device)
+        probe.add(game())
+        reports.append(probe.report())
+    cpu, gpu = reports
+    assert cpu["rows"] == gpu["rows"] == 1
+    for name in models:
+        a, b = cpu["models"][name], gpu["models"][name]
+        assert a["parameters"] == b["parameters"]
+        for key in ("kl", "source", "target", "type", "branch", "top1", "top3"):
+            assert a[key] == pytest.approx(b[key], abs=1e-5)
+        assert a["values"]["decision"]["brier"] == pytest.approx(b["values"]["decision"]["brier"], abs=1e-5)
+
+
 @pytest.mark.parametrize("modes", [("recent", "counts"), ("counts", "turns"), ("public_counts", "counts")])
 def test_mixed_history_probes_match_each_training_prefix(modes):
     g = game()

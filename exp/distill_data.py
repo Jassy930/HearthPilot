@@ -64,14 +64,19 @@ def _index_shard(path, *, config, held):
     return list(_index_rows(path, config, held))
 
 
-def prepare_data(args, model, *, keep_stats=False, index_workers=0):
-    fit = not keep_stats and not args.evaluate
-    shards = list(dict.fromkeys(p.resolve() for root in args.offline_dirs for p in auto.offline_rollout_shards(root)))
+def data_files(directories):
+    shards = list(dict.fromkeys(p.resolve() for root in directories for p in auto.offline_rollout_shards(root)))
     if not shards:
         raise ValueError("No training shards found")
-    plans = [root / "plan.json" for root in args.offline_dirs if (root / "plan.json").is_file()]
+    plans = [root / "plan.json" for root in directories if (root / "plan.json").is_file()]
+    return shards, list(map(file_stamp, shards + plans))
+
+
+def prepare_data(args, model, *, keep_stats=False, index_workers=0):
+    fit = not keep_stats and not args.evaluate
+    shards, files = data_files(args.offline_dirs)
     held = read_holdout(args.holdout_seeds)
-    source = dict(files=list(map(file_stamp, shards + plans)), held=sorted(held),
+    source = dict(files=files, held=sorted(held),
                   dense_dim=model.config.dense_dim, eot=auto.eot_mask_settings(model.config))
     if model.config.mask_hand_age:
         source["mask_hand_age"] = True

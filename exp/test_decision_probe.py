@@ -11,6 +11,7 @@ import torch
 
 from decision_probe import Probe, public_batch, public_sets, run, search_scores, select
 from decision_probe_visibility import peak_prior
+from distill_data import data_files
 import train_autostone as auto
 
 
@@ -182,6 +183,19 @@ class ProbeTests(unittest.TestCase):
             for split, seed in (("holdout", 10), ("validation", 20)):
                 self.assertEqual(metrics[split]["coverage"]["games"], 2)
                 self.assertEqual(metrics[split]["segments"]["coin"]["example"]["seed"], seed)
+            args.data_index = path / "data.pt"
+            offsets = [(0, len("".join(lines[:i]).encode()), json.loads(line)["Seed"]) for i, line in enumerate(lines)]
+            source = dict(files=data_files([path])[1], held=[10])
+            torch.save(dict(source=source, splits=[offsets[2:4], offsets[4:], offsets[:2]]), args.data_index)
+            with patch("decision_probe.read_shard", side_effect=AssertionError("unexpected rescan")):
+                self.assertEqual(run(args), metrics)
+            torch.save(dict(source=source, splits=[[], [(0, 0, 20)], offsets[:2]]), args.data_index)
+            with self.assertRaisesRegex(ValueError, "indexed seed"):
+                run(args)
+            shard.write_text("".join(lines) + "\n")
+            with self.assertRaisesRegex(ValueError, "fresh data index"):
+                run(args)
+            args.data_index = None
             for malformed in (lines[:-1], lines * 2):
                 shard.write_text("".join(malformed))
                 with self.assertRaises(ValueError):

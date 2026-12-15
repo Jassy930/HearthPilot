@@ -12,6 +12,7 @@ import torch
 
 from check_matchups import offline_rollout_shards, read_shard
 from deck_pool import read_holdout, read_plan
+from distill_data import data_files
 from multideck import add_context, deck_tokens, public_kind
 import train_autostone as auto
 
@@ -180,9 +181,21 @@ def public_batch(game, samples, config, vocab, decks):
     return batch
 
 
+def model_inputs(batch, device):
+    return {k: v.to(device) for k, v in batch.items()} if device != "cpu" else batch
+
+
+def predict(model, inputs):
+    out = model(inputs)
+    return {k: out[k].cpu() for k in ("policy_logits", "value_logit")}
+
+
 class Probe:
-    def __init__(self, models):
+    def __init__(self, models, device="cpu"):
         self.models = models
+        self.device = device
+        for model, _, _ in models.values():
+            model.to(device)
         self.seeds = set()
         self.coverage = Counter(games=0, forced=0, multi=0, no_search=0, zero_visits=0, one_visited=0,
                                 two_or_more_visited=0, post_mulligan=0, opening_draw=0, missing_openings=0)
@@ -205,7 +218,7 @@ class Probe:
         outputs = {}
         for name, (model, vocab, decks) in self.models.items():
             inputs = public_batch(game, samples, model.config, vocab, decks)
-            outputs[name] = model(inputs)
+            outputs[name] = predict(model, model_inputs(inputs, self.device))
         for i, opening in enumerate(openings, len(picks)):
             self.coverage["post_mulligan"] += 1
             if game["Winner"] == 0:
@@ -270,14 +283,37 @@ def load_models(specs, decks):
     return models
 
 
-def read_selected(directory, plan, selected, *, partial=False):
+def validation_offsets(path, directories, held):
+    # 只取物理偏移。切分由排表重算，模型输入不复用索引内的训练统计。
+    data = torch.load(path, map_location="cpu", weights_only=True)
+    shards, files = data_files(directories)
+    if data["source"]["files"] != files or data["source"]["held"] != sorted(held):
+        raise ValueError("Shards, plans or holdout changed; use a fresh data index")
+    offsets = defaultdict(list)
+    for split in data["splits"][1:]:
+        for i, offset, seed in split:
+            offsets[shards[i]].append((offset, seed))
+    return offsets
+
+
+def read_selected(directory, plan, selected, *, partial=False, offsets=None):
     """只读已校验分片。抽样可在目标对局全部读完后跳过余下分片。"""
+    def games(path):
+        if offsets is None:
+            yield from map(json.loads, read_shard(path))
+            return
+        for offset, seed in sorted(offsets[path.resolve()]):
+            if seed in selected:
+                game, = auto.load_indexed_games([auto.OfflineGame(path, offset, seed, None)])
+                if game["Seed"] != seed:
+                    raise ValueError(f"Unexpected indexed seed at {path}:{offset}")
+                yield game
+
     seen = set()
     for path in offline_rollout_shards(directory):
         if not path.name.startswith("rollout-"):
             continue
-        for line in read_shard(path):
-            game = json.loads(line)
+        for game in games(path):
             s, seat = game["Seed"], game["Seat"]
             if s not in selected:
                 continue
@@ -304,9 +340,10 @@ def run(args, probe_type=None):
         plans[path] = plan
     if held - seeds:
         raise ValueError("Missing held-out seeds")
+    offsets = validation_offsets(args.data_index, args.offline_dirs, held) if getattr(args, "data_index", None) else None
     models = load_models(args.model, decks)
     def create():
-        return Probe(models) if probe_type is None else probe_type(models, decks)
+        return Probe(models, getattr(args, "device", "cpu")) if probe_type is None else probe_type(models, decks)
 
     probes = dict(validation=create())
     if held:
@@ -316,7 +353,7 @@ def run(args, probe_type=None):
         for name in probes:
             split = (held.intersection(plan) if name == "holdout" else {s for s in plan if s not in held and not s % 10})
             selected.update(dict.fromkeys(sorted(split)[:args.per_dir], name))
-        for game in read_selected(directory, plan, selected, partial=args.per_dir is not None):
+        for game in read_selected(directory, plan, selected, partial=args.per_dir is not None, offsets=offsets):
             probes[selected[game["Seed"]]].add(game)
     if any(not probe.seeds for probe in probes.values()):
         raise ValueError("Empty split")
@@ -325,7 +362,9 @@ def run(args, probe_type=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu", help="模型前向设备，分组统计使用 CPU")
     parser.add_argument("--offline-dirs", type=Path, nargs="+", required=True)
+    parser.add_argument("--data-index", type=Path, help="复用同批训练索引，按偏移只解压所选对局")
     parser.add_argument("--holdout-seeds", type=Path, help="额外报告留出种子，并将它们排除出常规验证")
     parser.add_argument("--per-dir", type=int, help="已校验分片，每目录每个集合取前 N 个种子的两座位")
     parser.add_argument("--model", action="append", default=[], help="NAME=CHECKPOINT，可重复。省略时只统计轨迹")
