@@ -1467,7 +1467,7 @@ namespace SabberStoneCore.Kettle
 		public int Target { get; set; }
 		public string EffectCardId { get; set; } = "";
         // 只保存已公开的开局触发来源，之后可能换边、变形或移出牌库。
-        public string OpeningCardId { get; internal set; }
+        internal string OpeningCardId { get; set; }
         // History only, never published: the block this block's queued continuations join (itself until one could not;
         // JoinQueuedContinuation).
         internal PowerHistoryBlockStart ContinuationHome;
