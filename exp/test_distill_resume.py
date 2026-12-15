@@ -14,12 +14,12 @@ import train_autostone as auto
 import train_distill as distill
 
 
-def tiny(size, seed, multideck=False):
+def tiny(size, seed, multideck=False, **variants):
     torch.manual_seed(seed)
     config = auto.AutoConfig(sem_dim=8, emb_dim=8, d_model=16, n_heads=2, ffn_dim=32, history_layers=1,
                              state_layers=1, policy_hidden=16, value_hidden=16, history_mode="none",
                              mask_eot_dead_features=True, eot_mask_version=3, use_deck_context=multideck,
-                             use_omniscient_critic=False)
+                             use_omniscient_critic=False, **variants)
     model = auto.AutoStoneNet(size, config)
     model.sem_emb[1:].normal_()
     return model
