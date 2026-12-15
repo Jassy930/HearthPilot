@@ -205,7 +205,7 @@ namespace SabberStoneCore.CardSets
 			cards.Add("KAR_076", new CardDef(new Dictionary<PlayReq, int>() {{PlayReq.REQ_TARGET_TO_PLAY,0}}, new Power
 			{
 				PowerTask = ComplexTask.Create(
-					new DamageTask(5, EntityType.TARGET),
+					new DamageTask(5, EntityType.TARGET, true),
 					ComplexTask.SummonRandomMinion(GameTag.COST, 5)),
 			}));
 
