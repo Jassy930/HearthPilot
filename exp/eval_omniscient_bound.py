@@ -17,6 +17,7 @@ from torch.nn import functional as F
 from train_autostone import (
     AutoStoneNet as AutoStoneModel,
     OfflineGame,
+    add_hand_age_option,
     batches,
     binary_auc,
     encode_events,
@@ -183,7 +184,7 @@ class OmniscientAttentionModel(nn.Module):
         base = self.base
         own = base.mean_cards(batch["deck"], batch["deck_counts"])
         played = base.mean_cards(batch["played"], batch["played_counts"])
-        dense = (batch["dense"] - base.dense_mean) / base.dense_std
+        dense = base.normalized_dense(batch["dense"])
         cls = base.cls_proj(torch.cat((dense, own, played, hist_last), dim=-1))
         cls = cls + base.zone_emb.weight[0].to(cls.dtype)
         cards = base.embed_card(batch["tok_ids"])
@@ -485,6 +486,7 @@ def print_summary(results):
 
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
+    add_hand_age_option(parser)
     parser.add_argument("--init-ckpt", type=Path, required=True)
     parser.add_argument("--data-dirs", type=Path, nargs="+", required=True)
     parser.add_argument("--out-dir", type=Path, required=True)
@@ -533,7 +535,7 @@ def main():
     print(f"Indexed {len(train)} train games and {len(val)} val games on {device}.", flush=True)
     args.out_dir.mkdir(parents=True, exist_ok=True)
     results = {"args": vars(args), "train_games": len(train), "val_games": len(val), "modes": {}, "bootstrap": {}}
-    base, vocab = load_checkpoint(args.init_ckpt, device)
+    base, vocab = load_checkpoint(args.init_ckpt, device, mask_hand_age=args.mask_hand_age)
     initial = evaluate(base, "fair_init", val, vocab, device, args)
     initial_metrics = metrics(initial)
     if not initial_metrics["val_end_steps"]:
@@ -547,7 +549,7 @@ def main():
         torch.random.default_generator.manual_seed(args.seed)
         if device.type == "cuda":
             torch.cuda.manual_seed_all(args.seed)
-        base, vocab = load_checkpoint(args.init_ckpt, device)
+        base, vocab = load_checkpoint(args.init_ckpt, device, mask_hand_age=args.mask_hand_age)
         entry, validation = train_mode(base, mode, train, val, vocab, device, args)
         results["modes"][mode] = entry
         best_predictions[mode] = validation

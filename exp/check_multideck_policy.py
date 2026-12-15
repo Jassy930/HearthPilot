@@ -81,8 +81,8 @@ def response(op, expected, sizes):
 
 
 @torch.no_grad()
-def check(checkpoint, policy, rollout, out, device, port):
-    model, vocab = auto.load_checkpoint(checkpoint, device)
+def check(checkpoint, policy, rollout, out, device, port, mask_hand_age=False):
+    model, vocab = auto.load_checkpoint(checkpoint, device, mask_hand_age=mask_hand_age)
     model.eval().requires_grad_(False)
     cfg = model.config
     extra = {"vocab.json": "", "preprocess": ""}
@@ -90,6 +90,7 @@ def check(checkpoint, policy, rollout, out, device, port):
     info = json.loads(extra["vocab.json"])
     assert cfg.use_deck_context and info["use_deck_context"] and info["history_mode"] == "none"
     assert info["vocab"] == vocab
+    assert info.get("mask_hand_age", False) == cfg.mask_hand_age
     assert extra["preprocess"].split()[1] == b"deck_v1"
     if port:
         remote = control_rpc(port, "vocab", slot=0)
@@ -134,6 +135,7 @@ def check(checkpoint, policy, rollout, out, device, port):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    auto.add_hand_age_option(parser)
     for field in ("checkpoint", "policy", "rollout", "out"):
         parser.add_argument(field, type=Path)
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")

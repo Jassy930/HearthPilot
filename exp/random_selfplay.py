@@ -1,6 +1,7 @@
 """从公开卡表和随机权重开始，或用上一轮的多牌组模型做双边 Gumbel 自博弈。"""
 
 import argparse
+from dataclasses import replace
 import json
 from pathlib import Path
 import subprocess
@@ -21,6 +22,7 @@ def public_vocab():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    auto.add_hand_age_option(parser)
     parser.add_argument("--worker", type=Path, default=auto.DEFAULT_WORKER)
     parser.add_argument("--native-server", type=Path, help="导出后用原生 CUDA 服务采样")
     parser.add_argument("--multideck-example", type=Path, help="启用 C，传入仅供导出使用的轨迹，同目录保留 plan.json")
@@ -48,6 +50,8 @@ def main():
             raise ValueError("Expected a multi-deck checkpoint using the public self-play vocabulary")
     else:
         model = random_model(len(vocab) + 1, args.seed, multideck)
+    if args.mask_hand_age:
+        model.config = replace(model.config, mask_hand_age=True)
     out.mkdir(parents=True, exist_ok=False)
     checkpoint = out / ("collector.pt" if multideck else "random.pt")
     auto.save_checkpoint(checkpoint, model, vocab, seed=None if args.init else args.seed)

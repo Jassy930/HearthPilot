@@ -2,6 +2,7 @@
 
 import argparse
 from copy import deepcopy
+from dataclasses import replace
 import json
 import math
 from pathlib import Path
@@ -64,6 +65,10 @@ def run(args):
         model = deepcopy(collector)
     else:
         model = random_model(len(vocab) + 1, args.seed, args.student == "multideck").to(args.device)
+    if args.mask_hand_age or model.config.mask_hand_age or collector.config.mask_hand_age:
+        model.config = replace(model.config, mask_hand_age=True)
+        collector.config = replace(collector.config, mask_hand_age=True)
+        auto.warn_legacy_search()
     collector.eval().requires_grad_(False)
     if auto.eot_mask_settings(collector.config) != auto.eot_mask_settings(model.config):
         raise ValueError("Student and collector must use identical EOT masking")
@@ -89,6 +94,8 @@ def run(args):
     step = 0
 
     def report(**metrics):
+        if model.config.mask_hand_age:
+            metrics["mask_hand_age"] = True
         metrics.update(step=step, student=args.student, use_deck_context=model.config.use_deck_context,
                        from_collector=args.from_collector,
                        train_games=len(train), val_games=len(val), holdout_games=len(holdout),
@@ -177,6 +184,7 @@ def run(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    auto.add_hand_age_option(parser)
     parser.add_argument("--collector", type=Path, required=True, help="冻结的采样策略，用于还原搜索目标，自更新时另复制为学生")
     parser.add_argument("--offline-dirs", nargs="+", type=Path, required=True)
     mode = parser.add_mutually_exclusive_group(required=True)

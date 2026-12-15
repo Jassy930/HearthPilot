@@ -25,6 +25,8 @@ def prepare_data(args, model, *, keep_stats=False):
     held = read_holdout(args.holdout_seeds)
     source = dict(files=list(map(file_stamp, shards + plans)), held=sorted(held),
                   dense_dim=model.config.dense_dim, eot=auto.eot_mask_settings(model.config))
+    if model.config.mask_hand_age:
+        source["mask_hand_age"] = True
     index = args.data_index
     if index and index.is_file():
         data = torch.load(index, map_location="cpu", weights_only=True)
@@ -82,11 +84,14 @@ def prepare_data(args, model, *, keep_stats=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    auto.add_hand_age_option(parser)
     parser.add_argument("--offline-dirs", nargs="+", type=Path, required=True)
     parser.add_argument("--data-index", type=Path, required=True)
     parser.add_argument("--holdout-seeds", type=Path)
     parser.set_defaults(evaluate=None)
-    config = auto.AutoConfig(history_mode="none", mask_eot_dead_features=True, eot_mask_version=3)
+    args = parser.parse_args()
+    config = auto.AutoConfig(history_mode="none", mask_eot_dead_features=True, eot_mask_version=3,
+                             mask_hand_age=args.mask_hand_age)
     stats = SimpleNamespace(config=config, dense_mean=torch.zeros(config.dense_dim), dense_std=torch.ones(config.dense_dim))
-    train, val, holdout, _ = prepare_data(parser.parse_args(), stats)
+    train, val, holdout, _ = prepare_data(args, stats)
     print(json.dumps(dict(train_games=len(train), val_games=len(val), holdout_games=len(holdout))))
