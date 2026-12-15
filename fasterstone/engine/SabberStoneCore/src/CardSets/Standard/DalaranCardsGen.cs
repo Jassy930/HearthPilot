@@ -430,7 +430,7 @@ namespace SabberStoneCore.CardSets.Standard
 			cards.Add("DAL_371", new CardDef(new Dictionary<PlayReq, int>() {{PlayReq.REQ_TARGET_TO_PLAY,0},{PlayReq.REQ_MINION_TARGET,0}}, new Power
 			{
 				PowerTask = ComplexTask.Create(
-					new DamageTask(4, EntityType.TARGET),
+					new DamageTask(4, EntityType.TARGET, true),
 					new DiscoverTask(DiscoverType.SPELL))
 			}));
 
@@ -1471,7 +1471,7 @@ namespace SabberStoneCore.CardSets.Standard
 			// --------------------------------------------------------
 			cards.Add("DAL_716", new CardDef(new Dictionary<PlayReq, int>() {{PlayReq.REQ_TARGET_TO_PLAY,0},{PlayReq.REQ_MINION_TARGET,0}}, new Power
 			{
-				PowerTask = new DamageTask(4, EntityType.TARGET),
+				PowerTask = new DamageTask(4, EntityType.TARGET, true),
 				Aura = new AdaptiveCostEffect(
 					p => 0,
 					@operator: EffectOperator.SET,
@@ -1705,7 +1705,7 @@ namespace SabberStoneCore.CardSets.Standard
 			// --------------------------------------------------------
 			cards.Add("DAL_009", new CardDef(new Power
 			{
-				PowerTask = ComplexTask.Scheme(new DamageNumberTask(EntityType.ALLMINIONS)),
+				PowerTask = ComplexTask.Scheme(new DamageNumberTask(EntityType.ALLMINIONS, true)),
 				Trigger = TriggerLibrary.UpgradeEachTurn
 			}));
 

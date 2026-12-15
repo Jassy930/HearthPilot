@@ -1955,7 +1955,7 @@ namespace SabberStoneCore.CardSets.Standard
 			// --------------------------------------------------------
 			cards.Add("BOT_246", new CardDef(new Power
 			{
-				PowerTask = new DamageTask(1, EntityType.ALLMINIONS)
+				PowerTask = new DamageTask(1, EntityType.ALLMINIONS, true)
 			}));
 
 			// ----------------------------------------- SPELL - SHAMAN

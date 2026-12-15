@@ -398,7 +398,7 @@ namespace SabberStoneCore.CardSets
 			cards.Add("BRM_011", new CardDef(new Dictionary<PlayReq, int>() {{PlayReq.REQ_TARGET_TO_PLAY,0}}, new Power
 			{
 				PowerTask = ComplexTask.Create(
-					new DamageTask(2, EntityType.TARGET),
+					new DamageTask(2, EntityType.TARGET, true),
 					new SetControllerGameTagTask(GameTag.OVERLOAD_LOCKED, 0),
 					new SetControllerGameTagTask(GameTag.OVERLOAD_OWED, 0))
 			}));

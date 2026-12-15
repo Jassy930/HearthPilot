@@ -1153,9 +1153,9 @@ namespace SabberStoneCore.CardSets
 			// --------------------------------------------------------
 			cards.Add("CFM_690", new CardDef(new Dictionary<PlayReq, int>() {{PlayReq.REQ_TARGET_TO_PLAY,0}}, new Power
 			{
-				PowerTask = new DamageTask(2, EntityType.TARGET),
+				PowerTask = new DamageTask(2, EntityType.TARGET, true),
 				ComboTask = ComplexTask.Create(
-					new DamageTask(2, EntityType.TARGET),
+					new DamageTask(2, EntityType.TARGET, true),
 					ComplexTask.SummonJadeGolem(SummonSide.SPELL))
 			}));
 
