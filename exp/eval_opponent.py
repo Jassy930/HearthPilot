@@ -12,7 +12,7 @@ from deck_pool import read_holdout, read_plan, similar_groups
 from opponent_posterior import OTHER_PRIOR, calibrate, fit, predict, public_views
 
 
-def read_data(directories):
+def read_data(directories, extract=public_views):
     decks, pairs, samples = {}, {}, []
     for directory in directories:
         plan = read_plan(directory / "plan.json", decks)
@@ -32,7 +32,7 @@ def read_data(directories):
                         or (game["Primary"], game["Opponent"]) != plan[seed]):
                     raise ValueError(f"Invalid or duplicate rollout {seed}/{seat}")
                 seen.add((seed, seat))
-                for observer, view in public_views(game):
+                for observer, view in extract(game):
                     # Seat 指排表第一套的持有者。目标与特征只在此处按座位关联。
                     label = plan[seed][int(observer == seat)]
                     if view.hero != decks[label].hero_class:
@@ -43,12 +43,17 @@ def read_data(directories):
     return decks, pairs, samples
 
 
-def train(decks, pairs, samples, held):
+def training_seeds(pairs, held):
     if held - pairs.keys():
         raise ValueError("Missing held-out seeds")
     seeds = {s for s in pairs if s % 10 and s not in held}
     if not seeds or not (pairs.keys() - seeds - held):
         raise ValueError("Need training and validation seeds")
+    return seeds
+
+
+def train(decks, pairs, samples, held):
+    seeds = training_seeds(pairs, held)
     inner = {s for s in seeds if s % 10 == 1}
 
     def supervised(subset):
@@ -123,14 +128,27 @@ def summarize(rows):
     return result
 
 
-def evaluate(decks, pairs, samples, held):
-    pools, calibration, seeds = train(decks, pairs, samples, held)
+def deck_exposure(decks, pairs, seeds):
     labels = [label for s in seeds for label in pairs[s]]
     freq = Counter(decks[name].key() for name in labels)
     groups = similar_groups(decks)
     known_groups = {groups[name] for name in labels}
     archetypes = {name: name.rsplit(" #", 1)[0] for name in decks}
     known_archetypes = {archetypes[name] for name in labels}
+    levels = {}
+    for label, deck in decks.items():
+        if deck.key() in freq:
+            levels[label] = "held_seen"
+        elif groups[label] in known_groups:
+            levels[label] = "held_variant"
+        else:
+            levels[label] = "held_new_group" if archetypes[label] in known_archetypes else "held_new_archetype"
+    return levels, freq, len(known_groups), len(known_archetypes)
+
+
+def evaluate(decks, pairs, samples, held):
+    pools, calibration, seeds = train(decks, pairs, samples, held)
+    levels, freq, groups, archetypes = deck_exposure(decks, pairs, seeds)
     by_split = defaultdict(list)
     for seed, label, view in samples:
         if seed in seeds:
@@ -144,12 +162,7 @@ def evaluate(decks, pairs, samples, held):
                   for name, p in distributions.items()}
         row = seed, scores, card_limits(candidates, view, target)
         if seed in held:
-            if key in freq:
-                split = "held_seen"
-            elif groups[label] in known_groups:
-                split = "held_variant"
-            else:
-                split = "held_new_group" if archetypes[label] in known_archetypes else "held_new_archetype"
+            split = levels[label]
             by_split["held", view.turns].append(row)
         else:
             split = "validation"
@@ -161,8 +174,8 @@ def evaluate(decks, pairs, samples, held):
     for (split, turns), rows in by_split.items():
         metrics[split][turns] = summarize(rows)
     return dict(train_games=2 * len(seeds), validation_games=2 * (len(pairs) - len(held) - len(seeds)),
-                held_games=2 * len(held), train_decks=len(freq), train_groups=len(known_groups),
-                train_archetypes=len(known_archetypes), rare_decks=sum(n < 30 for n in freq.values()),
+                held_games=2 * len(held), train_decks=len(freq), train_groups=groups,
+                train_archetypes=archetypes, rare_decks=sum(n < 30 for n in freq.values()),
                 calibration_seeds=sum(s % 10 == 1 for s in seeds), other_prior=OTHER_PRIOR,
                 calibration=calibration, metrics=metrics)
 
