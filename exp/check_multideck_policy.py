@@ -1,0 +1,133 @@
+"""从真实对局生成 deck_v1 请求和期望响应，对照训练前向、TorchScript 及可选的原生服务。"""
+
+import argparse
+from itertools import islice
+import json
+from pathlib import Path
+import socket
+import struct
+from types import SimpleNamespace
+
+import numpy as np
+import torch
+
+from autostone_gpu_server import REQUEST_HEADER, control_rpc, frame, read_frame
+from multideck import load_decks
+from test_autostone_stable_inference import wire_row
+import train_autostone as auto
+
+
+def sample_games(games, key, single):
+    for game in games:
+        samples = game[key]
+        if key == "Steps":
+            samples = [s for s in samples if len(s["Actions"]) > 1]
+        if not samples:
+            continue
+        indices = np.linspace(0, len(samples) - 1, 1 if single else min(8, len(samples)), dtype=int)
+        subset = dict(game, Steps=[], Turn0Samples=[], EotSamples=[])
+        subset[key] = [samples[i] for i in indices]
+        yield subset
+        if single:
+            return
+
+
+def request(op, key, games, vocab, cfg, decks, batch):
+    rows, counts = [], []
+    cards = batch["start_cards"][batch["start_rows"]].cpu().numpy()
+    for game in games:
+        for sample in game[key]:
+            seat = sample["Seat"]
+            deck = decks[game["Primary"] if seat == game["Seat"] else game["Opponent"]]
+            padded = cards[len(rows)]
+            np.testing.assert_array_equal(padded[padded[:, 0] != 0], deck)
+            events = game[f"EventsSeat{seat}"][:sample.get("EventCursor", 0)]
+            if key == "EotSamples" and not (events and events[-1]["EventType"] == 6 and events[-1]["IsOwn"]):
+                raise ValueError(f"Wire EOT mask differs from training for seed {game['Seed']}, seat {seat}")
+            count = np.zeros(32, dtype="<i4")
+            for event in events:
+                kind = event["EventType"]
+                if kind not in (0, 5, 8, 10):
+                    count[kind + 16 * event["IsOwn"]] += 1
+            counts.append(count)
+            row = auto.encode_state(sample, vocab, actions=op != 2, config=cfg)
+            row.update(auto.encode_events(events[-cfg.max_events:], vocab))
+            rows.append(struct.pack("<i", len(deck)) + np.asarray(deck, dtype="<i4").tobytes()
+                        + count.tobytes() + wire_row(row))
+    logged = torch.as_tensor(np.stack(counts), device=batch["dense"].device).float().log1p()
+    torch.testing.assert_close(batch["event_counts"], logged, rtol=0, atol=0)
+    return REQUEST_HEADER.pack(op | 0x80, 0, 0 if op == 1 else len(rows)) + b"".join(rows)
+
+
+def response(op, expected, sizes):
+    data = bytearray(b"\0")
+    if op != 1:
+        data.extend(struct.pack("<i", len(sizes)))
+    for row, n in zip(expected.cpu().numpy(), sizes, strict=True):
+        assert np.isfinite(row[:n + 1]).all()
+        data.extend(struct.pack("<f", row[0]))
+        if op != 2:
+            data.extend(struct.pack("<i", n))
+            data.extend(row[1:n + 1].astype("<f4", copy=False).tobytes())
+    return bytes(data)
+
+
+@torch.no_grad()
+def check(checkpoint, policy, rollout, out, device, port):
+    model, vocab = auto.load_checkpoint(checkpoint, device)
+    model.eval().requires_grad_(False)
+    cfg = model.config
+    extra = {"vocab.json": "", "preprocess": ""}
+    traced = torch.jit.load(str(policy), map_location=device, _extra_files=extra).eval()
+    info = json.loads(extra["vocab.json"])
+    assert cfg.use_deck_context and info["use_deck_context"] and info["history_mode"] == "none"
+    assert info["vocab"] == vocab
+    assert extra["preprocess"].split()[1] == b"deck_v1"
+    if port:
+        remote = control_rpc(port, "vocab", slot=0)
+        assert remote["use_deck_context"] and remote["vocab"] == vocab
+    games = list(islice(auto.read_games([rollout]), 4))
+    args = SimpleNamespace(in_turn_vf_weight=.25, turn0_weight=1.5, decks=load_decks([rollout.parent], vocab))
+    out.mkdir(parents=True, exist_ok=True)
+    for op, key in ((1, "Steps"), (2, "Turn0Samples"), (2, "EotSamples"), (3, "Steps")):
+        subset = list(sample_games(games, key, op == 1))
+        assert subset, f"Missing {key}"
+        inputs, _ = auto.trajectory_batch(subset, vocab, device, args, config=cfg)
+        batch = inputs[0]
+        payload = request(op, key, subset, vocab, cfg, args.decks, batch)
+        with torch.autocast(device, dtype=torch.bfloat16, cache_enabled=False):
+            ref = model.forward_game_trajectory(*inputs)
+            expected = torch.cat((ref["value_logit"][:, None], ref["policy_logits"]), dim=1)
+            memory = model.encode_starting_decks(batch["start_cards"])
+        with torch.jit.optimized_execution(False):
+            encoded = traced.encode_decks(batch.pop("start_cards"))
+            torch.testing.assert_close(encoded, memory, atol=0, rtol=0)
+            batch["start_memory"], batch["start_mask"] = encoded
+            values = traced.values({k: v for k, v in batch.items() if not k.startswith("act_")})
+            torch.testing.assert_close(values, expected[:, :1], atol=0, rtol=0)
+            if op != 2:
+                torch.testing.assert_close(traced(batch), expected, atol=0, rtol=0)
+        reply = response(op, expected, batch["act_mask"].sum(1).tolist())
+        name = f"{op | 0x80:02x}-{key}"
+        (out / f"{name}.request").write_bytes(frame(payload))
+        (out / f"{name}.expected").write_bytes(frame(reply))
+        if port:
+            with socket.create_connection(("127.0.0.1", port), timeout=60) as sock, sock.makefile("rb") as stream:
+                sock.sendall(frame(payload))
+                actual = read_frame(stream)
+            if not actual or actual[0] != 0:
+                raise RuntimeError(f"{name} rejected: {actual!r}")
+            if actual != reply:
+                first = next((i for i, (a, b) in enumerate(zip(actual, reply)) if a != b),
+                             min(len(actual), len(reply)))
+                raise AssertionError(f"{name} first different payload byte {first}")
+        print(f"{name} rows={len(expected)} decks={len(encoded[0])} bytes={len(payload)} OK")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for field in ("checkpoint", "policy", "rollout", "out"):
+        parser.add_argument(field, type=Path)
+    parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    parser.add_argument("--port", type=int, help="已启动且加载同一策略的本机服务端口")
+    check(**vars(parser.parse_args()))
