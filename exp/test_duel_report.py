@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from deck_holdout import held_seeds, independent_pool, public_population
 from deck_pool import Deck, read_holdout, read_plan, similar_groups
-from duel_report import analyze, exposure, training_pairs
+from duel_report import analyze, compare_run, exposure, paired_rates, training_pairs
 
 
 def deck(cards, hero="MAGE", sides=()):
@@ -98,6 +98,27 @@ class DuelReportTests(unittest.TestCase):
         self.assertEqual(report["class_matrix"]["MAGE"]["DRUID"]["draws"], 0)
         self.assertEqual(report["exact"]["seen_pair"], report["total"])
 
+    def test_paired_difference_rechecks_both_rounds_and_matches_by_seed(self):
+        current = {}
+        analyze(self.plan, self.train, self.decks, self.primary, self.swapped, by_seed=current)
+        self.assertEqual(current["total"], {1: 4, 2: 0})
+        with tempfile.TemporaryDirectory() as tmp, patch("duel_report.read_plan", return_value=self.plan) as plan:
+            directory = Path(tmp)
+            for name, rows in (("primary", self.primary), ("opponent", self.swapped)):
+                (directory / f"{name}-0.jsonl").write_text("\n".join(map(json.dumps, reversed(rows))))
+            result = compare_run(directory, self.plan, self.train, self.decks, current, None)
+            self.assertEqual(result["total"], dict(seeds=2, reference_winrate=.5, delta=0., ci95=[0., 0.]))
+            (directory / "opponent-0.jsonl").write_text("")
+            with self.assertRaisesRegex(ValueError, "Missing duels"):
+                compare_run(directory, self.plan, self.train, self.decks, current, None)
+            plan.return_value = {1: ("B #2", "A #1")}
+            with self.assertRaisesRegex(ValueError, "Different evaluation pairs"):
+                compare_run(directory, self.plan, self.train, self.decks, current, None)
+        self.assertEqual(paired_rates({1: 3}, {1: 2})["delta"], .25)
+        self.assertIsNone(paired_rates({1: 3}, {1: 2})["ci95"])
+        with self.assertRaisesRegex(ValueError, "seeds"):
+            paired_rates({1: 3}, {2: 3})
+
     def test_unclassified_external_pool_does_not_claim_new_archetypes(self):
         self.decks["unclassified #1"] = deck("uvwxyz")
         report = self.run_report()
@@ -128,7 +149,9 @@ class DuelReportTests(unittest.TestCase):
         self.primary[1]["DecisionTimes"][2]["Ms"] = 6
         self.primary[1]["DecisionTimes"][-1]["Ms"] = 20
         self.swapped[-1]["DecisionTimes"][2]["Ms"] = 6
-        report = analyze(self.plan, self.train, self.decks, self.primary, self.swapped, 10)
+        scores = {}
+        report = analyze(self.plan, self.train, self.decks, self.primary, self.swapped, 10, by_seed=scores)
+        self.assertEqual(scores["turn_budget"], {1: 3, 2: 1})
         self.assertEqual(report["total"], self.run_report()["total"])
         clocks = report["turn_budget"]
         self.assertEqual(clocks["candidate"]["first_timeouts"], 1)

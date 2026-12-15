@@ -86,7 +86,22 @@ def timed_result(record, candidate, budget, turns, decisions):
     return timeout
 
 
-def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None):
+def paired_rates(current, reference):
+    """两次完整四局配对在同一批种子上的胜率差，和局均不记胜。"""
+    if not current or current.keys() != reference.keys():
+        raise ValueError("Different evaluation seeds")
+    diff = [(wins - reference[seed]) / 4 for seed, wins in current.items()]
+    n = len(diff)
+    mean = sum(diff) / n
+    ci = None
+    if n > 1:
+        ss = sum((d - mean) ** 2 for d in diff)
+        half = NormalDist().inv_cdf(.975) * math.sqrt(ss / (n - 1) / n)
+        ci = [max(-1., mean - half), min(1., mean + half)]
+    return dict(seeds=n, reference_winrate=sum(reference.values()) / (4 * n), delta=mean, ci95=ci)
+
+
+def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_seed=None):
     if turn_budget_ms is not None and (turn_budget_ms <= 0 or not math.isfinite(turn_budget_ms)):
         raise ValueError("Expected a positive turn budget")
     groups = similar_groups(decks)
@@ -170,6 +185,10 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None):
                 first_timeouts=timeouts[role], turns=len(times),
                 decisions=n, avg_decision_ms=decisions[role]["ms"] / n if n else None,
                 **{f"p{p}_ms": times[math.ceil(len(times) * p / 100) - 1] for p in (50, 95, 99)})
+    if by_seed is not None:
+        by_seed["total"] = total.seeds
+        if turn_budget_ms is not None:
+            by_seed["turn_budget"] = timed.seeds
     return dict(total=total.report(), errors=0, error_rate=0., training_seeds=len(train),
                 exposure=counts, timing=costs, **tables)
 
@@ -181,12 +200,22 @@ def records(paths):
                 yield json.loads(line)
 
 
+def compare_run(directory, plan, train, decks, current, budget):
+    if read_plan(directory / "plan.json", decks.copy()) != plan:
+        raise ValueError("Different evaluation pairs")
+    reference = {}
+    analyze(plan, train, decks, records(directory.glob("primary-*.jsonl")),
+            records(directory.glob("opponent-*.jsonl")), budget, by_seed=reference)
+    return {key: paired_rates(wins, reference[key]) for key, wins in current.items()}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("plan", type=Path)
     parser.add_argument("--training", type=Path, nargs="+", required=True, help="完整采样排表，排除 Seed %% 10 == 0")
     parser.add_argument("--holdout-seeds", type=Path, help="须与训练时的留出种子文件相同")
     parser.add_argument("--turn-budget-ms", type=float, help="另报双方每回合相同毫秒预算下先超时者判负的结果")
+    parser.add_argument("--compare-run", type=Path, help="相同对手、搜索参数及排表的另一候选对战目录，另报配对胜率差")
     parser.add_argument("--primary", type=Path, nargs="+", required=True)
     parser.add_argument("--opponent", type=Path, nargs="+", required=True)
     args = parser.parse_args()
@@ -196,7 +225,12 @@ def main():
     decks = {}
     plan = read_plan(args.plan, decks)
     train = training_pairs(args.training, decks, plan, read_holdout(args.holdout_seeds))
-    report = analyze(plan, train, decks, records(args.primary), records(args.opponent), args.turn_budget_ms)
+    current = {}
+    report = analyze(plan, train, decks, records(args.primary), records(args.opponent), args.turn_budget_ms,
+                     by_seed=current)
+    if args.compare_run:
+        report["paired_vs"] = args.compare_run.name
+        report["paired"] = compare_run(args.compare_run, plan, train, decks, current, args.turn_budget_ms)
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
 
