@@ -22,7 +22,7 @@ def schedule(tmp_path, monkeypatch):
     decks = [dict(Label=k, Code=v) for k, v in codes.items()]
     train = tmp_path / "plan.json"
     train.write_text(json.dumps(dict(First=10, Decks=decks,
-                                     Pairs=[[5, 0], [0, 4], [1, 5], [2, 4], [3, 4], [6, 5]])))
+                                     Pairs=[[5, 7], [0, 4], [1, 5], [2, 4], [3, 4], [6, 5]])))
     split = tmp_path / "split"
     holdout_audit.run(SimpleNamespace(training=[train], out=split, exact=["A #3"], group=["A #4"],
                                       archetype=["D"], data_index=None))
@@ -54,10 +54,12 @@ def test_default_only_reads_plans_and_ordinary_validation(schedule):
     (base / "primary-0.jsonl").write_text("do not read")
     val = probe.run(training, held)
     assert val["source"] == "validation" and val["seeds"] == 1 and val["training_seeds"] == 2
+    assert "new_pair_no_validation" not in val
     assert val["segments"] == {"new_pair_seen_groups": dict(seeds=1, pairs=1, directions=2)}
     preview = probe.run(training, held, plan=base / "plan.json")
     assert not preview["scored"] and "winrate" not in json.dumps(preview)
     assert preview["new_pair"] == dict(seeds=3, pairs=2, directions=6)
+    assert preview["new_pair_no_validation"] == dict(seeds=1, pairs=1, directions=2)
     assert preview["segments"]["seen_pair"]["seeds"] == 1
     assert sum(c["directions"] for c in preview["segments"].values()) == 16
     with pytest.raises(ValueError, match="overlaps"):
@@ -74,6 +76,9 @@ def test_paired_duels_separate_unseen_roles_and_repeated_pairs(schedule):
     assert new["delta"]["mean"] == pytest.approx(2 / 3)
     assert new["delta"]["ci95"] == pytest.approx([(2 - 1.96) / 3, 1.])
     assert new["delta_per_pair"]["mean"] == .5
+    strict = result["new_pair_no_validation"]
+    assert strict["games"] == 4 and strict["candidate"]["wins"] == 0
+    assert strict["delta"] == dict(mean=0., ci95=None)
     assert groups["new_pair_seen_groups"]["delta"]["mean"] == 1.
     assert groups["new_group_pair"]["delta"]["ci95"] is None
     assert groups["own_seen/opp_variant"]["candidate"]["winrate"] == 1.

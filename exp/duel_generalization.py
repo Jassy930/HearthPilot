@@ -14,8 +14,7 @@ from eval_opponent import deck_exposure, paired_gain, training_seeds
 from holdout_audit import validation_pairs
 
 
-def segments(pairs, train, plan, decks):
-    keys = {name: deck.key() for name, deck in decks.items()}
+def segments(pairs, train, plan, decks, keys):
     kinds = validation_pairs(pairs | plan, train, plan, keys, similar_groups(decks))
     levels = deck_exposure(decks, pairs, train)[0]
 
@@ -94,19 +93,21 @@ def run(training, holdout_seeds, *, plan=None, locked_runs=None):
     pairs = read_plans(training, decks)
     held = read_holdout(holdout_seeds)
     train = training_seeds(pairs, held)
+    validation = {s: pair for s, pair in pairs.items() if s not in train and s not in held}
     if locked_runs and plan is None:
         plan = locked_runs[0] / "plan.json"
     if plan is None:
-        selected = {s: pair for s, pair in pairs.items() if s not in train and s not in held}
+        selected = validation
     else:
         selected = read_plan(plan, decks)
         if selected.keys() & pairs.keys():
             raise ValueError("Evaluation overlaps training, validation or reserved seeds")
-    groups, new = segments(pairs, train, selected, decks)
+    keys = {name: deck.key() for name, deck in decks.items()}
+    groups, new = segments(pairs, train, selected, decks, keys)
     runs = []
     if locked_runs:
         expected = public_population(training, held)
-        if len({decks[name].key() for name in expected}) != len(expected):
+        if len({keys[name] for name in expected}) != len(expected):
             raise ValueError("Duplicate training lists would reweight the public prior")
         for folder in [*(p.parent for p in training), *locked_runs]:
             path = folder / "population.json"
@@ -115,9 +116,14 @@ def run(training, holdout_seeds, *, plan=None, locked_runs=None):
         initiative = {}
         previous = {s: pairs[s] for s in train}
         runs = [read_run(d, selected, previous, decks, initiative) for d in locked_runs]
-    return dict(source="validation" if plan is None else "independent", scored=bool(runs),
-                training_seeds=len(train), seeds=len(selected), new_pair=summarize(new, runs),
-                segments={k: summarize(v, runs) for k, v in sorted(groups.items())})
+    result = dict(source="validation" if plan is None else "independent", scored=bool(runs),
+                  training_seeds=len(train), seeds=len(selected), new_pair=summarize(new, runs),
+                  segments={k: summarize(v, runs) for k, v in sorted(groups.items())})
+    if plan is not None:
+        # 普通验证可能参与选模。排除验证中的反向配对与牌表别名，原主项不变。
+        exposed = {frozenset((keys[a], keys[b])) for a, b in validation.values()}
+        result["new_pair_no_validation"] = summarize([row for row in new if row[2] not in exposed], runs)
+    return result
 
 
 if __name__ == "__main__":
