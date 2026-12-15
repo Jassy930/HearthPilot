@@ -1874,6 +1874,7 @@ public sealed class FairBotState
                     foreach (string captured in pair.Value.Captured)
                         Enchantment.GetInstance(controller, controller.Hero, holder, Cards.FromId(pair.Value.CaptureEffect)).CapturedCard = Cards.FromId(captured);
                 }
+            if (!exact && worldChooser.Choice != null) RestoreHandPreviews(worldChooser);
 #endif
             var result = new FairBotState(world, owner, style, keep, secretCount,
 #if ENGINE_SOURCE
@@ -1892,6 +1893,43 @@ public sealed class FairBotState
         }
     }
 #if ENGINE_SOURCE
+    private static void RestoreHandPreviews(EngineController chooser)
+    {
+        var game = chooser.Game;
+        var frame = game.Resolution.SuspendedEffect;
+        if (frame == null || frame.ControllerId != chooser.Id) return;
+        var enemy = chooser.Opponent;
+        if (frame.RecipeKey == "b14-h2/royal-informant/v1")
+        {
+            // 密探只展示最右一张，第二项是加费。只绑定已遮罩、重新编号的模拟手牌。
+            var offer = game.IdEntityDic[chooser.Choice.Choices[0]];
+            if (offer is EngineUnknown) return;
+            var slot = enemy.HandZone.Last();
+            if (slot is EngineUnknown) ReplaceUnknown(game, enemy, slot, offer.Card);
+            var original = game.IdEntityDic[slot.Id];
+            DiscoverRealRules.CopyDisplay(original, offer);
+            // 展示的是脱离手牌光环的副本。原位仍要受场上费用光环影响。
+            foreach (var aura in enemy.HandZone.Auras)
+            {
+                aura.EntityAdded(original);
+                aura.Update();
+            }
+            PayloadRules.Store(game.IdEntityDic[frame.SourceId], 1, original)[PayloadRules.Link] = original.Id;
+        }
+        else if (frame.RecipeKey == "b14-h2/deja-vu/v1")
+        {
+            // 没有展示槽位。只用展示内容重建对手控制的暂存副本。
+            foreach (int id in chooser.Choice.Choices)
+            {
+                var offer = game.IdEntityDic[id];
+                if (offer is EngineUnknown) continue;
+                var saved = PayloadRules.PrepareCard(enemy, offer.Card);
+                DiscoverRealRules.CopyDisplay(saved, offer);
+                PayloadRules.Bind(game.IdEntityDic[frame.SourceId], 1, saved);
+            }
+        }
+    }
+
     // Every erased origin gets a fair belief, so origin-reading cards resolve in search instead of failing closed:
     // the owner's sampled deck slots use the sample's origin; a reply view keeps its parent fair view's beliefs;
     // any other hidden actor (masked hand/deck card) is assumed to have started in its controller's deck.
