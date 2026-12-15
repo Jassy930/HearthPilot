@@ -1,4 +1,5 @@
 using System.Text.Json;
+using SabberStoneCore.Actions;
 using SabberStoneCore.Config;
 using SabberStoneCore.Enums;
 using SabberStoneCore.Model;
@@ -14,6 +15,8 @@ internal static partial class TurnValueExperiment
         FairHiddenShuffle();
         FairHandBinding();
         FairMapBinding();
+        FairCapturedSpell();
+        FairStoredComponents();
         FairOpponentPlays();
         FairImportedHistory();
         FairDeckChanges();
@@ -211,6 +214,62 @@ internal static partial class TurnValueExperiment
                 $"{id}: expected only the selected hand position.");
             Require(SrbEncode(game, trace, 2).State.Tokens.All(t => t.CardId != id + "e"),
                 $"{id}: private choice exposed to opponent.");
+        }
+    }
+
+    private static void FairCapturedSpell()
+    {
+        var game = FairFixture(CardClass.DRUID);
+        var owner = game.CurrentPlayer;
+        owner.BaseMana = 10;
+        var spell = Add(owner, "CS2_029", Zone.HAND);
+        var ursol = Add(owner, "EDR_259", Zone.HAND);
+        var trace = FairTrace(game);
+        FairMove(game, trace, t => t.Source == ursol);
+        var aura = owner.SecretZone.Auras.Single(c => c.Card.Id == "EDR_259e1");
+        var stored = PayloadRules.Entries(aura, 1).Single();
+        int duration = aura[GameTag.TAG_SCRIPT_DATA_NUM_2];
+        Require(stored.Card.Id == spell.Card.Id && duration > 0, "Ursol must still capture the hand spell.");
+        foreach (var seat in new[] { 1, 2 })
+        {
+            var token = SrbEncode(game, trace, seat).State.Tokens.Single(t => t.CardId == aura.Card.Id);
+            Require(token.Attrs[8] == 0 && token.Attrs[9] == AutoSignedLog(duration),
+                "Ursol must only expose the public duration in script fields.");
+            Require((token.CompIds?.Contains(spell.Card.Id) == true) == (seat == 1),
+                "Only Ursol's owner can see the captured spell.");
+        }
+        Require(aura[GameTag.TAG_SCRIPT_DATA_NUM_1] == stored.Id, "Ursol lost the authoritative spell reference.");
+    }
+
+    private static void FairStoredComponents()
+    {
+        var game = FairFixture();
+        var owner = game.CurrentPlayer;
+        var hosts = new[] { "MEND_046t", "TIME_704t", "BE_055t", "EDR_454t" };
+        foreach (var id in hosts)
+        {
+            bool egg = id == "EDR_454t";
+            var host = Add(owner, id, egg ? Zone.PLAY : Zone.HAND);
+            var payload = PayloadRules.StoreCard(host, id == "BE_055t" ? PayloadRules.WeaponSpell : 1,
+                Cards.FromId(egg ? "EX1_043" : "CS2_005"), PayloadPolicy.Copy |
+                (egg ? PayloadPolicy.ShowAll : PayloadPolicy.ShowOwner));
+            host[GameTag.TAG_SCRIPT_DATA_NUM_1] = payload.Id;
+        }
+        var trace = FairTrace(game);
+        foreach (var seat in new[] { 1, 2 })
+        {
+            var tokens = SrbEncode(game, trace, seat).State.Tokens;
+            var egg = tokens.Single(t => t.CardId == "EDR_454t");
+            Require(egg.Attrs[41] == 0 && egg.CompIds.Contains("EX1_043"),
+                "Both players should see the stored Dragon without its entity number.");
+            if (seat == 2)
+                Require(!tokens.Any(t => t.CompIds?.Contains("CS2_005") == true), "Private stored spell exposed.");
+            else foreach (var id in hosts.Take(3))
+            {
+                var token = tokens.Single(t => t.CardId == id);
+                Require(token.Attrs[3] == 0 && token.Attrs[4] == 0 && token.CompIds.Contains("CS2_005"),
+                    $"{id}: expected the spell identity without its entity number.");
+            }
         }
     }
 
