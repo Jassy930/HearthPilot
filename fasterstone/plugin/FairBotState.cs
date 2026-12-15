@@ -1343,6 +1343,17 @@ public sealed class FairBotState
                 copy.IdEntityDic[pair.Key][GameTag.COST] = pair.Value.Cost;
             }
         var choices = copyChooser.Choice?.Choices;
+        // 只展示代理的对手手牌也要经过完整遮罩，不能让复制效果继承底牌的私有附魔。
+        List<IPlayable> handOffers = null;
+        if (!exact && choices != null)
+            foreach (int id in choices)
+            {
+                var offer = copy.IdEntityDic[id];
+                int bound = offer[SabberStoneCore.Actions.DiscoverRealRules.BoundEntity];
+                if (bound != 0 && copy.IdEntityDic.TryGetValue(bound, out var target)
+                    && target.Zone == copyChooser.Opponent.HandZone && offered.Remove(bound))
+                    (handOffers ??= new List<IPlayable>()).Add(offer);
+            }
         // Proxy offers reveal their bound deck actors too; project their residence before restoring the real offer list.
         if (!removedStale && choices == null && publicHand?.Count == 0) copy.UseFairHistoryProjection(handProjection);
         else
@@ -1624,6 +1635,28 @@ public sealed class FairBotState
                 ReplaceUnknown(copy, actor.Controller, actor, pair.Value.Id);
                 copy.IdEntityDic[pair.Key][GameTag.COST] = pair.Value.Cost;
             }
+        if (handOffers != null)
+        {
+            var enemy = copyChooser.Opponent;
+            var hand = enemy.HandZone;
+            foreach (var offer in handOffers)
+            {
+                if (offer is EngineUnknown) continue;
+                var slot = copy.IdEntityDic[offer[SabberStoneCore.Actions.DiscoverRealRules.BoundEntity]];
+                if (slot is EngineUnknown)
+                {
+                    // 真实槽位未展示。按选项顺序占用匿名槽，不移动已公开的手牌。
+                    var first = hand.First(c => c is EngineUnknown);
+                    if (first != slot)
+                    {
+                        hand.Swap(first, slot);
+                        first[GameTag.ZONE_POSITION] = first.ZonePosition + 1;
+                    }
+                    ReplaceUnknown(copy, enemy, slot, offer.Card);
+                }
+                SabberStoneCore.Actions.DiscoverRealRules.CopyDisplay(copy.IdEntityDic[slot.Id], offer);
+            }
+        }
         var canonicalIds = exact ? null : CanonicalizePrivateActors(copy, retainedSlots.Select(s => s.Id));
         if (!exact)
         {
@@ -2176,6 +2209,10 @@ public sealed class FairBotState
     {
         var card = Cards.FromId(cardId);
         if (card == null || card.Type == CardType.INVALID) throw new ArgumentException("Unknown sampled card: " + cardId);
+        ReplaceUnknown(game, player, old, card, deckPosition);
+    }
+    private static void ReplaceUnknown(EngineGame game, EngineController player, IPlayable old, Card card, int deckPosition = -1)
+    {
 #if ENGINE_SOURCE
         var tags = new EntityData(4);
 #else
