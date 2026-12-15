@@ -43,7 +43,7 @@ ACTION_FLAGS = ("HasTarget", "TargetIsOwnHero", "TargetIsEnemyHero", "IsMinionPl
 HISTORY_MODES = ("full", "prev_turns", "none")
 ACTION_HEADS = ("v3", "flat", "hierarchical")
 RESOURCE_ENCODERS = ("mean", "set", "cross")
-PUBLIC_HISTORIES = ("counts", "recent", "turns", "decay")
+PUBLIC_HISTORIES = ("counts", "public_counts", "recent", "turns", "decay")
 GLOBAL_DEAD_COUNTER_TAGS = ("TAG_394", "TAG_418")
 GLOBAL_DEAD_COUNTER_TAGS_V3 = (*GLOBAL_DEAD_COUNTER_TAGS, "GLOBAL_SPELLS_PLAYED", "GLOBAL_SPELL_SCHOOLS")
 EOT_DEAD_TURN_TAGS = ("TAG_406", "TAG_417", "TAG_368", "TAG_398", "TAG_821")
@@ -409,6 +409,7 @@ class AutoStoneNet(nn.Module):
         if c.public_history != "counts":
             from multideck import public_kind
             self.register_buffer("public_mask", public_kind(torch.arange(32) % 16), persistent=False)
+        if c.public_history not in ("counts", "public_counts"):
             with torch.random.fork_rng(devices=[]):
                 torch.random.default_generator.manual_seed(torch.initial_seed() ^ 0xE1)
                 self.public_events = (RecentEvents(c) if c.public_history == "recent" else
@@ -531,7 +532,7 @@ class AutoStoneNet(nn.Module):
             if self.config.public_history != "counts":
                 counts = counts.masked_fill(~self.public_mask, 0)
             hist_last = memory[:, 0] + self.event_counts(counts)
-            if self.config.public_history != "counts":
+            if self.config.public_history not in ("counts", "public_counts"):
                 from multideck import public_summary
                 history = public_summary(batch["ev_meta"], batch["ev_lengths"], self.config.public_history)
                 hist_last = hist_last + self.public_events(history)
@@ -1312,7 +1313,7 @@ def set_dense_stats(model, games):
 
 
 def encode_trajectory(game, vocab, args, offsets=None, privileged=False, config=AutoConfig()):
-    if config.public_history != "counts":
+    if config.public_history != "counts" or getattr(args, "public_collector", False):
         from multideck import check_public_turns
         check_public_turns(game)
     seat_events = [game[f"EventsSeat{seat}"] for seat in (1, 2)]
@@ -1509,7 +1510,10 @@ def eot_mask_settings(config):
 
 
 def reference_trajectory_inputs(reference, config, inputs, games, vocab, args, *, privileged=False):
-    if eot_mask_settings(reference.config) == eot_mask_settings(config):
+    ref = reference.config
+    if (eot_mask_settings(ref) == eot_mask_settings(config)
+            and (not ref.use_deck_context or (config.use_deck_context and
+                 (ref.public_history == "counts") == (config.public_history == "counts")))):
         return inputs
     return trajectory_batch(games, vocab, args.device, args, privileged=privileged, config=reference.config)[0]
 

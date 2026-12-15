@@ -37,7 +37,8 @@ def load_decks(directories, vocab):
 
 
 def public_kind(kind):
-    return ((kind >= 1) & (kind <= 4)) | (kind == 6) | (kind == 7) | (kind == 9) | (kind == 12) | (kind == 13)
+    # 12 包含尚未证实公开的开局触发，且日志顺序可能不同于实际生效顺序。
+    return ((kind >= 1) & (kind <= 4)) | (kind == 6) | (kind == 7) | (kind == 9) | (kind == 13)
 
 
 def check_public_turns(game):

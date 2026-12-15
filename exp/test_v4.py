@@ -16,7 +16,7 @@ import train_distill as distill
 
 VARIANTS = [dict(action_head="flat"), dict(action_head="hierarchical"),
             dict(resource_encoder="set"), dict(resource_encoder="cross"),
-            *(dict(public_history=mode) for mode in ("recent", "turns", "decay"))]
+            *(dict(public_history=mode) for mode in ("public_counts", "recent", "turns", "decay"))]
 DECKS = {"mine": ((1, 1, 0, 1), (2, 2, 0, 1))}
 
 
@@ -210,14 +210,8 @@ def test_training_resume_self_update_and_native_export(tmp_path, variant):
         return tmp_path / name / "final.pt"
 
     fit("part", *flags, "--max-updates", "1")
-    if "public_history" in variant:
-        with pytest.raises(ValueError, match="event prefixes"):
-            fit("part", "--resume")
-        with pytest.raises(ValueError, match="Resume requires"):
-            fit("part", "--resume", "--public-history", "turns" if variant["public_history"] == "decay" else "decay")
-    else:
-        with pytest.raises(ValueError, match="Resume requires"):
-            fit("part", "--resume")
+    with pytest.raises(ValueError, match="Resume requires"):
+        fit("part", "--resume")
     final = fit("part", *flags, "--resume")
     model, _ = auto.load_checkpoint(final, "cpu")
     complete, _ = auto.load_checkpoint(fit("full", *flags), "cpu")

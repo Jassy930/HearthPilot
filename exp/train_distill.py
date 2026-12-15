@@ -34,12 +34,12 @@ def update(model, collector, optimizer, inputs, targets, args):
     rows = targets["policy_rows"][select]
     with torch.no_grad(), auto.autocast(args):
         prior_batch = inputs[0]
-        if (collector.config.use_deck_context and collector.config.public_history == "counts"
-                and model.config.public_history != "counts"):
-            # 旧 C 的计数还包括未分类事件 11，必须用采样时的原口径重建先验。
+        prior_mode = collector.config.public_history
+        if collector.config.use_deck_context and (prior_mode == "counts") != (model.config.public_history == "counts"):
+            # 旧 C 还统计 11 和 12，换教师时必须从原始前缀按采样方的口径重建先验。
             from multideck import add_history
-            prior_batch = prior_batch.copy()
-            add_history(prior_batch, inputs[1]["ev_meta"], inputs[2], inputs[3])
+            prior_batch = {k: v for k, v in prior_batch.items() if k not in ("ev_meta", "ev_lengths")}
+            add_history(prior_batch, inputs[1]["ev_meta"], inputs[2], inputs[3], public_history=prior_mode)
         prior = collector.forward_game_trajectory(prior_batch, *inputs[1:])
     with auto.autocast(args):
         output = model.forward_game_trajectory(*inputs)
@@ -96,8 +96,7 @@ def run(args):
         raise ValueError("Student and collector must use identical EOT masking")
     if collector.config.use_deck_context and not model.config.use_deck_context:
         raise ValueError("A deck-conditioned collector requires starting decks for target reconstruction")
-    if collector.config.public_history != "counts" and model.config.public_history == "counts":
-        raise ValueError("A public-history collector requires event prefixes for target reconstruction")
+    args.public_collector = collector.config.public_history != "counts"
     if model.config.use_deck_context:
         from multideck import load_decks
         args.decks = load_decks(args.offline_dirs, vocab)

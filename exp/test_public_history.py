@@ -13,26 +13,47 @@ import train_autostone as auto
 import train_distill as distill
 
 
-def test_legacy_collector_keeps_its_original_counts(monkeypatch):
+@pytest.mark.parametrize(("collector", "learner"), [
+    ("counts", "recent"), ("counts", "public_counts"), ("public_counts", "counts"),
+    ("turns", "counts"), ("recent", "decay"), ("public_counts", "turns")])
+def test_teacher_and_student_use_their_own_counts(monkeypatch, collector, learner):
     g = game()
     g["EventsSeat1"][1]["EventType"] = 11
-    old = tiny(5, 44, True).eval()
-    student = tiny(5, 42, True, public_history="recent")
+    g["EventsSeat1"].insert(0, event(12, 1, 0))
+    g["Steps"][0]["EventCursor"] = 3
+    old = tiny(5, 44, True, public_history=collector).eval()
+    student = tiny(5, 42, True, public_history=learner)
     args = SimpleNamespace(in_turn_vf_weight=.25, turn0_weight=1.5, decks=DECKS, device="cpu",
                            bf16=False, gumbel_cvisit=10., gumbel_cscale=.5, q_norm="none", q_norm_eps=.01)
     inputs, targets = auto.trajectory_batch([g], VOCAB, "cpu", args, config=student.config)
     prior = inputs_for(g, old.config)[0]
-    assert prior["event_counts"][0, 11] and not inputs[0]["event_counts"][0, 11]
+    for batch, mode in ((prior, collector), (inputs[0], learner)):
+        assert batch["event_counts"][0].nonzero().flatten().tolist() == ([1, 11, 28] if mode == "counts" else [1])
+    rebuilt = auto.reference_trajectory_inputs(old, student.config, inputs, [g], VOCAB, args)
+    torch.testing.assert_close(rebuilt[0], prior, rtol=0, atol=0)
     original = old.forward_game_trajectory
 
     def checked(batch, *rest):
-        torch.testing.assert_close(batch["event_counts"], prior["event_counts"], rtol=0, atol=0)
+        torch.testing.assert_close(batch, prior, rtol=0, atol=0)
         return original(batch, *rest)
 
     monkeypatch.setattr(old, "forward_game_trajectory", checked)
     distill.update(student, old, auto.online_optimizer(student, .0003), inputs, targets, args)
-    assert not inputs[0]["event_counts"][0, 11]
-    assert student.public_events.event.weight.grad.abs().sum() > 0
+    torch.testing.assert_close(inputs[0], inputs_for(g, student.config)[0], rtol=0, atol=0)
+    if learner == "recent":
+        assert student.public_events.event.weight.grad.abs().sum() > 0
+
+
+def test_public_counts_reuses_the_exact_c_model_without_reading_order():
+    legacy = tiny(5, 42, True).eval()
+    public = tiny(5, 42, True, public_history="public_counts").eval()
+    torch.testing.assert_close(legacy.state_dict(), public.state_dict(), rtol=0, atol=0)
+    g = branch([event(12), event(1), event(13)], 3)
+    clean = branch(g["EventsSeat1"][1:], 2)
+    batch = inputs_for(g, public.config)[0]
+    torch.testing.assert_close(batch, inputs_for(clean, public.config)[0], rtol=0, atol=0)
+    torch.testing.assert_close(public(batch), legacy(inputs_for(clean, legacy.config)[0]), rtol=0, atol=0)
+    assert not torch.equal(legacy(inputs_for(g, legacy.config)[0])["policy_logits"], public(batch)["policy_logits"])
 
 
 def event(kind, own=0, turn=1):
@@ -48,25 +69,26 @@ def branch(events, *cursors):
     return g
 
 
-@pytest.mark.parametrize("mode", ["recent", "turns", "decay"])
+@pytest.mark.parametrize("mode", ["public_counts", "recent", "turns", "decay"])
 @torch.no_grad()
 def test_visibility_before_window_and_wire(mode):
-    assert [k for k in range(16) if public_kind(k)] == [1, 2, 3, 4, 6, 7, 9, 12, 13]
+    assert [k for k in range(16) if public_kind(k)] == [1, 2, 3, 4, 6, 7, 9, 13]
     model = tiny(5, 42, True, public_history=mode).eval()
-    events = [event(12, 1, 0), event(9)] + [event(2, 1)] * 254 + [event(6, 1)]
+    events = [event(13, 1), event(9)] + [event(2, 1)] * 254 + [event(6, 1)]
     g = branch(events, 0, 1, 256, 257)
     before = inputs_for(g, model.config)
     batch = before[0]
     assert batch["ev_lengths"].tolist() == [0, 1, 256, 256]
-    assert batch["ev_meta"][:, 0, 0].tolist() == [0, 12, 12, 9]
-    assert batch["event_counts"][-1, 28] > 0
+    assert batch["ev_meta"][:, 0, 0].tolist() == [0, 13, 13, 9]
+    assert batch["event_counts"][-1, 29] > 0
     expected = model.forward_game_trajectory(*before)
-    ignored = [event(k, 1, 61) for k in (0, 5, 8, 10, 11, 14, 15)]
+    ignored = [event(k, 1, 61) for k in (0, 5, 8, 10, 11, 12, 14, 15)]
     changed = [dict(e, TurnStep=14, TargetSide=5, SourceCardId="s", TargetCardId="s",
                     Delta6=[-4] * 6) for e in events]
     for private in (ignored, ignored[::-1]):
         full = private + changed[:-1] + private + changed[-1:] + [event(4, 0, 62)]
-        h = branch(full, 7, 8, 270, 271)
+        n = len(private)
+        h = branch(full, n, n + 1, 256 + 2 * n, 257 + 2 * n)
         actual = inputs_for(h, model.config)
         torch.testing.assert_close(actual[0], batch, rtol=0, atol=0)
         torch.testing.assert_close(model.forward_game_trajectory(*actual), expected, rtol=0, atol=0)
@@ -90,13 +112,13 @@ def test_visibility_before_window_and_wire(mode):
     torch.testing.assert_close(model(empty[0]), {k: v[:1] for k, v in expected.items()})
 
 
-@pytest.mark.parametrize("mode", ["recent", "turns", "decay"])
+@pytest.mark.parametrize("mode", ["public_counts", "recent", "turns", "decay"])
 @torch.no_grad()
 def test_order_and_independent_seats_and_forks(mode):
     model = tiny(5, 42, True, public_history=mode).eval()
     a, b, end = event(1), event(2), event(6)
     games = [branch(events, 0, 2, 4) for events in (
-        [a, b, end, event(4, 1, 2)], [b, a, end, event(4, 1, 2)], [a, b, event(4), event(6, 1, 2)])]
+        [a, b, end, event(4, 1, 2)], [b, a, end, event(4, 1, 2)], [a, b, event(4, 1), event(6, 0, 2)])]
     for g in games:
         g["Steps"][-1]["State"] = dict(g["Steps"][-1]["State"], Turn=2)
         g["EventsSeat2"] = [event(13)]
@@ -115,9 +137,9 @@ def test_order_and_independent_seats_and_forks(mode):
     for tensor in output.values():
         assert torch.equal(tensor[1], tensor[9]) and torch.equal(tensor[3], tensor[11])
         assert torch.equal(tensor[2], tensor[6]) == (mode != "recent")
-        assert not torch.equal(tensor[2], tensor[10])
+        assert torch.equal(tensor[2], tensor[10]) == (mode == "public_counts")
     noisy = deepcopy(batch)
-    noisy["event_counts"][:, 11] = 999
+    noisy["event_counts"][:, [11, 12, 28]] = 999
     noisy["ev_meta"][:, 4:] = torch.tensor([1, 1, 1, 1, 56])
     torch.testing.assert_close(model(noisy), output, rtol=0, atol=0)
 
