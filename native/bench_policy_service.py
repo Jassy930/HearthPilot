@@ -13,6 +13,7 @@ import subprocess
 import sys
 from tempfile import TemporaryFile
 from time import perf_counter_ns
+from zipfile import ZipFile
 
 import numpy as np
 
@@ -198,6 +199,15 @@ def measure(cases, rpc, stats, expected, warmup, repeat):
     return results
 
 
+def model_metadata(policy, actual):
+    with ZipFile(policy) as package:
+        name, = [p for p in package.namelist() if p.endswith("/extra/vocab.json")]
+        if json.loads(package.read(name)) != actual:
+            raise ValueError("服务返回的模型元数据与导出包不符")
+    fields = ("arch_version", "mask_hand_age", "use_deck_context", "token_init", "action_head", "resource_encoder")
+    return {k: actual.get(k) for k in fields}
+
+
 def bench(args, label, policy, pools, env):
     expected = info = None
     if args.reference:
@@ -212,6 +222,7 @@ def bench(args, label, policy, pools, env):
             with server(args.server, policy, env) as (pid, port, rpc):
                 startup = (perf_counter_ns() - start) / 1e6
                 actual = control_rpc(port, "vocab", slot=0)
+                metadata = model_metadata(policy, actual)
                 if info is not None and info != actual:
                     raise ValueError("两版服务返回的模型元数据不同")
                 if expected is None:
@@ -225,8 +236,7 @@ def bench(args, label, policy, pools, env):
         readings = [int(line.split(",")[1]) for line in log if line.startswith(f"{pid},")]
     if not readings:
         raise RuntimeError("未采集到本次推理服务的进程显存")
-    fields = ("arch_version", "mask_hand_age", "use_deck_context", "action_head", "resource_encoder")
-    return dict(model=label, metadata={k: actual[k] for k in fields if k in actual},
+    return dict(model=label, metadata=metadata,
                 reference="external" if args.reference else "self", sampled_peak_mib=max(readings),
                 samples=len(readings), startup_ms=startup, cases=results)
 

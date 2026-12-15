@@ -2,6 +2,7 @@
 
 import json
 import struct
+from zipfile import ZipFile
 
 import pytest
 import torch
@@ -86,3 +87,16 @@ def test_measure(monkeypatch):
         bench.measure(cases, lambda _: b"a", stats, expected, 2, 2)
     with pytest.raises(ValueError, match="计数不符"):
         bench.measure(cases, lambda q: b"a" if q is pair[0] else b"b", stats, expected, 2, 2)
+
+
+def test_model_metadata(tmp_path):
+    policy = tmp_path / "policy.pt"
+    for variants in ({}, {"token_init": "both"}, {"action_head": "flat", "resource_encoder": "mean"}):
+        info = dict(arch_version=3, vocab={"a": 1}, **variants)
+        with ZipFile(policy, "w") as package:
+            package.writestr("policy/extra/vocab.json", json.dumps(info))
+        meta = bench.model_metadata(policy, info)
+        for key in ("token_init", "action_head", "resource_encoder"):
+            assert meta[key] == variants.get(key)
+        with pytest.raises(ValueError, match="与导出包不符"):
+            bench.model_metadata(policy, info | {"token_init": "positions"})
