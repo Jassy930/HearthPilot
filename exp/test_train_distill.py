@@ -120,6 +120,16 @@ class DistillTests(unittest.TestCase):
                 values = traced.values({k: v for k, v in batch.items() if not k.startswith("act_")})
                 torch.testing.assert_close(values[:, 0], expected["value_logit"], rtol=0, atol=0)
 
+    def test_value_wire_eot_uses_last_non_burn_in_window(self):
+        from check_multideck_policy import value_is_eot
+        end = dict(EventType=6, IsOwn=True)
+        burn = dict(EventType=13, IsOwn=False)
+        self.assertTrue(value_is_eot([end] + [burn] * 255, 256))
+        self.assertFalse(value_is_eot([end] + [burn] * 256, 256))
+        self.assertFalse(value_is_eot([end, dict(end, IsOwn=False), burn], 256))
+        self.assertFalse(value_is_eot([end, dict(end, EventType=1), burn], 256))
+        self.assertFalse(value_is_eot([], 256))
+
     def test_exit_without_private_input(self):
         cfg = auto.AutoConfig(sem_dim=8, emb_dim=8, d_model=16, n_heads=2, ffn_dim=32,
                               history_layers=1, state_layers=1, policy_hidden=16, value_hidden=16,

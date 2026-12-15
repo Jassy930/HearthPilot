@@ -32,6 +32,14 @@ def sample_games(games, key, single):
             return
 
 
+def value_is_eot(events, window):
+    # 结束回合后可能紧跟烧牌，烧牌仍进入累计次数和原始历史。
+    for event in reversed(events[-window:]):
+        if event["EventType"] != 13:
+            return event["EventType"] == 6 and bool(event["IsOwn"])
+    return False
+
+
 def request(op, key, games, vocab, cfg, decks, batch):
     rows, counts = [], []
     cards = batch["start_cards"][batch["start_rows"]].cpu().numpy()
@@ -42,7 +50,7 @@ def request(op, key, games, vocab, cfg, decks, batch):
             padded = cards[len(rows)]
             np.testing.assert_array_equal(padded[padded[:, 0] != 0], deck)
             events = game[f"EventsSeat{seat}"][:sample.get("EventCursor", 0)]
-            if key == "EotSamples" and not (events and events[-1]["EventType"] == 6 and events[-1]["IsOwn"]):
+            if op == 2 and value_is_eot(events, cfg.max_events) != (key == "EotSamples"):
                 raise ValueError(f"Wire EOT mask differs from training for seed {game['Seed']}, seat {seat}")
             count = np.zeros(32, dtype="<i4")
             for event in events:
