@@ -51,6 +51,30 @@ class ProbeReport(unittest.TestCase):
             with self.subTest(values=values), self.assertRaises(ValueError):
                 report([json.dumps(game)])
 
+    def test_coverage_uses_only_earlier_choices_of_the_same_actor(self):
+        def pick(seat, card, targets, visits, chosen=0):
+            actions = [{"ActionType": 4, "SourceCardId": card, "TargetCardId": target} for target in targets]
+            return dict(Seat=seat, Turn=3, Actions=actions, ChosenIdx=chosen, SearchVisits=visits)
+
+        game = dict(Seed=7, Seat=1, GroupId=0, Steps=[
+            pick(1, "JAIL_EVENT_100", ["BE_851", "EDR_209"], [2, 3], 1),
+            pick(2, "EDR_209", ["a", "b"], [1, 0]),
+            pick(1, "EDR_209", ["a", "b"], [0, 0]),
+            pick(1, "BE_851", ["a", "b"], [0, 0]),
+            pick(1, "BE_851", ["c", "c"], [4, 5]),
+            pick(1, "BE_553", ["a"], None),
+            pick(1, "BE_553", ["b", "b"], [1, 0]),
+        ])
+        second = dict(Seed=8, Seat=1, GroupId=0, Steps=[game["Steps"][2]])
+        result = report(map(json.dumps, (game, second)), coverage=True, details=True)
+        groups = result["coverage"]
+        self.assertEqual(groups["EDR_209"], dict(steps=3, zero=2, distinct_targets_steps=3, distinct_targets_zero=2,
+                                                after_watfin_steps=1, after_watfin_zero=1))
+        self.assertEqual(groups["BE_851"], dict(steps=2, zero=1, continued_steps=1, continued_zero=0,
+                                               distinct_targets_steps=1, distinct_targets_zero=1))
+        self.assertEqual(groups["BE_553"], dict(steps=1, zero=0, continued_steps=1, continued_zero=0))
+        self.assertEqual([x["root"] for x in result["details"]], [3, 4, 8])
+
 
 if __name__ == "__main__":
     unittest.main()
