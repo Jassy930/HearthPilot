@@ -174,6 +174,14 @@ uv run --active python exp/test_native_server.py native/build/policy_server nati
 - R12a 和 R12 使用 `none`。静态权重允许客户端缓存策略，单独估值仍须保留末事件来判断回合结束。超出 CUDA 图范围的批次及需要消除 BF16 近分歧义的行按原尺寸在独立 CUDA 流执行。已完成的其他连接可以先收到结果。每条连接按请求顺序返回完整的一帧。
 - V6 使用 `full`。导出和推理均按当前玩家的事件游标截取历史。策略和估值分开合批，若前两名分数接近，按原始批次尺寸重算整批，保留 BF16 舍入顺序。
 - `prev_turns` 模式截到上一个对手回合，按实际长度推理。
+- 多牌组学生使用 `deck_v1` 和显式的 `use_deck_context=true`。客户端只向该模型发送当前行动者的起始牌表和公开前缀计数，换牌、搜索分支和缓存键同步更新。没有本人起始牌表时拒绝使用。服务按批去重牌表，保留实际集合尺寸和事件游标。单行策略、批量估值和批量策略分别用 `0x81`、`0x82`、`0x83`。协议与权重不匹配会报错。新旧服务的操作码不同，使用该模型需重新转译客户端并重编服务。
+
+对照多牌组策略时，示例分片同目录须有对应的 `plan.json`。先按上文导出，启动 `native/build/policy_server` 并取得其 `READY` 端口，再运行下面的命令。详情见[输入约定和训练结果](../docs/experiments/model.md)。
+
+```sh
+uv run --active python exp/check_multideck_policy.py "$ckpt" native/build/policy/policy.pt \
+  "$sample" data/deck-check --device cuda --port "$port"
+```
 
 分组估值按位置区分起始局面和回合末候选，合批时保留它们的对应关系。新版服务可以加载前一版导出的 R12a。请用新版服务运行新导出的文件。
 
