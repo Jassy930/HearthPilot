@@ -104,6 +104,25 @@ def test_unlabeled_self_play_keeps_public_checks_and_reports_zero_paired_evidenc
     assert report["violations"] == {"aya_dense": 1}
 
 
+def test_llane_exchange_can_return_a_copy_missing_from_the_submitted_list():
+    g = fixture()
+    deck = g["Turn0Samples"][0]["State"]["OwnDeck"]
+    deck.append(dict(Id="TIME_875t", Count=1))
+    for seat in (1, 2):
+        g[f"EventsSeat{seat}"][0]["SourceCardId"] = "TIME_875t"
+    assert run(g)["review"] == {"llane_retained": 1}
+    for seat in (1, 2):
+        events = g[f"EventsSeat{seat}"]
+        events.insert(1, dict(events[0], IsOwn=seat == 2))
+    for row in g["Steps"] + g["EotSamples"]:
+        row["EventCursor"] += 1
+    result = run(g, frozen_plays=True)
+    assert not result["review"] and not result["violations"]
+    assert result["coverage"]["llane_exchanges"] == result["coverage"]["llane_openings"] == 2
+    deck[-1]["Count"] += 1
+    assert run(g)["review"] == {"llane_retained": 1}
+
+
 def test_secret_play_and_retraction_are_checked_separately(monkeypatch):
     monkeypatch.setattr(probe, "secrets", lambda: {"secret"})
     g = fixture()
