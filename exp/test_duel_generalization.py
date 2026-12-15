@@ -90,7 +90,7 @@ def test_paired_duels_separate_unseen_roles_and_repeated_pairs(schedule):
 
 
 @pytest.mark.parametrize("failure, error", [
-    ("population", "population"), ("alias", "reweight"), ("plan", "pairs"),
+    ("population", "population"), ("alias", "reweight"), ("plan", "evaluation plan"),
     ("missing", "Missing duels"), ("clock", "fixed-search"), ("mulligan", "fixed-search"),
     ("first", "Different initiative"), ("no_first", "Missing or invalid initiative"),
 ])
@@ -126,3 +126,38 @@ def test_reject_incomparable_duels(schedule, failure, error):
         path.write_text("".join(json.dumps(row) + "\n" for row in rows))
     with pytest.raises(ValueError, match=error):
         probe.run(training, held, locked_runs=runs)
+
+
+@pytest.mark.parametrize("change", ["unused", "drop", "reorder", "both"])
+def test_locked_runs_check_full_inventory_before_reading_scores(schedule, monkeypatch, change):
+    training, held, runs = schedule
+    original = runs[0] / "plan.json"
+    registered = original.parent.parent / "preview" / "registered.json"
+    registered.parent.mkdir()
+    registered.write_bytes(original.read_bytes())
+    plan = json.loads(original.read_text())
+    if change == "unused":
+        plan["Decks"].append(dict(Label="E #1", Code="67890"))
+    elif change == "drop":
+        # A #2 在本次实战排表中未被抽中。
+        plan["Decks"].pop(1)
+        plan["Pairs"] = [[i - int(i > 1) for i in pair] for pair in plan["Pairs"]]
+    else:
+        plan["Decks"].reverse()
+        plan["Pairs"] = [[len(plan["Decks"]) - 1 - i for i in pair] for pair in plan["Pairs"]]
+    for folder in (runs if change == "both" else runs[1:]):
+        changed = folder / "plan.json"
+        changed.write_text(json.dumps(plan))
+        assert deck_pool.read_plan(changed, {}) == deck_pool.read_plan(registered, {})
+    monkeypatch.setattr(probe, "records", lambda _: pytest.fail("read scores before validating plans"))
+    with pytest.raises(ValueError, match="evaluation plan"):
+        probe.run(training, held, plan=registered if change == "both" else None, locked_runs=runs)
+
+
+def test_registered_plan_does_not_require_a_population_beside_it(schedule):
+    training, held, runs = schedule
+    registered = runs[0].parent / "preview" / "registered.json"
+    registered.parent.mkdir()
+    data = json.loads((runs[0] / "plan.json").read_text())
+    registered.write_text(json.dumps(data, sort_keys=True, indent=2))
+    assert probe.run(training, held, plan=registered, locked_runs=runs) == probe.run(training, held, locked_runs=runs)

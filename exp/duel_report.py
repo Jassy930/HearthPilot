@@ -304,17 +304,33 @@ def population(directory):
     return pool
 
 
+def checked_population(directory, training, held, decks):
+    from deck_holdout import public_population
+
+    expected = public_population(training, held)
+    if len({decks[label].key() for label in expected}) != len(expected):
+        raise ValueError("Duplicate training lists would reweight the public prior")
+    for folder in [directory, *(p.parent for p in training)]:
+        if population(folder) != expected:
+            raise ValueError(f"Missing or mismatched training population in {folder}")
+    return expected
+
+
 def check_paired_inputs(plan_path, directory, files=()):
     # 未抽到的牌表也可能进入搜索先验。旧实验两轮分目录，另核对分片旁的排表和公开候选。
     expected = json.loads(plan_path.read_text(encoding="utf-8"))
     pool = population(plan_path.parent)
-    reference = directory.resolve()
-    for folder in {p.resolve().parent for p in files} | {reference}:
+    reference = directory.resolve() if directory else None
+    folders = {p.resolve().parent for p in files}
+    if reference:
+        folders.add(reference)
+    for folder in folders:
         other = folder / "plan.json"
         if (folder == reference or other.exists()) and json.loads(other.read_text(encoding="utf-8")) != expected:
             raise ValueError("Different evaluation plan")
         if population(folder) != pool:
             raise ValueError("Different public population")
+    return expected
 
 
 def compare_run(directory, plan, train, decks, current, budget, *, mode=None, openings=None):
@@ -352,11 +368,14 @@ def main():
     files = args.primary + args.opponent
     if len({p.resolve() for p in files}) != len(files):
         parser.error("Repeated duel file")
-    if args.compare_run:
+    held = read_holdout(args.holdout_seeds)
+    if args.compare_run or held:
         check_paired_inputs(args.plan, args.compare_run, files)
     decks = {}
     plan = read_plan(args.plan, decks)
-    train = training_pairs(args.training, decks, plan, read_holdout(args.holdout_seeds))
+    train = training_pairs(args.training, decks, plan, held)
+    if held:
+        checked_population(args.plan.parent, args.training, held, decks)
     current, openings = {}, {}
     report = analyze(plan, train, decks, records(args.primary), records(args.opponent), args.turn_budget_ms,
                      by_seed=current, openings=openings)
