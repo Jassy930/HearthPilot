@@ -145,7 +145,13 @@ internal static partial class TurnValueExperiment
     }
 
     private static bool AutoKnown(FairCard card) => card != null && !card.Unknown && !string.IsNullOrEmpty(card.CardId);
-    private static string AutoCardId(IPlayable card) => card is null or Unknown ? "" : card.Card.Id ?? "";
+    // Watfin 以特殊定义和部件字段保存正确答案。只投影卡号，费用、身材、种族仍取可见的变体。
+    private const string WatfinAnswer = "JAIL_EVENT_100t";
+    private static Card AutoVisibleBase(Card card) => card?.Id == WatfinAnswer &&
+        card[GameTag.MODULAR_ENTITY_PART_1] != 0 ? Cards.FromAssetId(card[GameTag.MODULAR_ENTITY_PART_1]) : card;
+
+    private static string AutoCardId(IPlayable card) => card is null or Unknown ? "" : AutoVisibleBase(card.Card)?.Id ?? "";
+    private static string AutoLabelId(IPlayable card) => card is null or Unknown ? "" : card.Card.Id ?? "";
 
     private static readonly string[] AutoBasicPowers = ["CS2_102", "CS2_049", "CS2_083b", "CS2_101",
         "DS1h_292", "CS2_017", "CS2_056", "CS2_034", "CS1h_001", "HERO_10bp", "HERO_11bp"];
@@ -181,7 +187,7 @@ internal static partial class TurnValueExperiment
         int count = 0;
         if (known)
         {
-            AddPart(CompModular, GameTag.MODULAR_ENTITY_PART_1);
+            if (ent.Card.Id != WatfinAnswer) AddPart(CompModular, GameTag.MODULAR_ENTITY_PART_1);
             AddPart(CompModular, GameTag.MODULAR_ENTITY_PART_2);
             AddPart(CompAssembleHalf, AssembleRules.FirstHalf);
             AddPart(CompAssembleHalf, AssembleRules.SecondHalf);
@@ -201,7 +207,7 @@ internal static partial class TurnValueExperiment
             var stored = PayloadRules.Entries(ent, key).FirstOrDefault();
             var viewer = isOwn ? ent.Controller : ent.Controller.Opponent;
             if (stored != null && PayloadRules.SharedWith(stored, viewer.PlayerId))
-                Add(stored is Minion ? CompHeldMinion : CompStoredSpell, stored.Card.Id);
+                Add(stored is Minion ? CompHeldMinion : CompStoredSpell, AutoCardId(stored));
         }
         if (fairCard?.Held is { Count: > 0 } held)
             foreach (string id in held) Add(CompHeldMinion, id);
@@ -211,7 +217,7 @@ internal static partial class TurnValueExperiment
             if (creatorId == 0) creatorId = ent[GameTag.CREATOR];
             if (creatorId > 0 && ReadEntity(game, creatorId) is { } creator && creator is not Unknown
                 && (isOwn || creator.Zone?.Type is not (Zone.HAND or Zone.DECK)) && creator.Card?.Id != ent.Card?.Id)
-                Add(CompCreator, creator.Card?.Id);
+                Add(CompCreator, AutoCardId(creator));
         }
         if (known && ent.AppliedEnchantments is { Count: > 0 } enchantments)
             foreach (IPlayable enchantment in enchantments)
@@ -258,7 +264,7 @@ internal static partial class TurnValueExperiment
     private static float AutoScriptLog(int value) => (float)Math.Log(1.0 + Math.Clamp(value, 0, 100)) / 4f;
     private static float AutoSignedLog(int value) => (float)(Math.Sign(value) * Math.Log(1.0 + Math.Abs((double)value)));
     private static bool AutoHasParts(Card def) => def != null &&
-        (def[GameTag.MODULAR_ENTITY_PART_1] != 0 || def[GameTag.MODULAR_ENTITY_PART_2] != 0 ||
+        (def.Id != WatfinAnswer && def[GameTag.MODULAR_ENTITY_PART_1] != 0 || def[GameTag.MODULAR_ENTITY_PART_2] != 0 ||
          def[AssembleRules.FirstHalf] != 0 || def[AssembleRules.SecondHalf] != 0);
     private static bool AutoHasParts(int[] roles) => roles != null &&
         Array.Exists(roles, role => role is CompModular or CompAssembleHalf);
@@ -542,11 +548,12 @@ internal static partial class TurnValueExperiment
                     continue;
                 }
                 var components = ExtractComponents(game, ent, card, true, false);
-                var printed = CanonicalPrinted(card);
+                var printed = card.CardId == WatfinAnswer ? PrintedFor(AutoVisibleBase(ent?.Card)) : CanonicalPrinted(card);
                 handAttrs.Clear();
                 FillAutoHandAttrs(BuildHandAtom(card, mana, printed), slot, card, ent,
                     AutoHasParts(components.CompRoles), printed?.Definition, handAttrs);
-                token = new AutoToken(card.CardId, 3, slot, Features(handAttrs), components.CompIds, components.CompRoles);
+                string id = card.CardId == WatfinAnswer ? AutoCardId(ent) : card.CardId;
+                token = new AutoToken(id, 3, slot, Features(handAttrs), components.CompIds, components.CompRoles);
                 reusable?.CacheToken(card, ent.Card, token, affordable);
                 AddToken(token, card.EntityId);
             }
@@ -587,7 +594,7 @@ internal static partial class TurnValueExperiment
                 attrs[18] = Keyword(GameTag.BATTLECRY);
                 attrs[19] = SpellSchoolNorm(card);
                 attrs[20] = AutoHasParts(components.CompRoles) || AutoHasParts(card) ? 1 : 0;
-                Add(card.Id, 8, Math.Min(slot++, 7), attrs, id, components);
+                Add(AutoCardId(ent), 8, Math.Min(slot++, 7), attrs, id, components);
 
                 float Keyword(GameTag tag) => ent[tag] != 0 || card[tag] != 0 ? 1 : 0;
             }
@@ -716,7 +723,8 @@ internal static partial class TurnValueExperiment
                     attrs[39] = Math.Clamp((float)card.DeathValue.Other, -10, 10) / 5f;
                     attrs[43] = printed?.Race ?? 0;
                 }
-                token = new AutoToken(atom.Id, zone, tokenSlot, Features(attrs), components.CompIds, components.CompRoles);
+                string id = atom.Id == WatfinAnswer ? AutoCardId(ent) : atom.Id;
+                token = new AutoToken(id, zone, tokenSlot, Features(attrs), components.CompIds, components.CompRoles);
                 reusable?.CacheToken(card, ent.Card, token, false);
                 AddToken(token, card.EntityId);
 
@@ -1545,8 +1553,8 @@ internal static partial class TurnValueExperiment
                 var stats = AutoStats.Read(ctrl);
                 var soft = AutoSoftProbs(options, candidates, chosen);
                 Steps.Add(new AutoStep(actor, game.Turn, logs[actor].Count, state, actions, chosen, soft, AutoJsonHp(stats.OwnHp),
-                    AutoJsonHp(stats.EnemyHp), privileged ? ctrl.Opponent.HandZone.Select(AutoCardId).ToArray() : null,
-                    privileged ? AutoCounts(ctrl.Opponent.DeckZone.Select(AutoCardId)) : null,
+                    AutoJsonHp(stats.EnemyHp), privileged ? ctrl.Opponent.HandZone.Select(AutoLabelId).ToArray() : null,
+                    privileged ? AutoCounts(ctrl.Opponent.DeckZone.Select(AutoLabelId)) : null,
                     policyStats?.LogProb, policyStats?.ValueProb, SearchQ: policyStats?.Search?.Q,
                     SearchVisits: policyStats?.Search?.Visits, RootValueLogit: policyStats?.Search?.RootValue));
                 if (task.PlayerTaskType == PlayerTaskType.END_TURN)

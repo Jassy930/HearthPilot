@@ -17,6 +17,7 @@ internal static partial class TurnValueExperiment
         FairMapBinding();
         FairCapturedSpell();
         FairStoredComponents();
+        FairWatfinOffers();
         FairOpponentPlays();
         FairImportedHistory();
         FairDeckChanges();
@@ -271,6 +272,52 @@ internal static partial class TurnValueExperiment
                     $"{id}: expected the spell identity without its entity number.");
             }
         }
+    }
+
+    private static void FairWatfinOffers()
+    {
+        var seen = new HashSet<string>();
+        for (int seed = 1; seed <= 120 && seen.Count < 5; seed++)
+        {
+            var game = FairFixture();
+            var owner = game.CurrentPlayer;
+            owner.BaseMana = 10;
+            var source = (Minion)Add(owner, "JAIL_EVENT_100", Zone.HAND);
+            var trace = FairTrace(game);
+            game.SetRandomSeed(seed);
+            FairMove(game, trace, t => t.Source == source);
+            var chosen = owner.Choice.Choices.Select(i => game.IdEntityDic[i]).Single(e => e.Card.Id == "JAIL_EVENT_100t");
+            var card = chosen.Card;
+            var original = Cards.FromAssetId(card[GameTag.MODULAR_ENTITY_PART_1]);
+            if (!seen.Add(card.Cost != original.Cost ? "cost" : card.ATK != original.ATK ? "attack" :
+                card.Health != original.Health ? "health" : card.Name != original.Name ? "name" : "race")) continue;
+            var copy = game.CloneExact();
+            DiscoverRealRules.RedactSuspiciousOffers(copy);
+            var expected = SrbEncode(copy, FairTrace(copy), 1).State.Tokens.Where(t => t.Zone == 8);
+            var offers = SrbEncode(game, trace, 1).State.Tokens.Where(t => t.Zone == 8).ToArray();
+            Require(offers.Length == 3 && JsonSerializer.Serialize(offers, AutoJson) == JsonSerializer.Serialize(expected, AutoJson),
+                "Watfin offers must match the visible definitions without the answer marker.");
+            FairMove(game, trace, t => t is ChooseTask choice && choice.Choices.Contains(chosen.Id));
+            var step = trace.Steps.Last();
+            var action = step.Actions[step.ChosenIdx];
+            Require(action.TargetCardId == original.Id && step.State.Tokens[action.TargetTokenIdx - 1].CardId == original.Id &&
+                trace.Log(1).Recent().Last().TargetCardId == original.Id && trace.Log(2).Recent().Last().TargetCardId == "",
+                "Watfin must not disclose the answer through actions or public events.");
+            Require(chosen.Card.Id == "JAIL_EVENT_100t" && source.AttackDamage == 4 && owner.HandZone.Contains(chosen),
+                "Projecting Watfin must preserve the authoritative reward and card.");
+            var hand = SrbEncode(game, trace, 1).State.Tokens.Last(t => t.Zone == 3);
+            Require(hand.CardId == original.Id && hand.Attrs[31] == 0 && !AutoHasParts(hand.CompRoles),
+                "Watfin's chosen card should retain its public identity in hand.");
+            owner.HandZone.Remove(chosen);
+            Generic.SummonBlock(game, (Minion)chosen, -1, null);
+            foreach (var seat in new[] { 1, 2 })
+            {
+                var token = SrbEncode(game, trace, seat).State.Tokens.Single(t =>
+                    t.Zone == (seat == 1 ? 4 : 5) && t.CardId == original.Id);
+                Require(!AutoHasParts(token.CompRoles), "Watfin answer leaked through a board component.");
+            }
+        }
+        Require(seen.Count == 5, "Missing Watfin mutations.");
     }
 
     private static void FairOpponentPlays()
