@@ -79,8 +79,13 @@ def parameter_counts(model, batch):
 
 
 class DistillProbe:
-    def __init__(self, models, pool=None, *, mask_hand_age=False, device="cpu"):
+    def __init__(self, models, pool=None, *, mask_hand_age=False, device="cpu", references=()):
         self.models = models
+        self.references = {}
+        for model, base in references:
+            if model in self.references or model == "collector" or model == base or model not in models or base not in models:
+                raise ValueError(f"Invalid paired KL reference: {model} vs {base}")
+            self.references[model] = base
         self.device = device
         self.pool = pool
         self.actors = []
@@ -192,9 +197,10 @@ class DistillProbe:
                     metrics["values"][label] = value_metrics(values["outcome"][take], values[name, "logit"][take])
             results[name] = metrics
         students = [name for name in self.models if name != "collector"]
-        reference = students[0]
-        for name in students[1:]:
-            results[name]["delta_kl_vs_" + reference] = paired_gain(data[name, "kl"] - data[reference, "kl"], cluster)
+        for name in students:
+            reference = self.references.get(name, students[0])
+            if name != reference:
+                results[name]["delta_kl_vs_" + reference] = paired_gain(data[name, "kl"] - data[reference, "kl"], cluster)
         return dict(mask_hand_age=self.strict, games=self.games, seeds=len(self.seeds), rows=len(n),
                     target_entropy=float(data["entropy"].mean()), models=results)
 
@@ -211,9 +217,11 @@ if __name__ == "__main__":
     count.add_argument("--all", action="store_const", dest="per_dir", const=None, help="核对完整验证和留出集")
     parser.add_argument("--collector", type=Path, required=True)
     parser.add_argument("--model", action="append", required=True, help="NAME=CHECKPOINT，首个模型作配对差值基准")
+    parser.add_argument("--reference", nargs=2, action="append", default=[], metavar=("MODEL", "BASE"),
+                        help="指定该学生的配对 KL 参照，可用 collector。每个学生至多指定一次")
     args = parser.parse_args()
     if args.per_dir is not None and args.per_dir < 1:
         parser.error("Expected positive --per-dir")
     args.model.insert(0, f"collector={args.collector}")
-    probe = partial(DistillProbe, mask_hand_age=args.mask_hand_age, device=args.device)
+    probe = partial(DistillProbe, mask_hand_age=args.mask_hand_age, device=args.device, references=args.reference)
     print(json.dumps(run(args, probe), allow_nan=False, indent=2))

@@ -68,6 +68,21 @@ def test_full_report_uses_acting_deck_and_distinct_value_phases():
     assert {k: r["rows"] for k, r in report["values"].items()} == {"decision": 1, "eot": 1, "opening": 1}
 
 
+def test_single_pass_can_pair_each_student_with_its_parent():
+    models = {name: (tiny(5, i).eval(), VOCAB, {}) for i, name in enumerate(("collector", "C", "D", "E"))}
+    probe = DistillProbe(models, references=[("C", "collector"), ("E", "D")])
+    for seed in (1, 2):
+        probe.add(dict(game(), Seed=seed))
+    scores = probe.report()["models"]
+    for model, base in (("C", "collector"), ("D", "C"), ("E", "D")):
+        delta = scores[model]["kl"] - scores[base]["kl"]
+        assert scores[model]["delta_kl_vs_" + base]["ci95"] == pytest.approx([delta, delta])
+    assert "delta_kl_vs_C" not in scores["E"]
+    for refs in ([("E", "E")], [("E", "X")], [("X", "C")], [("collector", "C")], [("E", "D"), ("E", "C")]):
+        with pytest.raises(ValueError, match="paired KL"):
+            DistillProbe(models, references=refs)
+
+
 def test_public_tables_keep_splits_paired_deltas_and_empty_buckets():
     models = {name: (tiny(5, i + 1).eval(), VOCAB, {}) for i, name in enumerate(("collector", "B", "D"))}
     pool = {"mine": SimpleNamespace(hero_class="MAGE"), "other": SimpleNamespace(hero_class="ROGUE")}
