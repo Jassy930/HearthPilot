@@ -520,8 +520,7 @@ namespace SabberStoneCore.CardSets
 			// --------------------------------------------------------
 			cards.Add("GVG_122", new CardDef(new Power
 			{
-				// TODO [GVG_122] Wee Spellstopper && Test: Wee Spellstopper_GVG_122
-				//Aura = new Aura(AuraType.ADJACENT, new Effect(GameTag.CANT_BE_TARGETED_BY_SPELLS, EffectOperator.SET))
+				Aura = new AdjacentAura(Effects.CantBeTargetedBySpellsAndHeroPowers)
 			}));
 
 			// ------------------------------------------ MINION - MAGE
@@ -1320,9 +1319,12 @@ namespace SabberStoneCore.CardSets
 			// --------------------------------------------------------
 			cards.Add("GVG_077", new CardDef(new Power
 			{
-				// TODO [GVG_077] Anima Golem && Test: Anima Golem_GVG_077
-				//PowerTask = null,
-				//Trigger = null,
+				Trigger = new Trigger(TriggerType.TURN_END)
+				{
+					EitherTurn = true,
+					OwnerCondition = SelfCondition.IsBoardCount(1),
+					SingleTask = new DestroyTask(EntityType.SOURCE)
+				}
 			}));
 
 			// --------------------------------------- MINION - WARLOCK
