@@ -158,6 +158,21 @@ internal static partial class TurnValueExperiment
         Require(prefix.Length == 3 && imported.TurnStep == 3 && prefix[0].TargetCardId == "CS2_029" &&
             prefix[1].TargetCardId == "" && prefix[1].SourceCardId == "TLC_446t1" &&
             prefix[2].TargetCardId == "CS2_182", "Future history displaced the prefix or target masking crossed seats.");
+
+        var visible = action with { EventType = 1, IsOwn = true };
+        var log = new AutoEventLog(1);
+        log.SeedHistory(Enumerable.Repeat(visible, 256).Concat([
+            action with { EventType = 5 }, action with { EventType = 8 }, action with { EventType = 10 }, future
+        ]), game.Turn);
+        var reversed = AutoMatchTrace.ForTruncatedRollout(game, 37, 1, log, null, trace.Brain).Log(2);
+        foreach (var history in new[] { log, reversed, reversed.CloneForSampledReply(log) })
+        {
+            int code = history == log ? 17 : 1;
+            var (counts, window) = history.PublicContext();
+            Require(history.Count == 259 && history.Recent().Length == 256 && counts[code] == 256 &&
+                window.Length == 256 && window.All(e => (e & 31) == code),
+                "A private or future event displaced a public event when changing seats.");
+        }
     }
 
     private static void FairSearchHistory()
@@ -201,6 +216,10 @@ internal static partial class TurnValueExperiment
         foreach (var branch in new[] { trace, fork, own })
         {
             var events = branch.Log(1);
+            var (counts, window) = events.PublicContext();
+            int code = 16 + (branch == trace ? AutoEnd + 1 : AutoPlay + 1);
+            Require(counts.Sum() == 1 && counts[code] == 1 && window.Length == 1 && (window[0] & 31) == code,
+                "Forked public history crossed branches or included opening triggers.");
             Require(events.Count == 258 && events.Recent().Length == 256 && events.All().Take(257)
                 .All(e => e.EventType == AutoStartOfGameEventType) && branch.Steps.Single().EventCursor == 257,
                 "Branch lost its prefix or included a future action at the decision cursor.");

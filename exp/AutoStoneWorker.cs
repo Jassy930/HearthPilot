@@ -23,9 +23,10 @@ internal static partial class TurnValueExperiment
     internal sealed record AutoState(int Turn, float[] Dense128, CountAtom[] OwnDeck, CountAtom[] OppPlayed,
         AutoToken[] Tokens)
     {
-        // 只给声明 deck_v1 的推理服务。离线训练从排表和事件游标重建，不重复写入轨迹。
+        // 离线训练从排表和事件游标重建，不重复写入轨迹。
         [JsonIgnore] internal int[] StartingCards;
         [JsonIgnore] internal int[] EventCounts;
+        [JsonIgnore] internal int[] PublicEvents;
     }
     internal readonly record struct AutoAction(int ActionType, int SourceTokenIdx, int TargetTokenIdx, string SourceCardId,
         string TargetCardId, int Position, int ChooseOne, bool HasTarget, bool TargetIsOwnHero,
@@ -999,6 +1000,24 @@ internal static partial class TurnValueExperiment
         }
         public AutoEvent[] Recent() => Since(Math.Max(0, count - 256));
 
+        internal (int[] Counts, int[] Window) PublicContext()
+        {
+            int[] counts = new int[32], window = new int[Math.Min(count, 256)];
+            int offset = window.Length;
+            void Include(AutoEvent ev)
+            {
+                // 开局触发的真实顺序和可见性尚不可靠，暂不包含类型 12。
+                if (ev.EventType is not (1 or 2 or 3 or 4 or 6 or 7 or 9 or 13)) return;
+                int code = ev.EventType + (ev.IsOwn ? 16 : 0);
+                counts[code]++;
+                if (offset > 0) window[--offset] = (Math.Clamp(ev.Turn, 0, 63) << 5) | code;
+            }
+            // 从分支末尾倒读。不可见事件既不占窗口也不改变公开事件的相对位置。
+            for (var item = tail; item != null; item = item.Previous) Include(item.Value);
+            for (int i = (fork ? prefixCount : count) - 1; i >= 0; --i) Include(events[i]);
+            return (counts, offset == 0 ? window : window[offset..]);
+        }
+
         internal int[] VisibleCounts()
         {
             var counts = new int[32];
@@ -1051,9 +1070,9 @@ internal static partial class TurnValueExperiment
             count = 0;
             fork = false;
             tail = null;
-            // 先限定可见前缀，避免未来事件挤掉窗口内的历史。
+            // Recent 和 PublicContext 各自截取窗口，不能让私有事件挤掉公开历史。
             foreach (var ev in history.Where(e => e != null && e.Turn <= currentTurn &&
-                e.EventType is >= 1 and <= AutoCardBurnedEventType).TakeLast(256))
+                e.EventType is >= 1 and <= AutoCardBurnedEventType))
             {
                 var delta = new float[6];
                 for (int i = 0; i < Math.Min(delta.Length, ev.Delta6?.Length ?? 0); i++)
@@ -1648,6 +1667,7 @@ internal static partial class TurnValueExperiment
         private readonly Random random = new(Salt(seed, actor, unchecked(707 + group * 1009)));
         private readonly int[] startingCards = (model as AutoStoneGpuClient)?.StartingCards(
             liveOppPlayed == null && explicitOwnDeck == null ? deck : null);
+        private readonly bool publicHistory = model is AutoStoneGpuClient { UsesPublicHistory: true };
         private readonly GoldenPilot v63Pilot = v63 != null && deck != null ? BuildCleanGolden(deck, v63.Brain, v63.Budget) : null;
         public long DecisionTicks { get; private set; }
         public long MaxDecisionTicks { get; private set; }
@@ -1802,7 +1822,8 @@ internal static partial class TurnValueExperiment
             {
                 if (!own) throw new InvalidOperationException("Cannot use a hidden opponent deck for reply search.");
                 state.StartingCards = startingCards;
-                state.EventCounts = log.VisibleCounts();
+                if (publicHistory) (state.EventCounts, state.PublicEvents) = log.PublicContext();
+                else state.EventCounts = log.VisibleCounts();
             }
             return state;
         }

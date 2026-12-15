@@ -25,6 +25,7 @@ cmp "$run/cards.ref.json" "$run/卡牌 📋.json"
 
 "${worker[@]}" advisor-live-smoke
 "${worker[@]}" client-wire-verify
+"${worker[@]}" autostone-fair-verify
 "${worker[@]}" autostone-beam-ev-verify
 
 # 先用固定评估器生成候选，再核对实际写出的字段、空值和隐藏信息。

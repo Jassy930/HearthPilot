@@ -923,8 +923,13 @@ internal static partial class TurnValueExperiment
             beforeEnd == null ? V7EotKey(state) : V7EotKey(state) + "|pre:" + V7EotKey(beforeEnd);
 
         // 同一个根的起始牌表固定，但到达相同局面的行动前缀可能不同。
-        private string WithPublicCounts(string key, AutoEventLog log) =>
-            startingCards == null ? key : key + "|events:" + string.Join(",", log.VisibleCounts());
+        private string WithPublicCounts(string key, AutoEventLog log)
+        {
+            if (startingCards == null) return key;
+            if (!publicHistory) return key + "|events:" + string.Join(",", log.VisibleCounts());
+            var (counts, window) = log.PublicContext();
+            return key + "|events:" + string.Join(",", counts) + "|recent:" + string.Join(",", window);
+        }
 
         private AutoEndpointKey NeuralEndpointKey(FairBotState state, AutoEventLog log, int world = -1) =>
             startingCards == null ? FastV7EotKey(state, world, turnEvalCache?.EndpointCards)
