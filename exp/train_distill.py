@@ -18,13 +18,15 @@ import train_autostone as auto
 
 
 def random_model(vocab_size, seed, multideck=False, *, action_head="v3", resource_encoder="mean",
-                 public_history="counts", aux_task=None, aux_weight=.1, match_c_init=False, combat_bias=False):
+                 public_history="counts", aux_task=None, aux_weight=.1, match_c_init=False, combat_bias=False,
+                 bound_attacks=False):
     torch.manual_seed(seed)
     config = auto.AutoConfig(history_mode="none", mask_eot_dead_features=True, eot_mask_version=3,
                              use_omniscient_critic=False, use_deck_context=multideck,
                              history_layers=1 if multideck else 3, action_head=action_head,
                              resource_encoder=resource_encoder, public_history=public_history,
-                             aux_task=aux_task, aux_weight=aux_weight, match_c_init=match_c_init, combat_bias=combat_bias)
+                             aux_task=aux_task, aux_weight=aux_weight, match_c_init=match_c_init, combat_bias=combat_bias,
+                             bound_attacks=bound_attacks)
     return auto.random_student(vocab_size, config)
 
 
@@ -64,7 +66,7 @@ def update(model, collector, optimizer, inputs, targets, args):
 def run(args):
     started = time.perf_counter()
     variants = ("action_head", "resource_encoder", "public_history", "aux_task", "aux_weight",
-                "match_c_init", "combat_bias")
+                "match_c_init", "combat_bias", "bound_attacks")
     options = {k: getattr(args, k) for k in variants if getattr(args, k, None) is not None}
     collector, vocab = auto.load_checkpoint(args.collector, args.device)
     if args.evaluate:
@@ -266,6 +268,8 @@ def main():
     parser.add_argument("--aux-task", choices=distill_aux.TASKS, help="单项训练辅助任务，评估时仅核对")
     parser.add_argument("--aux-weight", type=float, help="训练辅助损失权重，默认 0.1，评估时仅核对")
     parser.add_argument("--data-index", type=Path, help="两种学生共用的分片偏移、切分与训练集归一化统计")
+    parser.add_argument("--bound-attacks", action="store_true", default=None,
+                        help="随机学生仅将七列攻击特征限制在 ±50 后再归一化，评估时核对")
     auto.add_holdout_options(parser)
     parser.add_argument("--resume", action="store_true", help="从输出目录的 resume.pt 继续相同训练")
     parser.add_argument("--save-every", type=int, default=500, help="保存进度并抽查验证集前128局的更新间隔")
@@ -288,6 +292,8 @@ def main():
         parser.error("--combat-bias requires a random multideck student with --action-head flat")
     if args.workers < 0:
         parser.error("--workers must be non-negative")
+    if args.bound_attacks and (args.from_collector or getattr(args, "init_v3", None)):
+        parser.error("--bound-attacks requires random initialization or a matching checkpoint for evaluation")
     if getattr(args, "defer_holdout", False) and not args.holdout_seeds:
         parser.error("--defer-holdout requires --holdout-seeds")
     if args.match_c_init and (args.student == "multideck" or args.from_collector or getattr(args, "init_v3", None)):

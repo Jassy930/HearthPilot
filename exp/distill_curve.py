@@ -18,15 +18,21 @@ def curves(runs):
     reference = next(iter(runs))
     baseline = runs[reference][0]
     budget = ("seed", "batch_games", "epochs", "device", "bf16")
-    comparable = (*budget, "source", "collector")
+    comparable = (*budget, "collector")
+    expected_source = {k: v for k, v in baseline["source"].items() if k != "bound_attacks"}
     histories, models = {}, {}
     for name, (settings, history) in runs.items():
+        # 限幅组应使用自己的统计。两组对照仍需同一份分片、留出和掩码。
+        source = dict(settings["source"])
+        if source.pop("bound_attacks", False) != settings.get("bound_attacks", False):
+            raise ValueError(f"{name}: different bound_attacks in index and student")
+        if source != expected_source:
+            raise ValueError(f"{name}: different source")
         for key in comparable:
             if settings[key] != baseline[key]:
                 raise ValueError(f"{name}: different {key}")
         if settings["student"] == "multideck" and settings.get("public_history") != "public_counts":
             raise ValueError(f"{name}: expected public_counts")
-        source = settings["source"]
         if not source.get("mask_hand_age") or source.get("eot") != (True, 3):
             raise ValueError(f"{name}: expected masked hand ages and EOT v3")
         steps = [row["step"] for row in history]
@@ -34,7 +40,7 @@ def curves(runs):
             raise ValueError(f"{name}: ambiguous checkpoint order")
         histories[name] = dict(zip(steps, history))
         # 断点记录了私有路径，报告只保留训练配方和计数。
-        model = {k: v for k, v in settings.items() if k not in (*comparable, "initial_weights")}
+        model = {k: v for k, v in settings.items() if k not in (*comparable, "source", "initial_weights")}
         models[name] = dict(model, params=history[0]["params"], last_step=steps[-1])
 
     initial = histories[reference][0]
