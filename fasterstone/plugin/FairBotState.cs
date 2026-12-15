@@ -1296,17 +1296,31 @@ public sealed class FairBotState
         if (keep == null && (chooser.SecretZone.Any(card => card.IsSecret) && options?.TrackOwnDeck != true
             || secretCount != 0 && options?.RemoveOpponentSecrets != true && options?.KeepOpponentSecrets != true))
             throw new NotSupportedException("Fair search does not model secrets.");
-        // The chooser sees its own pending offers, including Dark Gift/Tracking picks that are still DECK entities.
-        var offered = new HashSet<int>(chooser.Choice?.Choices ?? new List<int>());
-        if (chooser.Choice?.SourceId > 0) offered.Add(chooser.Choice.SourceId);
-        foreach (int id in offered.ToArray())
-        {
-            int bound = source.IdEntityDic[id][DiscoverRealRules.BoundEntity];
-            if (bound != 0) offered.Add(bound);
-            int gift = source.IdEntityDic[id][GameTag.DARK_GIFT_ENTITY];
-            if (gift != 0) offered.Add(gift);
-        }
         var copy = exact ? source.CloneExact() : source.CloneForSimulation(artificialSeed);
+        var copyChooser = copy.Player1.PlayerId == owner ? copy.Player1 : copy.Player2;
+        List<(int Id, bool Retained)> ownDeckOffers = null;
+        // 直接展示的赠礼牌保留选择编号。展示代理只能证明牌面，不能锁定同名牌中的某张实牌。
+        var choices = copyChooser.Choice?.Choices;
+        var offered = new HashSet<int>();
+        if (copyChooser.Choice?.SourceId > 0) offered.Add(copyChooser.Choice.SourceId);
+        if (choices != null)
+        {
+            foreach (int id in choices)
+            {
+                offered.Add(id);
+                var offer = copy.IdEntityDic[id];
+                int bound = offer[DiscoverRealRules.BoundEntity];
+                if (bound != 0 && !exact && options?.MaterializeOwnDeckTriggers == true
+                    && copy.IdEntityDic.TryGetValue(bound, out var target) && target.Zone == copyChooser.DeckZone)
+                {
+                    offer.NativeTags.Remove(DiscoverRealRules.BoundEntity);
+                    (ownDeckOffers ??= new List<(int, bool)>()).Add((id, false));
+                }
+                else if (bound != 0) offered.Add(bound);
+                int gift = offer[GameTag.DARK_GIFT_ENTITY];
+                if (gift != 0) offered.Add(gift);
+            }
+        }
         // The summary and simulated delivery must use the same public promise, never a queued private ID.
         foreach (var player in new[] { copy.Player1, copy.Player2 }) {
             if (player.PendingQuestRewards.Count == 0) continue;
@@ -1334,7 +1348,6 @@ public sealed class FairBotState
                 removedStale = true;
             }
         copy.RedactSetupDecksForFairView();
-        var copyChooser = copy.Player1.PlayerId == owner ? copy.Player1 : copy.Player2;
         // Rebuild remembered slots before history projection too: current hidden transforms/tags are not observations.
         if (publicHand != null)
             foreach (var pair in publicHand) {
@@ -1343,7 +1356,6 @@ public sealed class FairBotState
                 ReplaceUnknown(copy, player, copy.IdEntityDic[pair.Key], pair.Value.Id);
                 copy.IdEntityDic[pair.Key][GameTag.COST] = pair.Value.Cost;
             }
-        var choices = copyChooser.Choice?.Choices;
         // 对手手牌和牌库只展示代理，复制效果不能继承底牌的私有附魔。
         List<IPlayable> handOffers = null;
         List<int> enemyDeckOffers = null;
@@ -1361,7 +1373,7 @@ public sealed class FairBotState
                     (enemyDeckOffers ??= new List<int>()).Add(id);
                 }
             }
-        // 本人牌库的已展示实体仍保留驻留记录。
+        // 投影前已切断代理到暗牌的链接，采样后再建立模拟驻留。
         if (!removedStale && choices == null && publicHand?.Count == 0) copy.UseFairHistoryProjection(handProjection);
         else
         {
@@ -1423,10 +1435,24 @@ public sealed class FairBotState
         // 选图时本人已经看过另外两张，打出所选手牌后仍要用原候选结算。
         if (copyChooser.AppliedEnchantments != null)
             foreach (var effect in copyChooser.AppliedEnchantments)
+            {
                 if (FairCard.IsMapBinding(effect.Card.Id))
                     foreach (int id in new[] { effect.ScriptTag2, effect[GameTag.TAG_SCRIPT_DATA_ENT_1] })
                         if (id != 0 && copy.IdEntityDic.TryGetValue(id, out var offer) && offer.Zone == copyChooser.SetasideZone &&
                             offer[GameTag.DISPLAYED_CREATOR] == effect.Creator.Id) visibleOffboard.Add(id);
+                if (exact || effect.Card.Id != "TLC_515e") continue;
+                foreach (int id in new[] { effect[DiscoverRealRules.RetainedFirst], effect[DiscoverRealRules.RetainedSecond] })
+                {
+                    if (id == 0 || !copy.IdEntityDic.TryGetValue(id, out var offer) || offer.Zone != copyChooser.SetasideZone
+                        || offer[GameTag.DISPLAYED_CREATOR] != effect.Creator.Id) continue;
+                    visibleOffboard.Add(id);
+                    offer.NativeTags.Remove(DiscoverRealRules.BoundEntity);
+                    offer.NativeTags.Remove(DiscoverRealRules.Residence);
+                    offer.NativeTags.Remove(DiscoverRealRules.WatchedDefinition);
+                    if (options?.MaterializeOwnDeckTriggers == true && StillInDeck(copyChooser, effect, offer))
+                        (ownDeckOffers ??= new List<(int, bool)>()).Add((id, true));
+                }
+            }
         // C'Thun's set-aside proxy (RitualTask) carries the buffs from rituals both players saw played; masked, the next ritual
         // found no ongoing effect on it and the search copy failed.
         foreach (var player in new[] { copy.Player1, copy.Player2 })
@@ -1829,8 +1855,12 @@ public sealed class FairBotState
                     originals.TryGetValue(pair.Key, out int original);
                     for (int i = 0; i < pair.Value; i++) samples.Add((pair.Key, i < original));
                 }
-                while (samples.Count < slots.Count) samples.Add(default);
                 var random = new Random(seed);
+#if ENGINE_SOURCE
+                if (ownDeckOffers != null)
+                    BindDeckOffers(bot, ownDeckOffers, slots, samples, sampledOrigins, random);
+#endif
+                while (samples.Count < slots.Count) samples.Add(default);
                 for (int i = samples.Count - 1; i > 0; i--) {
                     int j = random.Next(i + 1); var card = samples[i]; samples[i] = samples[j]; samples[j] = card;
                 }
@@ -1910,6 +1940,84 @@ public sealed class FairBotState
         }
     }
 #if ENGINE_SOURCE
+    private static bool StillInDeck(EngineController player, Enchantment map, IPlayable offer)
+    {
+        // 只看选择后已投影的离库记录。匿名离库或同名抽取后无法保证原候选还在。
+        var history = player.Game.HistoryFacts.Query;
+        foreach (var move in history.Events<ResidenceChangedFact>(history.ThisTurn))
+        {
+            if (move.ControllerId != player.Id || move.Zone != EngineZone.DECK || move.Entered ||
+                move.Sequence <= map[DiscoverRealRules.Residence]) continue;
+            if (move.EntityId == 0 || !player.Game.IdEntityDic.TryGetValue(move.EntityId, out var shown) ||
+                shown.Zone != player.HandZone && shown.Zone != player.GraveyardZone && shown.Zone != player.BoardZone ||
+                shown.Card.Id == offer.Card.Id) return false;
+        }
+        return true;
+    }
+
+    internal static void BindDeckOffers(EngineController player, List<(int Id, bool Retained)> offers,
+        List<(int Id, int Position)> slots, List<(string Definition, bool Original)> samples,
+        Dictionary<int, bool> origins, Random random)
+    {
+        var game = player.Game;
+        var deck = player.DeckZone;
+        bool dredge = player.Choice != null && game.IdEntityDic.TryGetValue(player.Choice.SourceId, out var source)
+            && source.Card.Id == "TSC_030";
+        for (int i = 0; i < offers.Count; i++)
+        {
+            var (id, retained) = offers[i];
+            var offer = game.IdEntityDic[id];
+            if (offer is EngineUnknown) continue;
+            // 不同时刻重复展示同名牌不证明有两张。当前同一组中的每个选项必须独占一格。
+            int bound = 0;
+            if (retained)
+                for (int j = 0; j < i; j++)
+                {
+                    var earlier = game.IdEntityDic[offers[j].Id];
+                    if (!SameDisplay(earlier, offer)) continue;
+                    bound = earlier[DiscoverRealRules.BoundEntity];
+                    break;
+                }
+            if (bound == 0)
+            {
+                // 探底按展示次序对应底部三格，其余候选在模拟牌库中无放回分配。
+                int index;
+                if (dredge && !retained)
+                {
+                    index = slots.FindIndex(s => s.Position == i);
+                    if (index < 0)
+                    {
+                        // 已展示的牌不在匿名槽中，只能复用对应位置的同一牌面。
+                        if (i < deck.Count && SameDisplay(deck.ReadSlot(i), offer))
+                            offer[DiscoverRealRules.BoundEntity] = deck.ReadSlot(i).Id;
+                        continue;
+                    }
+                }
+                else
+                {
+                    if (slots.Count == 0) continue;
+                    index = random.Next(slots.Count);
+                }
+                var slot = slots[index];
+                slots.RemoveAt(index);
+                int sample = samples.FindIndex(s => s.Definition == offer.Card.Id);
+                origins[slot.Id] = sample >= 0 && samples[sample].Original;
+                if (sample >= 0) samples.RemoveAt(sample);
+                ReplaceUnknown(game, player, deck.ReadSlot(slot.Position), offer.Card, slot.Position);
+                bound = slot.Id;
+                DiscoverRealRules.CopyDisplay(game.IdEntityDic[bound], offer);
+            }
+            offer[DiscoverRealRules.BoundEntity] = bound;
+            if (!retained) continue;
+            offer[DiscoverRealRules.WatchedDefinition] = offer.Card.AssetId;
+            offer[DiscoverRealRules.Residence] = checked((int)game.HistoryFacts.Query.LatestResidence(bound, EngineZone.DECK).Sequence);
+        }
+
+        static bool SameDisplay(IPlayable a, IPlayable b) => a.Card.Id == b.Card.Id && a.Cost == b.Cost &&
+            (a is not EngineMinion x || b is not EngineMinion y ||
+                x.AttackDamage == y.AttackDamage && x.BaseHealth == y.BaseHealth && x.HasTaunt == y.HasTaunt);
+    }
+
     private static void BindObservedHandOffers(EngineController enemy, List<IPlayable> offers,
         Dictionary<int, PublicHandKnowledge.Card> publicHand)
     {
