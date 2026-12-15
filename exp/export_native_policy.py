@@ -63,10 +63,14 @@ class Policy(torch.nn.Module):
 
 
 @torch.no_grad()
-def export(checkpoint, rollout, out, *, device="cuda"):
+def export(checkpoint, rollout, out, *, device="cuda", expect_student=None):
     model, vocab = load_checkpoint(checkpoint, device)
     model.eval().requires_grad_(False)
     cfg = model.config
+    if expect_student is not None:
+        actual = "multideck" if cfg.use_deck_context else "base"
+        if actual != expect_student or cfg.use_omniscient_critic or cfg.use_delta_head or cfg.history_mode != "none":
+            raise ValueError(f"Checkpoint does not match requested student {expect_student}")
     if (cfg.arch_version != 3 or cfg.max_events != 256
             or (cfg.dense_dim, cfg.tok_attr_dim, cfg.max_comp, cfg.event_delta_dim) != (128, 44, 6, 6)):
         raise ValueError("Expected V3 with V8.2 wire dimensions and a 256-event window")
@@ -191,5 +195,6 @@ if __name__ == "__main__":
     parser.add_argument("checkpoint", type=Path)
     parser.add_argument("rollout", type=Path)
     parser.add_argument("out", type=Path)
+    parser.add_argument("--expect-student", choices=("base", "multideck"), help="核对 B/C 学生类型后再导出")
     args = parser.parse_args()
-    export(args.checkpoint, args.rollout, args.out)
+    export(args.checkpoint, args.rollout, args.out, expect_student=args.expect_student)

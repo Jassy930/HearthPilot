@@ -1,4 +1,4 @@
-"""从项目卡表和随机权重开始，生成一小批双边 Gumbel 自博弈轨迹。"""
+"""从公开卡表和随机权重开始，或用上一轮的多牌组模型做双边 Gumbel 自博弈。"""
 
 import argparse
 import json
@@ -22,7 +22,9 @@ def public_vocab():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--worker", type=Path, default=auto.DEFAULT_WORKER)
-    parser.add_argument("--native-server", type=Path, help="以自身的 CPU 对局完成导出，再用原生 CUDA 服务采样")
+    parser.add_argument("--native-server", type=Path, help="导出后用原生 CUDA 服务采样")
+    parser.add_argument("--multideck-example", type=Path, help="启用 C，传入仅供导出使用的轨迹，同目录保留 plan.json")
+    parser.add_argument("--init", type=Path, help="接续上一轮 C 的训练检查点，默认从零随机初始化")
     parser.add_argument("--full-search", action="store_true", help="正式分片采用 K16、斩杀 K64、换牌抽样 4 次")
     parser.add_argument("--workers", type=int, default=1, help="正式分片的并行对局数")
     parser.add_argument("--plan", type=Path, required=True)
@@ -32,13 +34,23 @@ def main():
     args = parser.parse_args()
     if args.workers < 1:
         parser.error("Expected positive --workers")
+    multideck = args.multideck_example is not None
+    if multideck and not args.native_server:
+        parser.error("Multi-deck self-play requires a deck_v1 native server")
+    if args.init and not multideck:
+        parser.error("--init requires --multideck-example")
     out = args.out.resolve()
     plan = args.plan.read_text(encoding="utf-8")
     vocab = public_vocab()
-    model = random_model(len(vocab) + 1, args.seed)
+    if args.init:
+        model, saved_vocab = auto.load_checkpoint(args.init, "cpu")
+        if saved_vocab != vocab or not model.config.use_deck_context:
+            raise ValueError("Expected a multi-deck checkpoint using the public self-play vocabulary")
+    else:
+        model = random_model(len(vocab) + 1, args.seed, multideck)
     out.mkdir(parents=True, exist_ok=False)
-    checkpoint = out / "random.pt"
-    auto.save_checkpoint(checkpoint, model, vocab, seed=args.seed)
+    checkpoint = out / ("collector.pt" if multideck else "random.pt")
+    auto.save_checkpoint(checkpoint, model, vocab, seed=None if args.init else args.seed)
     (out / "plan.json").write_text(plan, encoding="utf-8")
     rollout = out / "rollout-0.jsonl"
 
@@ -54,24 +66,27 @@ def main():
         if result["errors"]:
             raise RuntimeError(result)
 
-    with auto.gpu_server(args, checkpoint) as port:
-        if not args.native_server:
-            play(port, rollout)
-        else:
-            # 仅以自身首个种子的两局给 trace 提供形状，离线训练不读 warm.jsonl。
-            play(port, out / "warm.jsonl", seeds=1)
+    if not multideck:
+        with auto.gpu_server(args, checkpoint) as port:
+            if args.native_server:
+                # 仅以自身首个种子的两局给 trace 提供形状，离线训练不读 warm.jsonl。
+                play(port, out / "warm.jsonl", seeds=1)
+            else:
+                play(port, rollout)
     if args.native_server:
         from autostone_gpu_server import control_rpc
         from export_native_policy import export
-        export(checkpoint, out / "warm.jsonl", out)
+        export(checkpoint, args.multideck_example or out / "warm.jsonl", out,
+               expect_student="multideck" if multideck else "base")
         with subprocess.Popen([args.native_server, out / "policy.pt"], stdout=subprocess.PIPE, text=True) as server:
             try:
                 ready = server.stdout.readline().split()
                 if len(ready) != 2 or ready[0] != "READY":
                     raise RuntimeError(f"Native policy server did not start: {ready}")
                 port = int(ready[1])
-                if control_rpc(port, "vocab", slot=0)["vocab"] != vocab:
-                    raise ValueError("Native server vocabulary differs from the random policy")
+                info = control_rpc(port, "vocab", slot=0)
+                if info["vocab"] != vocab or info.get("use_deck_context", False) != multideck:
+                    raise ValueError("Native server vocabulary or deck context differs from the collector")
                 play(port, rollout)
             finally:
                 server.terminate()
