@@ -26,6 +26,23 @@ def inputs_for(g, cfg):
     return auto.trajectory_batch([g], VOCAB, "cpu", args, config=cfg)[0]
 
 
+@pytest.mark.parametrize("masked,mode", [(False, b"none"), (True, b"none_v2")])
+def test_base_export_value_mask(tmp_path, masked, mode):
+    checkpoint = tmp_path / "base.pt"
+    auto.save_checkpoint(checkpoint, tiny(5, 42), VOCAB)
+    shard = tmp_path / "rollout-0.jsonl"
+    g = game()
+    g["Steps"] *= 8
+    shard.write_text(json.dumps(g) + "\n")
+    export(checkpoint, shard, tmp_path, device="cpu", mask_hand_age=masked)
+    metadata = {"vocab.json": "", "preprocess": ""}
+    torch.jit.load(str(tmp_path / "policy.pt"), _extra_files=metadata)
+    info = json.loads(metadata["vocab.json"])
+    assert info["history_mode"] == "none"
+    assert info.get("mask_hand_age", False) is masked
+    assert metadata["preprocess"].split()[:2] == [b"3", mode]
+
+
 @pytest.mark.parametrize("variant", VARIANTS)
 def test_shared_initialization_and_visibility(variant):
     baseline = distill.random_model(5, 42, True).eval()

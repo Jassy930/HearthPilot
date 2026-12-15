@@ -221,6 +221,21 @@ class VersionedFastInferenceTests(unittest.TestCase):
         self.assertEqual([call.args[3] for call in graph.call_args_list], [1, 2, 3])
 
 
+def test_v3_strict_value_mask_follows_the_action_before_public_burns():
+    strict = replace(V3_CFG, mask_hand_age=True)
+    row = make_row(3, eot=True)
+    row["ev_meta"] = np.array([[6, 1, 0, 3, 2], [13, 0, 0, 0, 3], [13, 1, 0, 1, 3]], dtype=np.uint8)
+    def dense(cfg):
+        return fast.prepare_value_rows([row], cfg, **V3_TAGS)[0]["dense"][[76, 107]]
+    original = row["dense"][[76, 107]].copy()
+    np.testing.assert_array_equal(dense(V3_CFG), original)
+    np.testing.assert_array_equal(dense(strict), [0., 0.])
+    row["ev_meta"][0, 1] = 0
+    np.testing.assert_array_equal(dense(strict), original)
+    row["ev_meta"] = row["ev_meta"][1:]
+    np.testing.assert_array_equal(dense(strict), original)
+
+
 @pytest.mark.parametrize("has_ids", [True, False])
 def test_v3_eager_and_fast_workers_match_canonical_rows(has_ids):
     model = make_model("cpu", V3_CFG)

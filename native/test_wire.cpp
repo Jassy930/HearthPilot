@@ -113,6 +113,22 @@ int main() {
     burn[dense + 549] = 13;
     req.decode(burn, multi);
     assert(req.rows[0].dense[76] == 0.f);
+    wire::Masks strict("3 none_v2 32 16 0 0");
+    assert(!strict.deck_context && !strict.history);
+    string plain_burn = burn.substr(0, 4) + burn.substr(dense);
+    plain_burn[0] = 2;
+    plain_burn[4 + 107 * 4 + 3] = 0x40;
+    req.decode(plain_burn, none);
+    assert(req.rows[0].dense[76] == 2.f && req.rows[0].dense[107] == 2.f);
+    req.decode(plain_burn, strict);
+    assert(req.rows[0].dense[76] == 0.f && req.rows[0].dense[107] == 0.f);
+    plain_burn[4 + 545] = 0;
+    req.decode(plain_burn, strict);
+    assert(req.rows[0].dense[76] == 2.f);
+    plain_burn[4 + 544] = 13;
+    plain_burn[4 + 545] = 1;
+    req.decode(plain_burn, strict);
+    assert(req.rows[0].dense[76] == 2.f);
     auto reject = [&](const string& frame, const wire::Masks& masks) {
         try { req.decode(frame, masks); assert(false); } catch (const invalid_argument&) {}
     };
