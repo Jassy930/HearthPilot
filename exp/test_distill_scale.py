@@ -220,3 +220,29 @@ def test_value_ft_loads_multideck_shards_and_freezes_all_policy_parameters(tmp_p
         if key.startswith(("pol_", "delta_")) or key == "combat_bias":
             assert torch.equal(before, fitted.get_parameter(key)), key
     assert not torch.equal(model.value_head[-1].weight, fitted.value_head[-1].weight)
+
+
+def test_offline_exit_excludes_validation_and_held_seeds_from_auxiliary_bc(tmp_path, held):
+    ckpt = tmp_path / "teacher.pt"
+    auto.save_checkpoint(ckpt, tiny(5, 42), VOCAB)
+    argv = ["train", "exit", "--device", "cpu", "--init", str(ckpt), "--out", str(tmp_path / "fit"),
+            "--offline-dirs", str(tmp_path), "--bc-aux-dirs", str(tmp_path), "--bc-aux-weight", ".1",
+            "--holdout-seeds", str(held), "--defer-holdout", "--update-epochs", "1", "--no-omniscient-critic",
+            "--save-every", "1"]
+    load = auto.load_online_expert
+
+    def checked(*args, **kwargs):
+        games = load(*args, **kwargs)
+        assert sorted(g["Seed"] for g in games) == [1, 1, 3, 3, 5, 5]
+        return games
+
+    with patch.object(sys, "argv", argv), patch.object(auto, "load_online_expert", checked):
+        auto.main()
+    checkpoint = tmp_path / "fit/resume.pt"
+    saved = torch.load(checkpoint, weights_only=True)
+    settings = json.loads(saved["settings"])
+    assert settings["options"].pop("exclude_eval_from_bc")
+    saved["settings"] = json.dumps(settings, sort_keys=True)
+    torch.save(saved, checkpoint)
+    with patch.object(sys, "argv", [*argv, "--resume"]), pytest.raises(ValueError, match="Resume requires"):
+        auto.main()

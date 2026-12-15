@@ -2657,11 +2657,13 @@ def collect_online(args, iteration, port, pool, rng):
     return games, results, time.perf_counter() - started
 
 
-def load_online_expert(args):
+def load_online_expert(args, *, excluded=()):
     expert = []
     if args.bc_aux_weight:
+        excluded = set(excluded)
         expert = [g for g in read_games(args.bc_aux_dirs)
-                  if g["Seed"] % 20 != 0 and any(len(s["Actions"]) >= 2 for s in g["Steps"])]
+                  if g["Seed"] % 20 != 0 and g["Seed"] not in excluded
+                  and any(len(s["Actions"]) >= 2 for s in g["Steps"])]
         if not expert:
             raise ValueError("No non-forced training trajectories in --bc-aux-dirs")
     return expert
@@ -3279,10 +3281,11 @@ def offline_resume_settings(args, pairs):
                  *(prior for _, prior in pairs)):
         if path is not None:
             files.append(file_stamp(path))
+    options = {k: v for k, v in vars(args).items() if k not in ("out", "resume", "save_every")}
     if args.bc_aux_weight:
+        options["exclude_eval_from_bc"] = True
         for path in args.bc_aux_dirs:
             files.extend(file_stamp(p) for p in (game_directory_files(path) if path.is_dir() else [path]))
-    options = {k: v for k, v in vars(args).items() if k not in ("out", "resume", "save_every")}
     return json.dumps(dict(options=options, files=files), default=str, sort_keys=True)
 
 
@@ -3357,7 +3360,7 @@ def train_exit_offline(args):
         anchor.eval().requires_grad_(False)
         if extra_embs is not None:
             expand_model_vocab(anchor, base_vocab, extra_embs, zero_new=True)
-    expert = load_online_expert(args)
+    expert = load_online_expert(args, excluded=(row.seed for group in (val_index, holdout) for row in group))
     optimizer = online_optimizer(model, args.lr)
     rng = random.Random(args.seed)
     ids = list(range(len(train_index)))
