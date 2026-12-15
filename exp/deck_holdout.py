@@ -4,7 +4,8 @@ import argparse
 import json
 from pathlib import Path
 
-from deck_pool import decode_deck, read_plans, similar_groups
+from deck_pool import decode_deck, read_holdout, read_plans, similar_groups
+from duel_report import training_pairs
 
 
 def held_seeds(pairs, decks, representatives, archetypes):
@@ -38,22 +39,39 @@ def independent_pool(decks, codes):
     return "id\tarchetype\tgames\tcode\n" + "\n".join(selected) + "\n"
 
 
+def public_population(paths, held):
+    train = training_pairs(paths, {}, (), held)
+    used = {label for pair in train.values() for label in pair}
+    return {row["Label"]: row["Code"] for path in paths
+            for row in json.loads(path.read_text(encoding="utf-8"))["Decks"] if row["Label"] in used}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--training", type=Path, nargs="+", required=True, help="各批次的完整 plan.json")
     parser.add_argument("--group", action="append", default=[], help="近似组内任一排表标签，可重复")
     parser.add_argument("--archetype", action="append", default=[], help="完整流派名，可重复")
     parser.add_argument("--external", type=Path, help="给定名字到牌码的 JSON 字典，改为输出独立牌池 TSV")
+    parser.add_argument("--population", action="store_true", help="只导出实际训练用的公开候选牌表")
+    parser.add_argument("--holdout-seeds", type=Path, help="从公开候选中排除留出种子，须与训练时一致")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    decks = {}
-    pairs = read_plans(args.training, decks)
-    if args.external:
+    if args.holdout_seeds and not args.population:
+        parser.error("--holdout-seeds requires --population")
+    if args.population:
+        if args.external or args.group or args.archetype:
+            parser.error("Use the training split for --population")
+        output = json.dumps(public_population(args.training, read_holdout(args.holdout_seeds)), ensure_ascii=False) + "\n"
+    elif args.external:
         if args.group or args.archetype:
             parser.error("External pools exclude the entire training pool")
+        decks = {}
+        read_plans(args.training, decks)
         source = json.loads(args.external.read_text(encoding="utf-8"))
         output = independent_pool(decks, list(source.values()))
     else:
+        decks = {}
+        pairs = read_plans(args.training, decks)
         output = json.dumps(held_seeds(pairs, decks, args.group, args.archetype)) + "\n"
     with args.out.open("x", encoding="utf-8") as f:
         f.write(output)

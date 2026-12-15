@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from deck_holdout import held_seeds, independent_pool
+from deck_holdout import held_seeds, independent_pool, public_population
 from deck_pool import Deck, read_holdout, read_plan, similar_groups
 from duel_report import analyze, exposure, training_pairs
 
@@ -64,6 +64,10 @@ class DuelReportTests(unittest.TestCase):
             plan = dict(First=9, Decks=labels, Pairs=[[1, 0], [1, 1]])
             path.write_text(json.dumps(plan))
             self.assertEqual(training_pairs([path], {}, {}), {9: ("b", "a")})
+            plan.update(First=9, Pairs=[[1, 1], [0, 0], [0, 1]])
+            path.write_text(json.dumps(plan))
+            self.assertEqual(public_population([path], {11}), {"b": labels[1]["Code"]})
+            self.assertEqual(set(public_population([path], set())), {"a", "b"})
             for paths, evaluation in (([path, path], {}), ([path], {10: ("a", "b")})):
                 with self.assertRaises(ValueError):
                     training_pairs(paths, {}, evaluation)

@@ -94,13 +94,21 @@ uv run --active python exp/deck_holdout.py --training "${plans[@]}" \
 
 报告中的 `exact_unseen_side`、`similar_unseen_side` 和 `archetype_unseen_side` 将对应的 `unseen_deck` 划成三个互斥子集。`candidate` 表示只有候选模型拿到留出牌组，`opponent` 表示只有对手拿到，`both` 表示两副牌均未见。每项均报告候选胜率。单侧留出时，每个种子在两个方向各贡献两局，分别保留先后手。
 
+**公开候选与对战牌表分开。** `Dense128[95]` 根据对手职业、公开出牌和候选库计算最大后验。旧版用排表中的全部牌表作公开候选，未读取对手真实选择。即便某套牌没有用于梯度更新，也可能影响这个特征和采样教师。上面的原始 8,192 局使用完整 Top100 先验，不能据此主张彻底隔离构筑。严格留出时，采集和评测使用同一份仅从训练种子导出的公开候选，评测双方共用，另存 `population.json`。旧客户端若忽略该选项，分片没有确认信息，脚本将拒绝结果。所有模型都见过的 Top100 对照继续沿用默认参数。
+
 另一份同版本测试使用仓库原有的 `exp/standard-decks-v3722.json`。把其中 52 套牌和整个 Top100 一起分组，排除与 Top100 直接或间接相连的牌表，每个剩余组取原文件顺序的第一套。得到 38 组、38 套，联合池共 80 组。生成 TSV 时用本地序号和相等权重，两个抽样分支均为均匀分布。未核实中文牌组名对应的 HSGuru 流派，统一标为 `unclassified`，只报告具体牌表、近似组、职业和总胜率。此测试不能证明流派或跨版本泛化。
 
 ```bash
 uv run --active python exp/deck_holdout.py --training "${plans[@]}" \
     --external exp/standard-decks-v3722.json --out "$out/independent.tsv"
-bash native/sample.sh --duel "$candidate" "$r12a_export" "$out/independent" 38 8730000 1024 6 7 "$out/independent.tsv"
+uv run --active python exp/deck_holdout.py --training "${plans[@]}" \
+    --population --holdout-seeds "$out/held.json" --out "$out/known90.json"
+uv run --active python exp/deck_holdout.py --training "${plans[@]}" --population --out "$out/known100.json"
+bash native/sample.sh --population "$out/known90.json" --zstd "$r12a_export" "$out/strict" 100 8920000 2048 8 9
+bash native/sample.sh --population "$out/known100.json" --duel "$candidate" "$r12a_export" "$out/independent" 38 8730000 1024 6 7 "$out/independent.tsv"
 ```
+
+前两批排表分别导出 90 和 100 套公开候选。固定原始 R12a、种子 8801125、单路 Gumbel K16/K64，同版 .NET 客户端中默认与显式 100 套的完整轨迹逐字节相同。换用 90 套后有 131 处对应决策的行动方和公开出牌相同，但后验值不同。排表和两座次均未改变，独立检查仍为 2 局、154 个搜索步、3,031 次访问。空候选会在连接模型服务前被拒绝。
 
 ### 2026-12-15 · 8,192 局学习率对照
 

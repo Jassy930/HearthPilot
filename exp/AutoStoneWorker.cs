@@ -2326,7 +2326,18 @@ internal static partial class TurnValueExperiment
                 throw new ArgumentException("Use either primary_deck or primary_decks, not both.");
             primarySubset = ReadPrimaryDecks(Decks, hasAlias ? alias : plural);
             Brain = V7SearchBrain(options);
-            InstallPool(Decks);
+            // 评测排表可以包含未见构筑。推断对手时只使用事先固定的公开候选。
+            var population = Decks;
+            if (options.TryGetValue("population", out var source))
+            {
+                var codes = JsonSerializer.Deserialize(File.ReadAllText(V7Path(source)), WorkerJson.Default.DictionaryStringString);
+                if (codes == null || codes.Count == 0 || codes.Values.Distinct().Count() != codes.Count ||
+                    codes.Any(p => string.IsNullOrWhiteSpace(p.Key) || string.IsNullOrWhiteSpace(p.Value) || p.Value.StartsWith('@')))
+                    throw new InvalidDataException("Expected unique public deck codes in population.");
+                population = codes.Select(p => ImportedDeck.Parse(p.Key, p.Value, Meta)).ToArray();
+            }
+            InstallPool(population);
+            if (source != null) Console.Error.WriteLine($"Public population installed: {population.Length}");
         }
 
         public void Play(int groupK, Action<int, int, int, int, ImportedDeck, ImportedDeck> play) =>
