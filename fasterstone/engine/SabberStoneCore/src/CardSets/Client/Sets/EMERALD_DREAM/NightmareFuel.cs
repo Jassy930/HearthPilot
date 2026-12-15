@@ -19,8 +19,8 @@ namespace SabberStoneCore.CardSets.Client.Sets
         }
 
         private static CustomTask Discover(bool gifted) => new CustomTask((g, c, s, t, stack) => {
-            // Canonical definitions preserve full-deck weighting while GetChoices rejects repeated card IDs.
-            var candidates = c.Opponent.DeckZone.Where(p => p is Minion).Select(p => Cards.FromId(p.Card.Id)).ToArray();
+            // 生成随从的名字和组件只在定义上。发现会另建实体，保留副本权重，不复制原件的私有附魔。
+            var candidates = c.Opponent.DeckZone.Where(p => p is Minion).Select(p => p.Card).ToArray();
             var offers = DiscoverTask.GetChoices(new[] { candidates }, 3, g.Random);
             if (offers.Length == 0) return;
             var ctx = new EffectContext(g, c.Id, s.Id, stack: stack);

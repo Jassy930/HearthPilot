@@ -11,6 +11,7 @@ internal static partial class TurnValueExperiment
     {
         foreach (int seat in new[] { 1, 2 })
         {
+            VerifyCopiedDefinitions(seat);
             Require(Copy(seat, 7).SequenceEqual(Copy(seat, 9)), "A private deck gift changed the opponent's search.");
             PutOnTop(seat, "CAP_403");
             PutOnTop(seat, "TLC_521");
@@ -111,6 +112,94 @@ internal static partial class TurnValueExperiment
             }
             Require(bound.Count == (source == "TLC_521" ? 3 : 2) && enemy.DeckZone.TopCard == minion,
                 "Physical copies were merged, or the live deck changed.");
+        }
+    }
+
+    private static void VerifyCopiedDefinitions(int seat)
+    {
+        var (start, prefix, variant) = WatfinPrefix(3 - seat);
+        foreach (var definition in new[] {
+            Cards.FromId("CORE_EX1_082"),
+            GeneratedDefinitionRules.Creation(Cards.FromId("CS2_189"), Cards.FromId("EX1_015")),
+            Card.CreateAssembledCard(Cards.FromId("CORE_LOOT_413"), Cards.FromId("CORE_DMF_067"), Cards.FromId("CORE_EX1_110"))
+        })
+        {
+            var before = start.CloneExact(history: true);
+            var trace = prefix.ForkReplay();
+            var enemy = before.CurrentPlayer;
+            var made = Entity.FromCard(enemy, definition, zone: enemy.HandZone);
+            ShuffleBack(before, trace, variant);
+            ShuffleBack(before, trace, made.Id);
+            FairMove(before, trace, t => t is EndTurnTask);
+            before.CurrentPlayer.BaseMana = 10;
+            bool combo = definition.Id == "CORE_EX1_082";
+            foreach (string source in combo ? new[] { "EDR_528" } : new[] { "EDR_528", "BOT_435", "CFM_605" })
+                Require(Run(source, false).SequenceEqual(Run(source, true)),
+                    $"{source}/{seat}: hidden order or enchantments changed a copied definition or search input.");
+
+            List<string> Run(string source, bool reverse)
+            {
+                var game = before.CloneExact(history: true);
+                var branch = trace.ForkReplay();
+                var owner = game.CurrentPlayer;
+                var deck = owner.Opponent.DeckZone;
+                var changed = game.IdEntityDic[variant];
+                var original = game.IdEntityDic[made.Id];
+                deck.SetEntity(reverse ? 1 : 0, changed);
+                deck.SetEntity(reverse ? 0 : 1, original);
+                string gift = reverse ? "EDR_100t7e" : "EDR_100t5e";
+                Generic.AddEnchantmentBlock(game, Cards.FromId(gift), owner.Opponent.Hero, changed);
+                if (source == "CFM_605") Add(owner, "EX1_563", Zone.HAND);
+                if (combo)
+                {
+                    var coin = Add(owner, "GAME_005", Zone.HAND);
+                    FairMove(game, branch, t => t.Source == coin);
+                    game.SetRandomSeed(reverse ? 204 : 29);
+                }
+                var spell = Add(owner, source, Zone.HAND);
+                FairMove(game, branch, t => t.Source == spell);
+                var legal = Legal(game, 0);
+                var choices = AutoChoiceTasks(legal).Cast<ChooseTask>().ToArray();
+                var shown = SrbEncode(game, branch, seat).State.Tokens.Where(t => t.Zone == 8).ToArray();
+                Require(choices.Length == 2 && shown.Length == 2 && shown.Count(t => t.CardId == "CORE_EX1_082") == (combo ? 2 : 1) &&
+                    game.IdEntityDic[owner.Choice.Choices[reverse ? 1 : 0]].Card.Name == changed.Card.Name,
+                    $"{source}: missing the visible Watfin definition.");
+                var state = FairChoiceTemplate(Game.LoadSnapshot(game.SaveSnapshot()), seat, branch).Instantiate(3);
+                Require(state.FingerprintGame.CurrentPlayer.Opponent.DeckZone.All(c => c is Unknown),
+                    "A fresh copy exposed an original deck slot.");
+                for (int i = 0; i < choices.Length; i++)
+                {
+                    int id = choices[i].Choices.Single();
+                    var offer = game.IdEntityDic[id];
+                    bool modified = offer.Card.Id == WatfinAnswer;
+                    var expected = modified ? changed.Card : definition;
+                    string[] parts = definition.Id == "CATA_470t1" ? ["CS2_189", "EX1_015"] : ["CORE_DMF_067", "CORE_EX1_110"];
+                    Require(offer.Card.Name == expected.Name && offer.Card.Text == expected.Text && offer.Cost == expected.Cost &&
+                        (modified || combo ? shown[i].CompIds == null : shown[i].CompIds?.SequenceEqual(parts) == true),
+                        $"{source}: lost the displayed name, recipe or printed cost.");
+                    var actual = game.CloneExact();
+                    Apply(actual, ChooseTask.Pick(actual.CurrentPlayer, id));
+                    var next = state.ApplyLegal(BotAction.From(choices[i]));
+                    var simulated = next.FingerprintGame;
+                    foreach (var copy in new[] { actual.CurrentPlayer.HandZone.Last(), simulated.CurrentPlayer.HandZone.Last() })
+                        Require(copy.Id == id && AutoCardId(copy) == shown[i].CardId && copy.Card.Name == expected.Name &&
+                            copy.Card.Text == expected.Text && copy.Cost == expected.Cost && (combo ?
+                                DarkGifts.GiftsOf(copy).Single().Card.Id == (modified ? "EDR_100t5e" : "EDR_100te") : !DarkGifts.Has(copy)),
+                            $"{source}: copy lost its recipe or inherited a private modifier.");
+                    if (expected.Id == "CATA_470t1")
+                    {
+                        var play = AutoSearchTasks(next).First(t => t.Source?.Id == id && t.ActionTarget == simulated.CurrentPlayer.Opponent.Hero);
+                        var after = next.ApplyLegal(BotAction.From(play)).FingerprintGame.CurrentPlayer;
+                        Require(after.Opponent.Hero.Health == owner.Opponent.Hero.Health - 1 && after.HandZone.Count == owner.HandZone.Count + 1,
+                            "The copied creation must deal one damage and draw a card.");
+                    }
+                }
+                var rows = new List<string>();
+                RecordChoiceSearch(game, branch, legal, rows);
+                Require(deck.Count == 2 && deck[reverse ? 1 : 0].Id == variant && DarkGifts.GiftsOf(changed).Single().Card.Id == gift,
+                    "Copying or projecting a choice mutated its source.");
+                return rows;
+            }
         }
     }
 }
