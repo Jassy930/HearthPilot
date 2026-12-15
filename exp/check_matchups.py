@@ -6,6 +6,8 @@ import json
 import math
 from pathlib import Path
 
+from decision_probe_causality import check_cursors
+
 
 WATFIN_ANSWER = "JAIL_EVENT_100t"
 
@@ -15,6 +17,8 @@ def _check_bindings(tokens):
         zone, card, attrs = token["Zone"], token["CardId"], token["Attrs"]
         if card == WATFIN_ANSWER or WATFIN_ANSWER in token.get("CompIds", ()):
             raise ValueError("Watfin answer in model input")
+        if zone == 7 and card in ("JAIL_504t", "JAIL_504t2", "JAIL_504t3") and attrs[4]:
+            raise ValueError("Private Aya coin in model input")
         if zone in (5, 7) and 5 in token.get("CompRoles", ()):
             raise ValueError("Private stored spell on opponent")
         if card in ("MEND_046t", "TIME_704t", "BE_055t", "EDR_454t", "EDR_259e1"):
@@ -50,22 +54,14 @@ def _training_history(game, stats):
                     raise ValueError(f"Private opponent action at {where}")
                 if event["TargetSide"] == 5 and event["TargetCardId"]:
                     raise ValueError(f"Private hand target at {where}")
-        # 两侧各自排除开局与爆牌事件。只看回合、类型会放过同回合的下一次同类动作。
-        decisions = [(i, e) for i, e in enumerate(history) if e["EventType"] <= 11]
-        if len(decisions) != len(game["Steps"]):
-            raise ValueError(f"Wrong number of action events for seed {game['Seed']}")
-        for (i, event), step in zip(decisions, game["Steps"], strict=True):
-            own = step["Seat"] == seat
-            if (event["IsOwn"] != own or event["Turn"] != step["Turn"]
-                    or event["EventType"] != step["Actions"][step["ChosenIdx"]]["ActionType"] + 1
-                    or (own and step["EventCursor"] != i)):
-                raise ValueError(f"Invalid decision cursor for seed {game['Seed']} seat {seat} at {i}")
 
     for field in ("Turn0Samples", "EotSamples", "Steps"):
         for sample in game[field]:
             seat = sample["Seat"]
             if sample["State"]["Dense128"][84:89] != [0] * 5:
                 raise ValueError(f"Unmasked hand age in {field} for seed {game['Seed']}")
+            if sample["State"]["Dense128"][98]:
+                raise ValueError("Private Aya coin in model input")
             _check_bindings(sample["State"]["Tokens"])
             if any(c["Id"] == WATFIN_ANSWER for c in chain(sample["State"]["OwnDeck"], sample["State"]["OppPlayed"])):
                 raise ValueError("Watfin answer in model input")
@@ -81,6 +77,7 @@ def _training_history(game, stats):
                 if not isinstance(sample.get("OppHandIds"), list) or not isinstance(sample.get("OppDeckCounts"), list):
                     raise ValueError(f"Missing training labels for seed {game['Seed']}")
                 stats["privileged_both"] += 1
+    check_cursors(game)
 
 
 def check(plan, lines, groups, *, audit=None):

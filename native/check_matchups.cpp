@@ -85,6 +85,7 @@ static void training(element game) {
             auto dense = state["Dense128"].get_array().value();
             for (size_t k = 84; k < 89; ++k)
                 require(dense.at(k).get_double().value() == 0, "Unmasked opponent hand age");
+            require(dense.at(98).get_double().value() == 0, "Private Aya coin in model input");
             counts(state["OwnDeck"]);
             counts(state["OppPlayed"]);
             auto tokens = state["Tokens"].get_array().value();
@@ -95,6 +96,8 @@ static void training(element game) {
                 auto zone = t["Zone"].get_uint64().value();
                 string_view id = t["CardId"].get_string().value();
                 public_card(t["CardId"]);
+                if (zone == 7 && (id == "JAIL_504t" || id == "JAIL_504t2" || id == "JAIL_504t3"))
+                    require(t["Attrs"].get_array().at(4).get_double().value() == 0, "Private Aya coin in model input");
                 if (id == "MEND_046t" || id == "TIME_704t" || id == "BE_055t" || id == "EDR_454t" || id == "EDR_259e1") {
                     auto attrs = t["Attrs"].get_array().value();
                     auto zero = [&](size_t i) { return attrs.at(i).get_double().value() == 0; };

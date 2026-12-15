@@ -39,7 +39,7 @@ class CheckMatchups(unittest.TestCase):
         turn = dict(State=state, Turn=1, OwnHp=30, OppHp=30)
 
         def history(seat):
-            return [event, *(dict(event, Turn=1, EventType=6, IsOwn=i == seat) for i in (1, 2))]
+            return [dict(event, IsOwn=seat == 1), *(dict(event, Turn=1, EventType=6, IsOwn=i == seat) for i in (1, 2))]
 
         return [dict(game, Turns=2, EventsSeat1=history(1), EventsSeat2=history(2),
                      Turn0Samples=[dict(Seat=seat, State=state) for seat in (1, 2)],
@@ -77,12 +77,17 @@ class CheckMatchups(unittest.TestCase):
         games = self.training_games()
         game = games[0]
         first, other = game["Steps"]
+        first["Actions"] = [dict(first["Actions"][0], ActionType=0), first["Actions"][1]]
         game["Steps"].insert(1, dict(first, EventCursor=3))
-        other["EventCursor"] = 4
+        game["Steps"].insert(2, dict(first, EventCursor=4, Actions=other["Actions"]))
+        other["EventCursor"] = 5
+        game["EotSamples"][0]["EventCursor"] = 5
         for seat in (1, 2):
             events = game[f"EventsSeat{seat}"]
+            events[1]["EventType"] = 1
             events.insert(2, dict(events[1], EventType=13))
             events.insert(3, dict(events[1]))
+            events.insert(4, dict(events[1], EventType=6))
         check(self.plan, map(json.dumps, games), 1, audit=Counter())
         first["EventCursor"] = 3
         with self.assertRaisesRegex(ValueError, "cursor"):
@@ -133,6 +138,8 @@ class CheckMatchups(unittest.TestCase):
             plan, shard = Path(tmp) / "plan.json", Path(tmp) / "rollout-0.jsonl"
             plan.write_text(json.dumps(self.plan))
             for card, zone, column, role, error in (
+                ("JAIL_504t", 6, 4, 1, None), ("JAIL_504t", 7, 4, 1, "Private Aya"),
+                ("JAIL_504t2", 7, 4, 1, "Private Aya"), ("JAIL_504t3", 7, 4, 1, "Private Aya"),
                 ("MEND_046t", 3, 3, 5, "Entity number"), ("TIME_704t", 3, 4, 5, "Entity number"),
                 ("BE_055t", 3, 3, 5, "Entity number"), ("BE_055t", 7, 8, 7, None),
                 ("EDR_454t", 5, 41, 6, "Entity number"), ("EDR_454t", 5, 42, 6, None),
@@ -156,13 +163,13 @@ class CheckMatchups(unittest.TestCase):
                     if error:
                         self.assertIn(error.encode(), result.stderr)
 
-    def test_watfin_only_in_privileged_labels(self):
+    def test_private_choices_only_in_privileged_labels(self):
         binary = Path(__file__).resolve().parents[1] / "native/build/check_matchups"
         with tempfile.TemporaryDirectory() as tmp:
             plan, shard = Path(tmp) / "plan.json", Path(tmp) / "rollout-0.jsonl"
             plan.write_text(json.dumps(self.plan))
             answer = "JAIL_EVENT_100t"
-            for field in ("labels", "CardId", "CompIds", "OwnDeck", "OppPlayed", "action", "history"):
+            for field in ("labels", "CardId", "CompIds", "OwnDeck", "OppPlayed", "action", "history", "aya"):
                 games = self.training_games()
                 step = games[0]["Steps"][0]
                 step["OppHandIds"] = [answer]
@@ -175,17 +182,20 @@ class CheckMatchups(unittest.TestCase):
                     step["Actions"][1]["TargetCardId"] = answer
                 elif field == "history":
                     games[0]["EventsSeat2"][1]["SourceCardId"] = answer
+                elif field == "aya":
+                    step["State"]["Dense128"][98] = .25
+                error = "Private Aya" if field == "aya" else "Watfin"
                 if field == "labels":
                     check(self.plan, map(json.dumps, games), 1, audit=Counter())
                 else:
-                    with self.assertRaisesRegex(ValueError, "Watfin"):
+                    with self.assertRaisesRegex(ValueError, error):
                         check(self.plan, map(json.dumps, games), 1, audit=Counter())
                 if binary.exists():
                     shard.write_text("\n".join(map(json.dumps, games)))
                     result = subprocess.run([binary, plan, "--training", shard], capture_output=True)
                     self.assertEqual(result.returncode == 0, field == "labels", result.stderr)
                     if field != "labels":
-                        self.assertIn(b"Watfin", result.stderr)
+                        self.assertIn(error.encode(), result.stderr)
 
     def test_native_training(self):
         binary = Path(__file__).resolve().parents[1] / "native/build/check_matchups"
