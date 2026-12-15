@@ -3,6 +3,7 @@
 from dataclasses import replace
 import json
 from pathlib import Path
+import random
 import sys
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -220,6 +221,31 @@ def test_value_ft_loads_multideck_shards_and_freezes_all_policy_parameters(tmp_p
         if key.startswith(("pol_", "delta_")) or key == "combat_bias":
             assert torch.equal(before, fitted.get_parameter(key)), key
     assert not torch.equal(model.value_head[-1].weight, fitted.value_head[-1].weight)
+
+
+def test_auxiliary_bc_reads_only_selected_records_in_original_order(tmp_path):
+    try:
+        from compression import zstd
+    except ImportError:
+        zstd = pytest.importorskip("backports.zstd")
+    games = [dict(sample(.1), Seed=s, Seat=seat) for s in (1, 2, 10, 11, 20, 25) for seat in (1, 2)]
+    games[6]["Steps"] = []
+    games[7]["Winner"] = -1
+    lines = [(json.dumps(g) + "\n").encode() for g in games]
+    (tmp_path / "rollout-0.jsonl").write_bytes(b"".join(lines[:3]))
+    (tmp_path / "rollout-1.jsonl.zst").write_bytes(b"".join(map(zstd.compress, lines[3:])))
+    args = SimpleNamespace(bc_aux_weight=.1, bc_aux_dirs=[tmp_path])
+    with patch.object(auto, "load_indexed_games", wraps=auto.load_indexed_games) as read:
+        expert = auto.load_online_expert(args, excluded={2})
+        read.assert_not_called()
+        assert len(expert) == 4
+        expected = games[:2] + games[-2:]
+        rng, old = random.Random(42), random.Random(42)
+        for _ in range(16):
+            assert rng.choice(expert) == old.choice(expected)
+        assert rng.getstate() == old.getstate()
+        assert read.call_count == 16 and all(len(c.args[0]) == 1 for c in read.call_args_list)
+    assert list(auto.load_online_expert(args)) == games[:6] + games[-2:]
 
 
 def test_offline_exit_excludes_validation_and_held_seeds_from_auxiliary_bc(tmp_path, held):

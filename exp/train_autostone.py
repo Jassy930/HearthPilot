@@ -1270,18 +1270,23 @@ def indexed_games(path):
             yield offset, json.loads(line)
 
 
-def read_games(paths):
+def game_records(paths):
     for path in map(Path, paths):
         is_dir = path.is_dir()
         files = game_directory_files(path) if is_dir else [path]
         found = False
         for file in files:
-            for _, game in indexed_games(file):
+            for offset, game in indexed_games(file):
                 if game["Winner"] in (0, 1, 2):
                     found = True
-                    yield game
+                    yield file, offset, game
         if not found and is_dir:
             raise ValueError(f"No game records found in {path} (expected games.jsonl or JSONL shards)")
+
+
+def read_games(paths):
+    for _, _, game in game_records(paths):
+        yield game
 
 
 class OfflineGame(NamedTuple):
@@ -2706,23 +2711,35 @@ def collect_online(args, iteration, port, pool, rng):
     return games, results, time.perf_counter() - started
 
 
+@dataclass
+class IndexedExpert:
+    entries: list[OfflineGame]
+
+    def __len__(self):
+        return len(self.entries)
+
+    def __getitem__(self, index):
+        return load_indexed_games([self.entries[index]])[0]
+
+
 def load_online_expert(args, *, excluded=None, training_shards=None):
-    expert = []
-    if args.bc_aux_weight:
-        if training_shards is not None:
-            # 外部分片可能用新种子重新配到留出构筑。种子清单只覆盖已审计的排表。
-            allowed = set(training_shards)
-            for path in args.bc_aux_dirs:
-                if any(f.resolve() not in allowed for f in (game_directory_files(path) if path.is_dir() else [path])):
-                    raise ValueError("--holdout-seeds requires --bc-aux-dirs from the offline training shards")
-        val_mod = 20 if excluded is None else 10
-        excluded = set(excluded or ())
-        expert = [g for g in read_games(args.bc_aux_dirs)
-                  if g["Seed"] % val_mod != 0 and g["Seed"] not in excluded
-                  and any(len(s["Actions"]) >= 2 for s in g["Steps"])]
-        if not expert:
-            raise ValueError("No non-forced training trajectories in --bc-aux-dirs")
-    return expert
+    if not args.bc_aux_weight:
+        return []
+    if training_shards is not None:
+        # 外部分片可能用新种子重新配到留出构筑。种子清单只覆盖已审计的排表。
+        allowed = set(training_shards)
+        for path in args.bc_aux_dirs:
+            if any(f.resolve() not in allowed for f in (game_directory_files(path) if path.is_dir() else [path])):
+                raise ValueError("--holdout-seeds requires --bc-aux-dirs from the offline training shards")
+    val_mod = 20 if excluded is None else 10
+    excluded = set(excluded or ())
+    # 按原文件和局序抽样，只有被抽中的局才重新解压。
+    entries = [OfflineGame(file, offset, g["Seed"], None) for file, offset, g in game_records(args.bc_aux_dirs)
+               if g["Seed"] % val_mod != 0 and g["Seed"] not in excluded
+               and any(len(s["Actions"]) >= 2 for s in g["Steps"])]
+    if not entries:
+        raise ValueError("No non-forced training trajectories in --bc-aux-dirs")
+    return IndexedExpert(entries)
 
 
 def online_optimizer(model, lr, wd=0.01):
@@ -3032,20 +3049,11 @@ def delta_groups(game, args, *, teacher=None):
 def index_delta_games(paths, args):
     train, val = [], []
     aux_teacher = delta_aux_teacher(args)
-    for path in map(Path, paths):
-        is_dir = path.is_dir()
-        files = game_directory_files(path) if is_dir else [path]
-        found = False
-        for file in files:
-            for offset, game in indexed_games(file):
-                if game["Winner"] in (0, 1, 2):
-                    found = True
-                    n_groups = sum(1 for _ in delta_groups(game, args))
-                    if n_groups or (aux_teacher and any(delta_groups(game, args, teacher=aux_teacher))):
-                        seed = game["Seed"]
-                        (train if seed % 10 else val).append(DeltaGame(file, offset, seed, n_groups))
-        if not found and is_dir:
-            raise ValueError(f"No game records found in {path} (expected games.jsonl or JSONL shards)")
+    for file, offset, game in game_records(paths):
+        n_groups = sum(1 for _ in delta_groups(game, args))
+        if n_groups or (aux_teacher and any(delta_groups(game, args, teacher=aux_teacher))):
+            seed = game["Seed"]
+            (train if seed % 10 else val).append(DeltaGame(file, offset, seed, n_groups))
     return train, val
 
 
