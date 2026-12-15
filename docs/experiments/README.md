@@ -2,6 +2,8 @@
 
 [AutoStoneNet V4 计划与消融结果](v4.md)集中记录架构假设、训练切分、原生推理和独立配对评测。
 
+> **数据边界更新，2026-12-15。** `bee77c5` 及更早版本的成绩保留为历史对照。旧记录中的“严格”只指当时通过的手牌年龄等项目。现已确认私有附魔中的实体号可以进入策略输入，搜索模拟还可能误弃重采样的手牌。旧样本不能验收公平胜率。详见 [V4 数据审计](v4.md#旧版数据审计)。
+
 长期集成分支为 `native-sampling`。三条线从 `69465e8` 的整库 C++ 构建分出，保留 [原始实验及未通过项](../../native/RESULTS.md)。每个可复现的改动独立提交，在本线验收后并入集成分支。保持 `main`、上游和原始测试夹具不变。
 
 | 分支 | 负责范围 | 合入前的证据 |
@@ -204,8 +206,11 @@ dt 上分别保留开发源码、转译产物和只含原生可执行文件、�
 | --- | ---: | ---: | ---: | ---: |
 | `f7ac83a` | 3,609 | 36 分 43 秒 | 10 分 53 秒 | 2,250 |
 | `0cd0b0d` | 3,610 | 28 分 36 秒 | 13 分 54 秒 | 2,250 |
+| `efbfa00` | 3,611 | 34 分 47 秒 | 12 分 15 秒 | 2,250 |
 
-每版分别核对 classic 64、modern 4、death-knight-v1 9、offline-standard-pools-v1 4、standard-spike1 1、core-reprints 36、core-2026 16 和 standard-batch-1 2,116 局。另有 2,315 次决策边界续打、2,359 次快照往返、2,379 个后续动作、15 个拒绝用例及跨进程继续。两版重复使用相同回归种子，不能累加为独立样本数。
+每版分别核对 classic 64、modern 4、death-knight-v1 9、offline-standard-pools-v1 4、standard-spike1 1、core-reprints 36、core-2026 16 和 standard-batch-1 2,116 局。前两版另有 2,315 次决策边界续打、2,359 次快照往返、2,379 个后续动作、15 个拒绝用例及跨进程继续。各版重复使用相同回归种子，不能累加为独立样本数。
+
+`efbfa00` 纳入换牌修复后有 2,252 次决策边界续打、2,296 次快照往返、2,316 个后续动作和 15 个拒绝用例，全部通过。下列八组加上 mulligan-replacements 逐字节一致。此包尚未处理私有手牌绑定。
 
 `0cd0b0d` 另跑 imp-losion、mana-and-heal-rules、decision-targets、canonical-keywords、legacy-when-drawn、trigger-sources、anima-golem、wee-spellstopper 八组，两端逐字节一致。使用 `de70624` 原生服务，种子 8900002、Top100 双座、单路、BF16、Gumbel K16 / K64、完整轨迹、屏蔽手牌年龄。原始 R12a、V4-S 和 E1 recent 各两局，分别有 199 / 231 / 130 步、2,792 / 4,612 / 1,762 次访问，C++ 和 .NET 的训练 JSONL 各自逐字节一致。均保留旧换牌口径。正式采样不加载 CLR 或 Python。重新转译仍需 C#、SDK 及四个原生静态库。
 
