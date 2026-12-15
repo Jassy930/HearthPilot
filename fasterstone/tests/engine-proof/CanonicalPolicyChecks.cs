@@ -20,6 +20,37 @@ internal static class CanonicalPolicyChecks
         if (!valid) throw new Exception(name);
     }
 
+    [GroupProof("canonical-keywords")]
+    internal static void KeywordTargets()
+    {
+        var game = B15HeroPowersProof.Make(CardClass.WARLOCK, 37);
+        var p = game.Player1;
+        Core2026Proof.Play(game, p, "TLC_446t");
+        var rift = p.BoardZone.Single(m => m.Card.Id == "TLC_446t1");
+        Core2026Proof.Summon(p.Opponent, "CS2_179");
+        var knight = Core2026Proof.Add(p, "CORE_EX1_002");
+        var spell = Core2026Proof.Add(p, "CS2_029");
+        SabberStoneCore.Actions.PrepareRules.Grant(spell);
+        Core2026Proof.Add(p, "GAME_005");
+        p.UsedMana = 0;
+        var tasks = p.Options();
+        var targets = tasks.OfType<ActivateLocationTask>().Where(t => t.Source == rift).Select(t => t.ActionTarget.Id).ToArray();
+        Assert(targets.Length == 3 && PowerOptionsBuilder.AllOptions(game, tasks).PowerOptionList
+            .Single(o => o.MainOption?.EntityId == rift.Id).MainOption.Targets.SequenceEqual(targets), "Rift wire targets");
+        string legal = Canonical.Value(Simulation.Legal(game).Select(Simulation.TaskKey));
+        Canonical.CaptureDecision(game, 0, p, tasks, Canonical.Sha(legal));
+        using var trace = JsonDocument.Parse(Canonical.DecisionTrace(game));
+        var options = trace.RootElement.GetProperty("options").GetProperty("PowerOptionList").EnumerateArray()
+            .Select(o => o.GetProperty("MainOption")).Where(o => o.ValueKind != JsonValueKind.Null).ToArray();
+        int[] Logged(int source, int keyword) => options.Single(o => o.GetProperty("EntityId").GetInt32() == source &&
+            o.GetProperty("PowerKeyword").GetInt32() == keyword).GetProperty("Targets").EnumerateArray().Select(id => id.GetInt32()).ToArray();
+        Assert(Logged(rift.Id, 4089).SequenceEqual(targets), "Rift trace lost ordered hand targets");
+        Assert(Logged(knight.Id, 0).Length > 0 && Logged(knight.Id, (int)GameTag.TRADEABLE).Length == 0, "trade target isolation");
+        Assert(Logged(spell.Id, 0).Length > 0 && Logged(spell.Id, (int)GameTag.PREPARE).Length == 0, "prepare target isolation");
+        Assert(legal == Canonical.Value(Simulation.Legal(game).Select(Simulation.TaskKey)), "capture changed legal actions");
+        Console.WriteLine("PASS canonical keywords: Rift targets retained, trade and prepare isolated");
+    }
+
     internal static void Run()
     {
         var random = new PolicyRandom(0);

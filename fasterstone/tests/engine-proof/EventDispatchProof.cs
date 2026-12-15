@@ -276,6 +276,53 @@ internal static class EventDispatchProof
         Check(Depth(game) == 1, "legacy exceptional zone retains child frame");
     }
 
+    [GroupProof("trigger-sources")]
+    internal static void SourceFilters()
+    {
+        var failures = new List<string>();
+        foreach (bool second in new[] { false, true })
+        {
+            var game = HeraldProof.New(CardClass.MAGE, 43);
+            if (second) Core2026Proof.End(game);
+            var p = game.CurrentPlayer;
+            var mine = Core2026Proof.Summon(p, "ICC_097");
+            var theirs = Core2026Proof.Summon(p.Opponent, "ICC_097");
+            Core2026Proof.Play(game, p, "CS2_106");
+            PoolPilotProof.Resume(game, branch => Core2026Proof.Play(branch, branch.CurrentPlayer, "CS2_106"));
+            if (mine.AttackDamage != 5 || mine.Health != 5 || theirs.AttackDamage != 4 || theirs.Health != 4)
+                failures.Add($"P{p.PlayerId} ICC_097 {mine.AttackDamage}/{mine.Health} vs {theirs.AttackDamage}/{theirs.Health}");
+
+            var left = Core2026Proof.Summon(p, "CS2_182");
+            var owner = Core2026Proof.Summon(p, "CS2_182");
+            LocationProofs.Location(p);
+            var distant = Core2026Proof.Summon(p, "CS2_182");
+            var hits = new List<int>();
+            Trigger Listen(TriggerType type, TriggerSource filter) => new Trigger(type) {
+                TriggerSource = filter, EitherTurn = true, FastExecution = true,
+                SingleTask = new CustomTask((g, c, s, t, stack) => hits.Add(t.Id))
+            }.Activate(owner);
+            foreach (var (filter, expected) in new[] {
+                (TriggerSource.OP_HERO, p.Opponent.Hero.Id), (TriggerSource.ADJACENT_TO_THE_OWNER, left.Id)
+            })
+            {
+                var listener = Listen(TriggerType.TAKE_DAMAGE, filter);
+                foreach (var target in new ICharacter[] { p.Hero, p.Opponent.Hero, left, owner, distant, theirs })
+                    SabberStoneCore.Actions.Generic.DamageCharFunc(p.Hero, target, 1, false);
+                if (!hits.SequenceEqual(new[] { expected })) failures.Add($"{filter} {string.Join(',', hits)} expected {expected}");
+                hits.Clear();
+                listener.Remove();
+            }
+            var inspire = Listen(TriggerType.INSPIRE, TriggerSource.HERO_POWER);
+            B15HeroPowersProof.Use(game, p.Hero.HeroPower, p.Opponent.Hero);
+            Core2026Proof.End(game);
+            B15HeroPowersProof.Use(game, p.Opponent.Hero.HeroPower, p.Hero);
+            inspire.Remove();
+            if (!hits.SequenceEqual(new[] { p.Hero.HeroPower.Id })) failures.Add($"HERO_POWER {string.Join(',', hits)} expected {p.Hero.HeroPower.Id}");
+        }
+        Check(failures.Count == 0, string.Join("\n", failures));
+        Console.WriteLine("PASS trigger sources: Grave Shambler, Hero Power, opposing hero and adjacency on both sides");
+    }
+
     private static void TriggerQuirks()
     {
         var game = Create();

@@ -1,12 +1,64 @@
 using SabberStoneCore.Actions;
 using SabberStoneCore.Config;
 using SabberStoneCore.Enums;
+using SabberStoneCore.Kettle;
 using SabberStoneCore.Model;
 using SabberStoneCore.Model.Entities;
 using static Core2026Proof;
 
 internal static class DrawEventProof
 {
+    [GroupProof("legacy-when-drawn")]
+    internal static void WhenDrawn()
+    {
+        foreach (string id in new[] { "GVG_007", "AT_130" })
+        foreach (bool second in new[] { false, true })
+        foreach (bool stolen in new[] { false, true })
+        foreach (bool full in new[] { false, true })
+        {
+            var game = HeraldProof.New(CardClass.MAGE, 41, CardClass.WARRIOR);
+            if (second) End(game);
+            var owner = game.CurrentPlayer;
+            var deck = stolen ? owner.Opponent : owner;
+            var card = Entity.FromCard(deck, Cards.FromId(id), zone: deck.DeckZone);
+            var mine = Summon(owner, "CS2_182");
+            var theirs = Summon(owner.Opponent, "CS2_182");
+            while (full && !owner.HandZone.IsFull) Add(owner, "CS2_182");
+            PoolPilotProof.Resume(game, branch => {
+                var p = branch.CurrentPlayer;
+                int hand = p.HandZone.Count, draws = p.NumCardsDrawnThisTurn, cursor = branch.PowerHistory.Full.Count;
+                var drawn = Generic.Draw(p, branch.IdEntityDic[card.Id]);
+                branch.DeathProcessingAndAuraUpdate();
+                string label = $"{id} player={p.PlayerId} stolen={stolen} full={full}";
+                Core2026Proof.Check(drawn.Controller == p && (full ? drawn.Zone == p.GraveyardZone : drawn.Zone == p.HandZone)
+                    && p.HandZone.Count == hand + (full ? 0 : 1) && p.NumCardsDrawnThisTurn == draws + 1, label + " draw/zone");
+                int all = !full && id == "GVG_007" ? 2 : 0;
+                Core2026Proof.Check(p.Hero.Damage == all && p.Opponent.Hero.Damage == all && ((Minion)branch.IdEntityDic[theirs.Id]).Damage == all
+                    && ((Minion)branch.IdEntityDic[mine.Id]).Damage == (full ? 0 : id == "GVG_007" ? 2 : 1), label + " damage");
+                var rows = branch.PowerHistory.Full.Skip(cursor);
+                Core2026Proof.Check(rows.OfType<PowerHistoryBlockStart>().Count(b => b.Source == card.Id && b.TriggerKeyword == (int)GameTag.TOPDECK)
+                    == (full ? 0 : 1), label + " TOPDECK count");
+                if (!full) Core2026Proof.Check(!DrawRevealed(rows, card.Id), label + " private hand card revealed");
+            });
+        }
+        foreach (string id in new[] { "CAP_400t2t", "EDR_260t", "TLC_513t2", "GVG_056t" })
+        {
+            var game = HeraldProof.New(CardClass.MAGE, 41, CardClass.WARRIOR);
+            var p = game.CurrentPlayer;
+            var card = Entity.FromCard(p, Cards.FromId(id), zone: p.DeckZone);
+            int cursor = game.PowerHistory.Full.Count, draws = p.NumCardsDrawnThisTurn;
+            Generic.Draw(p, card);
+            game.DeathProcessingAndAuraUpdate();
+            Core2026Proof.Check(card.Zone != p.HandZone && DrawRevealed(game.PowerHistory.Full.Skip(cursor), card.Id)
+                && p.NumCardsDrawnThisTurn == draws + 2 && p.HandZone.Single().Card.Id == "CS2_182", id + " public replacement draw");
+        }
+        Console.WriteLine("PASS when drawn: 16 hand/burn cases, 3 summoned minions and 1 spell");
+    }
+
+    private static bool DrawRevealed(IEnumerable<IPowerHistoryEntry> rows, int id) =>
+        rows.OfType<PowerHistoryShowEntity>().Single(e => e.Entity.Id == id && e.Entity.Tags[GameTag.ZONE] == (int)Zone.DECK)
+            .Entity.Tags.TryGetValue(GameTag.REVEALED, out int shown) && shown != 0;
+
     internal static void Run()
     {
         for (int seed = 1; seed <= 3; seed++)

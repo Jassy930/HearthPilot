@@ -692,14 +692,21 @@ namespace SabberStoneCore.Triggers
 			    case TriggerSource.HERO:
 				    if (!(source is Hero) || source.Controller != _owner.Controller) return;
 				    break;
+				case TriggerSource.OP_HERO:
+					if (!(source is Hero) || source.Controller != _owner.Controller.Opponent) return;
+					break;
+				case TriggerSource.ADJACENT_TO_THE_OWNER:
+					if (!(_owner is Minion owner) || owner.Zone != owner.Controller.BoardZone ||
+					    !(source is Minion neighbour) || !owner.GetAdjacentMinions().Contains(neighbour)) return;
+					break;
 			    case TriggerSource.ENCHANTMENT_TARGET:
 				    if (!(_owner is Enchantment e) || e.Target.Id != source.Id) return;
 				    break;
 				case TriggerSource.WEAPON:
-					if (!(source is Weapon w) || w.Controller != source.Controller) return;
+					if (!(source is Weapon) || source.Controller != _owner.Controller) return;
 					break;
 				case TriggerSource.HERO_POWER:
-					if (!(source is HeroPower hp) || hp.Controller != source.Controller) return;
+					if (!(source is HeroPower) || source.Controller != _owner.Controller) return;
 					break;
 				case TriggerSource.FRIENDLY_SPELL_CASTED_ON_THE_OWNER:
 					if (!(source is Spell) || source.Controller != _owner.Controller || Game.CurrentEventData?.EventTarget != _owner) return;
