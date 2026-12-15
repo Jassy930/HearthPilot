@@ -70,6 +70,41 @@ internal static class LegacySpellDamageProof
         });
     }
 
+    [GroupProof("imp-losion")]
+    internal static void ImpLosion()
+    {
+        var failures = new List<string>();
+        foreach (bool second in new[] { false, true })
+        foreach (bool shield in new[] { false, true })
+        foreach (bool velen in new[] { false, true })
+        foreach (bool power in new[] { false, true })
+        {
+            var game = HeraldProof.New(CardClass.WARLOCK, 37, CardClass.WARLOCK);
+            if (second) End(game);
+            var owner = game.CurrentPlayer;
+            if (velen) Summon(owner, "EX1_350");
+            if (power) Summon(owner, "CS2_197");
+            Summon(owner.Opponent, "EX1_350");
+            var victim = Summon(owner.Opponent, second ? "CS2_171" : "CS2_200");
+            victim.HasDivineShield = shield;
+            var spell = Add(owner, "GVG_045");
+            PoolPilotProof.Resume(game, branch =>
+            {
+                var p = branch.CurrentPlayer;
+                var body = (Minion)branch.IdEntityDic[victim.Id];
+                int free = p.BoardZone.FreeSpace;
+                int roll = branch.Random.Clone().Next(2, 5);
+                int damage = shield ? 0 : (roll + (power ? 1 : 0)) * (velen ? 2 : 1);
+                PlayEntity(branch, p, branch.IdEntityDic[spell.Id], body);
+                int imps = p.BoardZone.Count(m => m.Card.Id == "GVG_045t");
+                if (body.HasDivineShield || body.Damage != damage || imps != Math.Min(free, damage))
+                    failures.Add($"second={second} shield={shield} Velen={velen} power={power} damage={body.Damage}/{damage} imps={imps}/{Math.Min(free, damage)}");
+            });
+        }
+        Core2026Proof.Check(failures.Count == 0, string.Join("\n", failures.Distinct()));
+        Console.WriteLine("PASS Imp-losion: dealt damage, shield, overkill, board space, both seats, clone/load");
+    }
+
     private static void FriendlyDemons()
     {
         foreach (var (id, gain) in new[] { ("EX1_596", 2), ("GVG_019", 5) })

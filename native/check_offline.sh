@@ -113,7 +113,14 @@ fi
 echo f4b528f0ab868fd10125f925a1b29e96a9a53f5281f7b293ea4aedf3945ceebb > "$pool.sha256"
 echo "$(cat "$pool.sha256")  $pool" | sha256sum -c -
 # 这里只解析对照程序集中的 IL 字节，不执行其中的代码。
-isolated "$bin/EngineProof" --il-calls "$root/fasterstone/tests/engine-proof/bin/Release/net10.0/EngineProof.dll"
+proof=$root/fasterstone/tests/engine-proof/bin/Release/net10.0/EngineProof.dll
+isolated "$bin/EngineProof" --il-calls "$proof"
+# 两端独立写出，再交换读取并续打，避免只验证各自的编解码自洽。
+dotnet "$proof" --snapshot-export "$run/ref/exchange"
+isolated "$bin/EngineProof" --snapshot-export "$run/native/exchange"
+isolated "$bin/EngineProof" --snapshot-child "$run/ref/exchange"
+dotnet "$proof" --snapshot-child "$run/native/exchange"
+diff -qr "$run/ref/exchange" "$run/native/exchange"
 for suite in runtime shared-fixtures clone events hero-shield poisonous targeting achievement-history offline-pool-decisions snapshot-schema-ids rewind cross-class standard-sets; do
     isolated "$bin/EngineProof" "--$suite-only"
 done

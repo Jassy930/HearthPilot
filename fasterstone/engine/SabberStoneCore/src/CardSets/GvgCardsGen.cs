@@ -1391,8 +1391,14 @@ namespace SabberStoneCore.CardSets
 			{
 				PowerTask = ComplexTask.Create(
 					new MathRandTask(2, 4),
-					new DamageNumberTask(EntityType.TARGET, true),
-					new EnqueueNumberTask(new SummonTask("GVG_045t"), true))
+					new CustomTask((game, owner, source, target, stack) =>
+					{
+						if (!(target is Minion minion)) { stack.Number = 0; return; }
+						if (game.EmitPowerHistory) game.PowerHistory.TargetRange(new[] { target }, EntityType.TARGET);
+						int dealt = Generic.DamageCharFunc((IPlayable)source, minion, stack.Number, true);
+						stack.Number = System.Math.Min(dealt, owner.BoardZone.FreeSpace);
+					}),
+					new EnqueueNumberTask(new SummonTask("GVG_045t")))
 			}));
 
 		}

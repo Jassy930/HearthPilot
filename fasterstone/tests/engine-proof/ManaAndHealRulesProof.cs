@@ -16,7 +16,7 @@ internal static class ManaAndHealRulesProof
         var failures = new List<string>();
         foreach (var test in new Action[] { CoinAtFullCrystals, TemporaryStacksAboveMaximum, TemporaryAboveRaisedMaximum, TemporaryWhileOverloaded,
             TemporaryManaSpentFirst, GaronaHalvesRemainingHealth, GaronaOddHealthAndNoLlane, SpiritExcessIncludesBonus, SpiritExcessWithDoubling,
-            SpiritAtFullHealth, SpiritWithConversion, NextTurnManaAboveMaximum, WildGrowthTemporaryManaDoesNotCountAsCrystal, WildGrowthAtTenCrystals, GaronaIsNotDamage })
+            SpiritAtFullHealth, SpiritWithConversion, SpiritWithRuby, NextTurnManaAboveMaximum, WildGrowthTemporaryManaDoesNotCountAsCrystal, WildGrowthAtTenCrystals, GaronaIsNotDamage })
             try { test(); } catch (Exception e) { failures.Add(test.Method.Name + ": " + e.Message); }
         Verify(failures.Count == 0, string.Join("; ", failures));
         Console.WriteLine("PASS mana and heal rules: temporary Mana above maximum; Garona remaining Health; Lingering Spirit excess with bonus");
@@ -125,6 +125,30 @@ internal static class ManaAndHealRulesProof
         var spirit = Summon(p, "CAP_803");
         Kill(g, spirit); g.DeathProcessingAndAuraUpdate();
         Verify(p.Hero.Damage == 5 && p.Opponent.Hero.Damage == 0, $"converted healing: hero takes 5, no excess; got {p.Hero.Damage}/{p.Opponent.Hero.Damage}");
+    }
+    private static void SpiritWithRuby()
+    {
+        foreach (bool second in new[] { false, true })
+        {
+            var game = HeraldProof.New(CardClass.PRIEST, 31);
+            if (second) End(game);
+            var owner = game.CurrentPlayer;
+            owner.BaseMana = 10;
+            LocationProofs.Use(LocationProofs.Play(owner, "CATA_301"));
+            Summon(owner, "BOT_236");
+            owner[GameTag.OUTGOING_HEALING_ADJUSTMENT] = 2;
+            var spirit = Summon(owner, "CAP_803");
+            PoolPilotProof.Resume(game, branch =>
+            {
+                var p = branch.CurrentPlayer;
+                Kill(branch, (Minion)branch.IdEntityDic[spirit.Id]);
+                Verify(p.Hero.Damage == 10 && p.Opponent.Hero.Damage == 0 && !p.AppliedEnchantments.Any(e => e.Card.Id == "CATA_301e"),
+                    $"Ruby converts (3+2)*2 once without excess, got {p.Hero.Damage}/{p.Opponent.Hero.Damage}");
+                p.Hero.Damage = 1;
+                Kill(branch, p.BoardZone.Single(m => m.Card.Id == "CAP_803"));
+                Verify(p.Hero.Damage == 0 && p.Opponent.Hero.Damage == 9, "Reborn Spirit heals and deals excess after Ruby expires");
+            });
+        }
     }
     // Emberscarred Whelp (FIR_927) and other next-turn temporary Mana: the 29.0 note covers all temporary Mana.
     private static void NextTurnManaAboveMaximum()

@@ -410,6 +410,12 @@ Core2026Proof.Run();
     return;
 }
 
+if (args.Length == 2 && args[0] == "--snapshot-export")
+{
+    SnapshotProof.Export(args[1]);
+    return;
+}
+
 if (args.Length == 2 && args[0] == "--snapshot-child")
 {
     SnapshotProof.Child(args[1]);
