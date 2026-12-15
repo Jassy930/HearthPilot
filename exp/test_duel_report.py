@@ -10,7 +10,8 @@ from unittest.mock import patch
 
 from deck_holdout import held_seeds, independent_pool, public_population
 from deck_pool import Deck, read_holdout, read_plan, similar_groups
-from duel_report import analyze, check_paired_inputs, compare_run, exposure, main, paired_rates, training_pairs
+from duel_report import (analyze, check_native_result, check_paired_inputs, compare_run, exposure, main,
+                         paired_rates, training_pairs)
 from duel_table import groups, matrix, summary
 
 
@@ -284,6 +285,29 @@ class DuelReportTests(unittest.TestCase):
                     for folder in (root, other):
                         save(folder, base | changes)
                     check_paired_inputs(plan, other)
+
+            # 两轮即使都误用了同一张启动表，仍要与实测时钟、换牌和分片匹配。
+            plan.write_text('{"First": 1, "Pairs": [[0, 1], [0, 1]]}')
+            base.update(first=1, seeds=2)
+            report = self.run_report()
+            counts = dict(paired_seeds=2, combined=report["total"], primary=report["round"]["candidate"],
+                          opponent=report["round"]["baseline"])
+            (root / "duel.json").write_text(json.dumps(counts))
+            for role in ("primary", "opponent"):
+                (root / f"{role}-0.jsonl").touch()
+            save(root, base)
+            report["turn_budget"] = dict(mode="posthoc", ms=500)
+            check_native_result(root, report)
+            for change in (dict(duel_turn_ms=500), dict(mulligan_only=1), dict(shards=2)):
+                save(root, base | change)
+                with self.subTest(change=change), self.assertRaisesRegex(ValueError, "duel conditions"):
+                    check_native_result(root, report)
+            report["turn_budget"]["mode"] = "scheduled"
+            save(root, base)
+            with self.assertRaisesRegex(ValueError, "duel conditions"):
+                check_native_result(root, report)
+            save(root, dict(base, duel_turn_ms=500))
+            check_native_result(root, report)
 
     def test_compare_cli_checks_pool_unused_decks_and_both_round_directories(self):
         with tempfile.TemporaryDirectory() as tmp, patch("deck_pool.decode_deck", side_effect=deck):

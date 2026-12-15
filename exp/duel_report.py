@@ -333,10 +333,12 @@ def checked_population(directory, training, held, decks):
     return expected
 
 
-def duel_conditions(folder, plan):
+def duel_conditions(folder, plan=None):
     path = folder / "duel-run.tsv"
     if not path.exists():
         return None
+    if plan is None:
+        plan = json.loads((folder / "plan.json").read_text())
     with path.open(encoding="utf-8", newline="") as f:
         rows = list(csv.reader(f, dialect="excel-tab", strict=True))
     fields = dict(rows)
@@ -377,6 +379,17 @@ def check_paired_inputs(plan_path, directory, files=()):
 
 
 def check_native_result(directory, report):
+    launch = duel_conditions(directory)
+    if launch:
+        clock = report.get("turn_budget", {})
+        scheduled = clock["ms"] if clock.get("mode") == "scheduled" else 0
+        shards = int(launch["shards"])
+        if (int(launch.get("duel_turn_ms", 0)) != scheduled
+                or launch["mulligan_only"] != ("1" if "mulligan_only" in report else "0")
+                or not 0 < shards <= report["total"]["seeds"]
+                or any(set(directory.glob(f"{role}-*.jsonl")) != {directory / f"{role}-{i}.jsonl" for i in range(shards)}
+                       for role in ("primary", "opponent"))):
+            raise ValueError(f"Different duel conditions in {directory}")
     native = directory / "duel.json"
     if not native.is_file():
         return
