@@ -1984,3 +1984,36 @@ python exp/duel_matrix.py "${args[@]}" --matrix archetype --budget > archetype-b
 在 `20592c2` 上让 [duel_report.py](../../exp/duel_report.py) 的 `--compare-run` 与[矩阵](../../exp/duel_matrix.py)共用完整排表和公开候选检查。即使某副牌没抽到，也可能参与搜索先验。比较时还会检查两轮分片目录中已有的排表，并核对 `population.json` 的有无和内容。两批的每个种子、主牌所在座位都要匹配实际先手。只缺一批先手时拒绝，两批历史记录都没有时仍可比较，无法验证其真实先手。单批报告和配对 JSON 的格式不变。旧目录如果没有保存公开池或启动记录，不能据此证明实际先验、对手权重和搜索参数相同。
 
 04:26–04:29 北京时间，dt Ryzen 9 9950X3D 核 23，nice 18、512 MiB、禁交换和 CUDA。仅运行[合成双座回归](../../exp/test_duel_report.py)及上一节全部 16 个矩阵场景。普通报告的两批各 8 局，评测种子 1、2，训练排表种子 5、6，无模型和真实牌池。旧版漏报 14 个反例，其中 3 个是先手改变或只缺一侧、6 个是公开池不同或缺失、5 个是未抽中的牌表或另存的换座轮排表变化。初次测试另有两个断言未接受旧版已有的拒绝措辞，修正后复核。新版本 32 项及 25 个子项通过，0.18 秒，峰值 RSS 38,048 KiB。命令为 `python -m pytest -q exp/test_duel_report.py exp/test_duel_matrix.py -k 'not train_does_not_include_validation_or_evaluation_seeds'`，排除一项依赖真实卡表的测试。整合线 `2f8f021` 的两个重叠文件经三方文本检查无冲突，因检测到对局进程，未启动额外整合测试。
+
+### 2026-12-16 · readquery 初始与首轮的公开输入对照
+
+基于 `f9af86f`，核对第六批冻结条件（引擎 `840c0b7`、训练 `110a695`、分解报告 `6d8e776`）。[第三批](v4.md#第三批的迁移学习率与策略目标)的验证 KL 为 q1 .043033、t-base .043105、A′ .043115。A′ 的目标、调度与蒸馏不同。旧批短训后换错同职业起始牌表能改变概率，但没有证实正确牌表更好。上述差值无法单独归因于新增输入。
+
+[迁移](../../exp/transfer_v4.py)和[牌表读出](../../exp/transfer_deck_init.py)让起始牌表汇总、局面到牌表的交叉注意力输出、事件计数、近期事件、乘积交互、动作查询的初始增量为零。重复的合法动作仍按 D2 平分。动态 `OwnDeck` 沿用 V3 的按份数加权均值，未启用集合、交叉或逐卡净差。统一放大每种已知牌的数量不会改变该均值。
+
+[模块探针](../../exp/decision_probe_modules.py)只读原训练目录及同一批索引。先核对 `final.pt` 和 `resume.pt` 末步、配置和权重。保留原采集器、同一组合法动作、严格手牌年龄掩码和 EOT v3，按完整双座行动复核游标。只给前向传当步可见状态、本座起始牌表和过滤后的公开前缀。搜索分数、访问及胜负只用于离线计分。每局以未改动的冻结采集器重建一次搜索目标。双座按验证种子成组，策略只计多个合法动作且有访问的行。
+
+```bash
+python -m pytest -q exp/test_decision_probe_modules.py
+args=(--offline-dirs "$a" "$b" --data-index "$index" --collector "$r12a" --run "$out/readquery" --device cuda)
+# 训练若用了独立留出，追加 args+=(--holdout-seeds "$held")，探针始终排除这些局。
+python exp/decision_probe_modules.py "${args[@]}" --initial-from "$r12a" > modules-initial.json
+python exp/decision_probe_modules.py "${args[@]}" > modules-final.json
+# 如有同预算 V3 迁移蒸馏，用下行替代上一行。
+python exp/decision_probe_modules.py "${args[@]}" --base-run "$out/t-base" > modules-final.json
+```
+
+`--initial-from` 传本次训练的 `--init-v3` 原件。按原种子重建 S、读出及可选 M 扩层，核对固定卡向量、未知号起点和归一化。快速核对可给两次命令都加 `--per-dir 2`。主线应先核 `full` 的普通验证行数、KL 和 AUC 与同批 `distill_probe.py` 一致。初值的 `full` 应等于 `v3_split`，仅移除余量时仍可能变化。首轮后分别比较以下各项。
+
+| 对照 | 唯一处理 |
+|---|---|
+| empty_start | 屏蔽本人起始牌表所有条目，保留汇总占位和偏置 |
+| empty_remaining | 将本人已知余量的卡号和数量置零，保留面板和可见牌库总数 |
+| empty_prefix | 公开事件窗口和全前缀计数均清空，保留公开出牌和面板 |
+| no_recent | 只保留全前缀计数，跳过最近 32 项编码 |
+| no_query | 关闭动作查询，保留乘积交互、合法掩码与重复动作平分 |
+| v3_path / v3_split | 同权重绕过牌表、事件、乘积及查询，后者在该策略上补回 D2 平分。M 的扩展局面层仍在 |
+
+`cases` 的差值为各项减完整模型。报告搜索目标 KL、KL(完整策略 ‖ 对照策略)、合法首选翻转、与目标首选一致的增失、开局和回合末 AUC 及胜率预测的平均绝对变化。AUC 排除和局，缺双类时不估。KL 差、首选一致率差和翻转率采用按行等权、按种子聚类的 95% 正态近似，单种子不报区间。附带 t-base 时，`path_delta_kl` 沿 t-base → v3_path → v3_split → full 分成共同主干变化、重复平分、额外读出三项，均值之和等于 full 减 t-base。各输入独立清空的影响有交互，不能相加。空输入可能脱离真实分布，策略敏感度和教师一致性均不能证明对战收益。
+
+成本为每局一批 FP32 公开前向，首局预热仍计分，之后按全部状态折算微秒，含输出回传，不含打包。每局 8 次前向，有 t-base 时 9 次。v3_split 只重算分组，未独立计时。另报含文件校验的总墙钟。不能当作原生搜索时延。04:33 起仅在本地完成轻量源码和语法核查，[合成测试](../../exp/test_decision_probe_modules.py)使用四卡词表、16 维小模型、种子 41–43、模拟训练 18 局、普通验证种子 10 和排除种子 20。dt 由主线独占，未运行夹具、读取真实轨迹或权重，第六批结果待主线复核。
