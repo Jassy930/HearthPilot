@@ -1157,3 +1157,61 @@ uv run --active python -m pytest -q exp/test_opponent_posterior.py
 全部留出第 3 回合的首选 ECE10 .29043 → .21347，但未知类平均概率仅 .14872，实际未见 1,858 / 3,444。完整未见流派的卡误差仍高于职业先验 12.46096。留出第 5 回合的卡误差上升 .16040 [.12137, .19943]。本次先观察旧口径误差再调整校准，区间不含方案选择的不确定性，下一批需要独立验证。现阶段只用于离线诊断。
 
 22:05–22:11，dt 核 23、nice 18、禁用 CUDA，NumPy，固定切分无随机采样。原始分片一次读取、独立核验公开前缀并保留上述观测耗时 71.01 秒。旧版、仅可收集卡、同阶段并集探索版和最终双对照分别为 2.67、2.97、3.01、3.04 秒，最高 RSS 128,700 KiB。[七项测试](../../exp/test_opponent_posterior.py)通过，包括同名重打、阶段和训练集隔离、条件排序不变、两种稀疏分箱以及隐藏信息扰动。
+
+## 2026-12-15 · 采集前确定三层构筑留出，采集后核验训练索引
+
+[独立工具](../../exp/holdout_audit.py)基于 `7514006`，沿用 [Deck.key、排表和相似组](../../exp/deck_pool.py)、[原留出方案](../../exp/deck_holdout.py)。一方命中就移走该种子的两座。原方案移除整个相似组，缺少同组还有训练样本、仅具体牌表未见的对照。本次增加四个来自不同相似组的公开牌表。三层按持牌方在**实际更新集**中能找到的最接近构筑区分。
+
+- 单牌表留出排除所有相同主牌、所属备牌和英雄职业的别名，组内保留其他牌表。
+- 相似组按同职业主牌差至多两张求传递闭包，未出场的桥接牌表也算。训练保留同流派其他组。
+- 流派按排表中编号前的完整名称留出，同时排除所有相连的组。仅使用已有对应关系的 Top100，不把译名或 `unclassified` 作为陌生流派的证据。
+
+### 第三批执行顺序
+
+先固定版本、池、种子和评测方案，用本次采集的 `native/build/matchups` 预生成所有排表，在看到对局结果前锁定切分。只把训练种子实际出现的牌表送入公开先验。下例为两批，可推广到多个不重叠的种子区间。`split`、`a`、`b` 为三个新目录，`index` 为新索引文件。只复现原七组时删去四个 `--exact`。对战双方也指定同一份 `--population`。
+
+```bash
+set -euo pipefail
+pool=native/hsguru-37.2.2-20261214.tsv
+native/build/matchups "$pool" 100 "$first_a" "$n_a" > "$plan_a"
+native/build/matchups "$pool" 100 "$first_b" "$n_b" > "$plan_b"
+labels=(--archetype "Holy Paladin" --archetype "Harold Shaman" --archetype "Mill Rogue"
+    --group "Blood DK #43726545" --group "Chef Druid #43518785"
+    --group "XL Rafaamlock #43371080" --group "Lo'Gosh Warrior #43094191"
+    --exact "Burn Mage #42598224" --exact "Quest Priest #42574995"
+    --exact "Mug Shaman #42631108" --exact "Thief Priest #41078309")
+uv run --active python exp/holdout_audit.py --training "$plan_a" "$plan_b" "${labels[@]}" --out "$split"
+pop="$split/population.json"
+bash native/sample.sh --population "$pop" --zstd "$r12a_export" "$a" 100 "$first_a" "$n_a" 8 9
+bash native/sample.sh --population "$pop" --zstd "$r12a_export" "$b" 100 "$first_b" "$n_b" 8 9
+cmp "$plan_a" "$a/plan.json"
+cmp "$plan_b" "$b/plan.json"
+data=(--offline-dirs "$a" "$b" --holdout-seeds "$split/held.json" --data-index "$index")
+uv run --active python exp/distill_data.py "${data[@]}" --mask-hand-age
+uv run --active python exp/holdout_audit.py --training "$a/plan.json" "$b/plan.json" \
+    "${labels[@]}" --out "$split" --data-index "$index"
+uv run --active python -m pytest -q exp/test_holdout_audit.py exp/test_opponent_posterior.py
+```
+
+接入集成版 `native-sampling` 时，对各采集目录另跑 `python exp/audit_training.py "$a" --population "$pop"`，检查实际每步职业、公开出牌、事件和 `Dense128[95]`。若排表、分片日志或公开先验不一致，不能沿用该批做严格对照。仅事后修改状态无法消除搜索教师已经看到的候选信息。切分复核只核对存档牌池与训练牌池、两座、每个压缩帧或原始行的偏移、三个切分的次序和更新集统计。它不会重建每次搜索的内部状态。
+
+集成版 `b2bcdf9` 的 `distill_data._index_rows` 只对非留出且 `Seed % 10 != 0` 的记录计算矩。串行无索引路径同样先去掉留出局。随机学生重算训练统计。A′、迁移初始化及自更新保留原权重的统计。模型牌表字典可包含所有已排程牌表，每行只选择本方牌表，输入中没有牌表编号。原 R12a 的预训练史未知，禁止拿已经使用本次留出牌表训练的学生续接后声称独立。
+
+对照使用同一组 `data` 参数，在更新前锁定学生种类、学习率、种子和步数，仅用普通验证选模型。蒸馏训练会记录初始和整轮末的留出分数，不应据此选参数。验证是否可迁移时分别看未见方决策、已见方对手未见、双方均未见，并按种子聚类。集成版 `decision_probe_transfer.unseen_decks` 此时按组判定，单牌表留出仍算组内已见。不能将该处的 `seen` 解读为见过完全相同的牌表。
+
+### 在第二批排表上演练
+
+沿用上节的版本、Top100、8,192 局和种子范围。主线实际采集没有指定独立候选，**完整复核按预期拒绝了缺失的 population.json**。本次只验证流程和分层，没有重新训练或运行第三批。
+
+| 项目 | 结果 |
+| --- | --- |
+| 更新 / 普通验证 / 留出 | 5,432 / 628 / 2,132 局，普通验证里没有未见牌表 |
+| 更新覆盖 | 86 套、35 组、22 流派、11 职业 |
+| 单表 / 相似组 / 流派留出 | 4 / 6 / 4 套，只有一方未见的种子各 204 / 358 / 414 |
+| 两方均未见 | 90 个种子。其中单表对单表 1、单表对组 8、单表对流派 13、组对组 9、组对流派 38、流派对流派 21 |
+
+对第 1、3、5 个对方回合后的相同决策用 `peak_prior` 分别按 100 和 86 套重算。更新中 26,221 / 32,417、普通验证中 3,062 / 3,750、留出中 11,723 / 12,754 个决策的最大候选概率变化超过 10⁻⁶，平均绝对差 .034036、.032881、.132540。该对照只变动候选池，未模拟决策变化后的轨迹。
+
+第三回合对手后验，所有留出侧 4,264 条的 NLL 从 1.75717 下降至 1.72608。单表未见 454 条、226 种子，NLL 却从 2.17347 增至 2.30018，增加 .12672 [.05603, .19740]。完整流派未见 1,014 条、486 种子，从 1.92443 下降至 1.76821。此处复用同一批公开观测，两种切分相互重叠。首选命中未知无法辨别不同的未见牌表。
+
+22:13–22:19，dt 核 23、nice 18、无 CUDA、禁用进程组交换。用 `6667336` 串行建立仅供诊断的 86 套索引，69.43 秒、664,568 KiB。单独调用 `verify_index`，从分片重新读取两座并按原顺序只对更新局求 128 维均值和标准差，与索引逐位相同，100.72 秒、681,052 KiB。先验差异和后验复核 5.32 秒、665,316 KiB。两次预生成的切分、候选、统计逐字节一致。本支和 `6667336` 各通过 [3 项留出测试](../../exp/test_holdout_audit.py)及 7 项后验测试，验证改名、未出场的桥接牌、重复候选、错池、统计污染和保留种子号但偏移误指留出局。正向全链路仅用合成夹具。
