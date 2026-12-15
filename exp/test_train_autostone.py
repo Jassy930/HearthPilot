@@ -140,6 +140,36 @@ class DeltaFineTuningTest(unittest.TestCase):
         loss.backward()
         self.assertTrue(torch.isfinite(student.grad).all())
 
+    def test_delta_deck_and_public_events_follow_each_branch(self):
+        game = dict(self.game(), Seat=2, Primary="other", Opponent="mine")
+        group = game["SiblingGroups"][0]
+        event = game["EventsSeat1"][0]
+        game["EventsSeat1"] = [dict(event, EventType=1)] + [dict(event, EventType=5)] * 260 + [
+            dict(event, EventType=9, Turn=2)]
+        group["RootEventCursor"] = 261
+        for candidate, kind in zip(group["Candidates"], (2, 3, 4)):
+            candidate["DeltaEvents"] = [dict(event, EventType=kind)]
+        game["SiblingGroups"].append(dict(group, Seat=2, RootEventCursor=0))
+        args = SimpleNamespace(delta_teacher="v5_rollout", delta_teacher_lambda=0.0,
+                               decks={"other": ((2, 1, 0, 1),), "mine": ((1, 2, 0, 1),)})
+        config = trainer.AutoConfig(history_mode="none", use_deck_context=True, public_history="recent")
+
+        def pack():
+            return trainer.pack_delta_groups(list(trainer.delta_groups(game, args)), {}, "cpu", config)[0]
+
+        batch = pack()
+        self.assertEqual(batch["start_cards"][batch["start_rows"], 0, 0].tolist(), [1, 2, 1, 1, 1, 2, 2, 2])
+        self.assertEqual([row[:n, 0].tolist() for row, n in zip(batch["ev_meta"], batch["ev_lengths"])],
+                         [[1], [], [1, 2], [1, 3], [1, 4], [2], [3], [4]])
+        self.assertEqual(batch["event_counts"].count_nonzero(dim=1).tolist(), [1, 0, 2, 2, 2, 1, 1, 1])
+        group["RootEventCursor"] += 1
+        with self.assertRaisesRegex(ValueError, "future"):
+            pack()
+        group["RootEventCursor"] -= 1
+        group["Candidates"][1]["DeltaEvents"][0]["Turn"] = 2
+        with self.assertRaisesRegex(ValueError, "future"):
+            pack()
+
     def test_blend_v5_v63_scale_matching(self):
         game = self.game()
         group = game["SiblingGroups"][0]
@@ -163,12 +193,14 @@ class DeltaFineTuningTest(unittest.TestCase):
             with self.subTest(weight=invalid), self.assertRaisesRegex(ValueError, "Invalid GroupWeight"):
                 list(trainer.delta_groups(game, args))
 
-    def run_delta_ft(self, mixed):
+    def run_delta_ft(self, mixed, deck=False):
         config = trainer.AutoConfig(sem_dim=8, emb_dim=8, d_model=16, n_heads=2, ffn_dim=32,
                                     history_layers=1, state_layers=1, policy_hidden=16, value_hidden=16,
-                                    dropout=0, value_dropout=0, use_delta_head=True)
+                                    dropout=0, value_dropout=0, use_delta_head=True, use_deck_context=deck,
+                                    history_mode="none" if deck else "full", public_history="recent" if deck else "counts")
         torch.manual_seed(17)
-        initial = trainer.AutoStoneNet(1, config)
+        vocab = {"test": 1} if deck else {}
+        initial = trainer.AutoStoneNet(len(vocab) + 1, config)
         trajectory_calls = []
         trajectory_losses = trainer.delta_trajectory_losses
         shuffle = trainer.random.Random.shuffle
@@ -191,8 +223,14 @@ class DeltaFineTuningTest(unittest.TestCase):
             ckpt, data, real, out = (root / name for name in ("init.pt", "srb.jsonl", "real", "out"))
             n_train = 32 if mixed else 1
             train_seeds = [seed for seed in range(1, 100) if seed % 10][:n_train]
-            write_games(data, [self.game(seed) for seed in train_seeds + [100]])
-            trainer.save_checkpoint(ckpt, initial, {})
+            games = [self.game(seed) for seed in train_seeds + [100]]
+            if deck:
+                for game in games:
+                    game.update(Seat=2, Primary="other", Opponent="mine")
+                plan = dict(Decks=[dict(Label="mine", Code="AAECAQEBAgAA")])
+                (root / "plan.json").write_text(json.dumps(plan))
+            write_games(data, games)
+            trainer.save_checkpoint(ckpt, initial, vocab)
             argv = ["train_autostone.py", "delta-ft", "--init", str(ckpt), "--out", str(out),
                     "--device", "cpu", "--epochs", "1", "--batch-games", "1", "--batch-groups", "32",
                     "--delta-teacher", "v5_rollout", "--delta-w-vf", "0", "--data", str(data)]
@@ -227,6 +265,10 @@ class DeltaFineTuningTest(unittest.TestCase):
 
     def test_delta_ft_rollout_only(self):
         self.run_delta_ft(mixed=False)
+
+    def test_delta_ft_uses_plan_beside_sibling_file(self):
+        with patch("deck_pool._catalog", return_value=({1: "MAGE"}, {2: "test"}, {})):
+            self.run_delta_ft(mixed=False, deck=True)
 
     def test_delta_ft_rollout_and_aux_trajectory(self):
         self.run_delta_ft(mixed=True)

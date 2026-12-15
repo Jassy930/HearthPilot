@@ -1356,6 +1356,10 @@ def outcome(game, seat):
     return 0.5 if game["Winner"] == 0 else float(game["Winner"] == seat)
 
 
+def starting_cards(game, seat, decks):
+    return decks[game["Primary" if seat == game["Seat"] else "Opponent"]]
+
+
 def matchup_keys(game, seat, sample):
     decks = (game["Primary"], game["Opponent"])
     if game["Seat"] != seat:
@@ -1453,7 +1457,7 @@ def encode_trajectory(game, vocab, args, offsets=None, privileged=False, config=
                 raise ValueError(f"Invalid EventCursor in seed {game['Seed']}, seat {seat}")
             state = encode_state(sample, vocab, actions=kind == 0, privileged=privileged, config=config)
             if config.use_deck_context:
-                state["start_cards"] = args.decks[game["Primary" if seat == game["Seat"] else "Opponent"]]
+                state["start_cards"] = starting_cards(game, seat, args.decks)
             if kind == 1 and config.mask_eot_dead_features:
                 state = mask_eot_dead_features_row(state, version=config.eot_mask_version, strip_ids=eot_strip_ids)
             elif kind != 1 and (global_strip_ids or config.eot_mask_version == 3):
@@ -2919,6 +2923,7 @@ class DeltaGroup(NamedTuple):
     cursor: int
     candidates: list
     weight: float = 1.0
+    start_cards: tuple | None = None
 
 
 class DeltaGame(NamedTuple):
@@ -2972,7 +2977,8 @@ def delta_groups(game, args, *, teacher=None):
         candidates = [(cand["EotState"], cand["DeltaEvents"], score) for cand, score in scores if score is not None]
         if len(candidates) >= 2:
             root = group["RootState"]
-            sibling = DeltaGroup(root, events, cursor, candidates, weight=group_weight)
+            cards = starting_cards(game, seat, args.decks) if getattr(args, "decks", None) is not None else None
+            sibling = DeltaGroup(root, events, cursor, candidates, weight=group_weight, start_cards=cards)
             if normalize:
                 key = seat, group.get("Turn", root.get("Turn", 0))
                 valid_groups.append((key, sibling))
@@ -3008,21 +3014,45 @@ def pack_delta_groups(groups, vocab, device, config):
     teacher, offsets, indices = [], [0], []
     width = min(256, config.max_events)
     global_strip_ids, eot_strip_ids = eot_mask_tag_ids(vocab, config)
-    for root_index, (root, events, cursor, siblings, _) in enumerate(groups):
-        prefix = events[max(0, cursor - width):cursor]
+
+    def history(row, state, events, cards):
+        if not config.use_deck_context:
+            return encode_events(events[-width:], vocab)
+        if not cards:
+            raise ValueError("Multi-deck sibling groups require the acting player's starting deck")
+        if config.public_history != "counts":
+            from multideck import public_kind
+            if any(e["Turn"] > state["Turn"] and public_kind(e["EventType"]) for e in events):
+                raise ValueError("Sibling history contains a future public event")
+        row["start_cards"] = cards
+        return encode_events(events, vocab)
+
+    for root_index, group in enumerate(groups):
+        root = group.root_state
+        # 公开事件要先过滤再取窗口，私有事件不能挤掉较早的公开动作。
+        start = 0 if config.use_deck_context else max(0, group.cursor - width)
+        prefix = group.events[start:group.cursor]
         root_row = encode_state({"State": root}, vocab, actions=False, config=config)
         roots.append(strip_global_dead_tags_row(root_row, global_strip_ids, version=config.eot_mask_version))
-        root_histories.append(encode_events(prefix, vocab))
-        for state, delta, score in siblings:
+        root_histories.append(history(roots[-1], root, prefix, group.start_cards))
+        for state, delta, score in group.candidates:
             row = encode_state({"State": state}, vocab, actions=False, config=config)
             if config.mask_eot_dead_features:
                 row = mask_eot_dead_features_row(row, version=config.eot_mask_version, strip_ids=eot_strip_ids)
             candidates.append(row)
-            eot_histories.append(encode_events((prefix + delta)[-width:], vocab))
+            eot_histories.append(history(row, state, prefix + delta, group.start_cards))
             teacher.append(score)
             indices.append(root_index)
         offsets.append(len(teacher))
-    batch = pack_states(roots + candidates, device, config=config) | pack_history(root_histories + eot_histories, device)
+    rows = roots + candidates
+    batch = pack_states(rows, device, config=config)
+    histories = pack_history(root_histories + eot_histories, device)
+    if config.use_deck_context:
+        from multideck import add_context
+        add_context((batch, histories, torch.arange(len(rows), device=device), histories["ev_lengths"]), rows,
+                    public_history=config.public_history)
+    else:
+        batch.update(histories)
     return batch, offsets, torch.as_tensor(indices, device=device), torch.as_tensor(teacher, device=device, dtype=torch.float32)
 
 
@@ -3205,6 +3235,10 @@ def train_delta_ft(args):
             model.value_head.requires_grad_(True)
     optimizer = online_optimizer(model, args.lr)
     train_index, val_index = index_delta_games(args.data, args)
+    if model.config.use_deck_context:
+        from multideck import load_decks
+        directories = dict.fromkeys(row.path.parent for group in (train_index, val_index) for row in group)
+        args.decks = load_decks(directories, vocab)
     total_train_groups = sum(entry.n_groups for entry in train_index)
     total_val_groups = sum(entry.n_groups for entry in val_index)
     if not train_index or not val_index:
