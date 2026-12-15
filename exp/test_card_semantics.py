@@ -1,12 +1,16 @@
+from collections import Counter
 import json
 import sys
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 import torch
 
 import card_semantics as cards
-from export_native_policy import export
+from deck_pool import Deck
+from export_native_policy import export, prepared_inputs
+from multideck import deck_tokens
 from test_distill_resume import tiny
 from test_train_distill import VOCAB, game
 from test_v4 import DECKS
@@ -125,3 +129,118 @@ def test_public_card_training_resume_and_export(tmp_path, monkeypatch, catalog, 
     updated, _ = auto.load_checkpoint(fit("next", "--from-collector", "--seed", "43"), "cpu")
     assert updated.config == model.config and torch.equal(updated.sem_emb, model.sem_emb)
     assert not torch.equal(updated.pol_head2.weight, model.pol_head2.weight)
+
+
+def initial_student(mode):
+    cfg = tiny(5, 42, True, action_head="flat", public_history="public_counts").config
+    torch.manual_seed(42)
+    model = auto.AutoStoneNet(5, cfg).eval()
+    model.sem_emb[1:].normal_(std=cfg.sem_dim ** -.5)
+    if mode:
+        cards.initialize_cards(model, VOCAB, mode, 42)
+    return model
+
+
+@pytest.mark.parametrize("mode", auto.CARD_INITS)
+def test_missing_cards_have_distinct_ids_and_public_features(tmp_path, catalog, mode):
+    catalog["cards"].extend([dict(id="x", text="Draw 2 cards", tags=[[48, 1]]),
+                             dict(id="y", text="Heal", tags=[[48, 4]]),
+                             dict(id="z", text="", tags=[[48, 0]])])
+    cards.CATALOG.write_text(json.dumps(catalog))
+    source, out = tmp_path / "student.pt", tmp_path / "extended.pt"
+    original = initial_student(mode)
+    with torch.no_grad():
+        original.card_delta.weight[2].fill_(.37)
+    auto.save_checkpoint(source, original, VOCAB, epoch=2)
+    rng = torch.get_rng_state()
+    with patch("build_v82_embeddings.urlopen", side_effect=AssertionError("unexpected network")):
+        report = cards.extend_checkpoint(source, out)
+    assert torch.equal(rng, torch.get_rng_state())
+    assert report["added"] == 4 and report["random_only"] == int(mode == "lexical")
+    model, vocab = auto.load_checkpoint(out, "cpu")
+    model.eval()
+    assert torch.load(out, weights_only=True)["epoch"] == 2
+    assert vocab == VOCAB | {"other": 5, "x": 6, "y": 7, "z": 8}
+    assert model.config.card_source == "example/build/bag-v1/append-v1/4"
+    assert model.sem_emb[5:].unique(dim=0).size(0) == 4
+    assert model.card_delta.weight[5:].count_nonzero() == 0
+    for k, before in original.state_dict().items():
+        after = model.state_dict()[k]
+        assert torch.equal(before, after[:5] if k in ("sem_emb", "card_delta.weight") else after), k
+
+    sample = game()
+    step = sample["Steps"][0]
+
+    def batch(ids, decks=DECKS):
+        args = SimpleNamespace(in_turn_vf_weight=.25, turn0_weight=1.5, decks=decks)
+        return auto.trajectory_batch([sample], ids, "cpu", args, config=model.config)[0][0]
+
+    baseline = batch(VOCAB)
+    torch.testing.assert_close(model(baseline), original(baseline), rtol=0, atol=0)
+    play = step["Actions"][0]
+    step["Actions"] = [dict(play, SourceTokenIdx=-1, SourceCardId=k) for k in ("x", "y")]
+    assert prepared_inputs(batch(VOCAB), "public_counts")[0]["duplicate_counts"][0].tolist() == [2, 2]
+    inputs = batch(vocab)
+    assert prepared_inputs(inputs, "public_counts")[0]["duplicate_counts"][0].tolist() == [1, 1]
+    logits = model(inputs)["policy_logits"][0]
+    assert torch.isfinite(logits).all() and logits[0] != logits[1]
+    # 对调两张新卡的公开特征，固定文档频率、旧词典、随机身份码和所有其余输入。
+    x, y = catalog["cards"][-3:-1]
+    field = "text" if mode == "lexical" else "tags"
+    x[field], y[field] = y[field], x[field]
+    cards.CATALOG.write_text(json.dumps(catalog))
+    other = tmp_path / "swapped.pt"
+    cards.extend_checkpoint(source, other)
+    swapped, _ = auto.load_checkpoint(other, "cpu")
+    assert torch.equal(model.sem_emb[:6], swapped.sem_emb[:6]) and torch.equal(model.sem_emb[8], swapped.sem_emb[8])
+    assert not torch.equal(logits, swapped.eval()(inputs)["policy_logits"][0])
+    deck = Deck(2, "MAGE", Counter(a=1, x=1, y=1), Counter({("x", "y"): 1}), Counter({("a", "z"): 1}))
+    with pytest.raises(KeyError):
+        deck_tokens(deck, VOCAB)
+    decks = {"mine": deck_tokens(deck, vocab)}
+    step["State"]["OwnDeck"] = [dict(Id="x", Count=1), dict(Id="z", Count=2)]
+    step["State"]["Tokens"][0].update(CompIds=["y", "z"], CompRoles=[1, 2])
+    expanded = batch(vocab, decks)
+    assert expanded["start_cards"][0].tolist() == [[1, 1, 0, 1], [6, 1, 0, 1], [7, 1, 6, 2], [8, 1, 1, 3]]
+    assert expanded["deck"][0].tolist() == [6, 8]
+    assert expanded["tok_comp_ids"][0, 0].tolist() == [7, 8, 0, 0, 0, 0]
+    model(expanded)["policy_logits"][0, 0].backward()
+    assert model.card_delta.weight.grad[6:].abs().sum(1).gt(0).all()
+
+    shard = tmp_path / "rollout-0.jsonl"
+    sample["Steps"] *= 8
+    shard.write_text(json.dumps(sample))
+    with patch("export_native_policy.load_decks", return_value=decks):
+        export(out, shard, tmp_path, device="cpu", prepared=True, expect_card_init=mode)
+    info = {"vocab.json": "", "prepared": ""}
+    torch.jit.load(str(tmp_path / "policy.pt"), _extra_files=info)
+    meta = json.loads(info["vocab.json"])
+    assert info["prepared"] == b"flat_v1 public_counts"
+    assert meta["vocab"] == vocab and meta["card_source"] == report["card_source"]
+    with pytest.raises(ValueError, match="already covers"):
+        cards.extend_checkpoint(out, tmp_path / "again.pt")
+
+
+def test_extension_rejects_incompatible_sources_without_overwrite(tmp_path, catalog):
+    original, out = tmp_path / "student.pt", tmp_path / "extra.pt"
+    for student, extra, message in [(initial_student(None), {}, "stats or lexical"),
+                                    (initial_student("stats"), {"optimizer": {}}, "final student"),
+                                    (initial_student("lexical"), {"unknown_card_id_start": 3}, "final student")]:
+        auto.save_checkpoint(original, student, VOCAB, **extra)
+        with pytest.raises(ValueError, match=message):
+            cards.extend_checkpoint(original, out)
+    model = initial_student("lexical")
+    auto.save_checkpoint(original, model, VOCAB)
+    with pytest.raises(FileExistsError):
+        cards.extend_checkpoint(original, original)
+    loaded, stored = auto.load_checkpoint(original, "cpu")
+    assert stored == VOCAB
+    torch.testing.assert_close(model.state_dict(), loaded.state_dict(), rtol=0, atol=0)
+    cards.CATALOG.write_text(json.dumps(dict(catalog, meta="different-build")))
+    with pytest.raises(ValueError, match="source differs"):
+        cards.extend_checkpoint(original, out)
+    catalog["cards"][0]["text"] = "Spell"
+    cards.CATALOG.write_text(json.dumps(catalog))
+    with pytest.raises(ValueError, match="fixed public card vectors"):
+        cards.extend_checkpoint(original, out)
+    assert not out.exists()
