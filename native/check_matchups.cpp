@@ -66,6 +66,24 @@ static void training(element game) {
             for (element t : tokens) {
                 require(t["CardId"].is_string() && t["Zone"].is_uint64() && t["Slot"].is_int64(), "Invalid token");
                 features(t["Attrs"], 44);
+                auto zone = t["Zone"].get_uint64().value();
+                if (zone == 6 || zone == 7) {
+                    string_view id = t["CardId"].get_string().value();
+                    bool pair = id == "BE_EVENT_103e";
+                    if (pair || id == "TLC_435e" || id == "TLC_442e" || id == "TLC_900e") {
+                        auto visible = [&](double x) {
+                            if (x == 0) return true;
+                            for (element h : tokens)
+                                if (h["Zone"].get_uint64().value() == 3 &&
+                                    abs(log1p(1. + h["Slot"].get_uint64().value()) - x) <= 1e-6) return true;
+                            return false;
+                        };
+                        auto attrs = t["Attrs"].get_array().value();
+                        double a = attrs.at(8).get_double().value(), b = attrs.at(9).get_double().value();
+                        require(zone == 6 && visible(a) && (pair ? a <= b && visible(b) : b == 0),
+                                "Invalid private hand binding");
+                    }
+                }
                 auto ids = t["CompIds"], roles = t["CompRoles"];
                 if (!ids.error() || !roles.error()) {
                     auto cards = ids.get_array().value(), kinds = roles.get_array().value();

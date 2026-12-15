@@ -7,6 +7,18 @@ import math
 from pathlib import Path
 
 
+def _check_bindings(tokens):
+    for token in tokens:
+        if token["Zone"] not in (6, 7) or token["CardId"] not in ("BE_EVENT_103e", "TLC_435e", "TLC_442e", "TLC_900e"):
+            continue
+        first, second = token["Attrs"][8:10]
+        slots = [math.log1p(t["Slot"] + 1) for t in tokens if t["Zone"] == 3]
+        pair = token["CardId"] == "BE_EVENT_103e"
+        if (token["Zone"] != 6 or (first > second if pair else second != 0)
+                or any(x and not any(math.isclose(x, s, abs_tol=1e-6) for s in slots) for x in (first, second))):
+            raise ValueError("Invalid private hand binding")
+
+
 def _training_history(game, stats):
     for seat in (1, 2):
         history = game[f"EventsSeat{seat}"]
@@ -29,6 +41,7 @@ def _training_history(game, stats):
             seat = sample["Seat"]
             if sample["State"]["Dense128"][84:89] != [0] * 5:
                 raise ValueError(f"Unmasked hand age in {field} for seed {game['Seed']}")
+            _check_bindings(sample["State"]["Tokens"])
             if field == "Turn0Samples":
                 continue
             history = game[f"EventsSeat{seat}"]
