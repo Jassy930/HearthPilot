@@ -113,6 +113,16 @@ done
 
 维伦同时提供法术倍率和英雄技能倍率，技能治疗与技能伤害都读取原有的 `HERO_POWER_DOUBLE`。法术治疗仍用 `SPELL_HEALING_DOUBLE`。移除按 `TIME_890t` 牌号扣除一层的特判，埃提耶什仅加倍法术。13:10:54–13:11:56 使用同一测试程序集换入修复引擎，48 个场景全部通过。另测 `legacy-spell-damage`、`spell-healing`、`b15-heropowers`、`b14-f4-combat-cards`、`class-heroes`、`imbue`、`lifesteal`、`rewind`、`clone`、`snapshot-schema-ids`、`snapshot`。共 12 组退出码均为 0，标准错误为空。保留既有埃提耶什与维伦叠加、移除的断言。该改动晚于本轮集成包的转译起点，尚无 C++ 对照。
 
+## 2026-12-15 · 艾雅改先手与旧回放首个换牌选项
+
+**来源。** 20:47–20:53，dt、.NET SDK 10.0.402 Release、单核 nice 18、2 GiB，无模型。沿用下节 SoloStone `8f58654` 原始 17 份固定回放、8 个状态和随机数指纹、对应离线池及校验文件。主线 `5ea964a` 导出目录没有这些外部用例，首次直接引用该目录报缺文件。改用此前逐字节核过的独立原件目录，未重录、跳过或更改任何夹具。
+
+**定位。** 20:48:41–53 原版和仅修召唤栈的候选均在 `private-return/reset-31-vs-44-s6.json` 第 0 步报 `replay.legal`。10 份含 `JAIL_504` 的旧回放只有这局由原定先手携带。录制时两个座位的 `FIRST_PLAYER` 均为 1，读取时优先座位一。座位二有五张起手牌，32 个留牌选项，原记录首选索引 20。`d04ae95` 修正当前规则后座位二成为唯一先手，三张牌仅 8 个选项。终局指纹也包含两个标记。
+
+**验证。** 在 `recorded-rules` 加入标准双潜行者，种子 6、开启洗牌、换牌和历史，双方各 30 张 `CS2_182`，分别以 `JAIL_504` 替换任一方、双方或均不替换首张。固定先手一或二，在相同 `offline-standard/2` 池中交替核对当前、旧录制、恢复当前及错误策略拒绝后的四轮开局。20:51:01–26，原版在旧录制应当仍由座位一先手时得到座位二，退出 134。仅对已由 `RecordedRules.Open` 标记的 `Replay370` 且先手切换的情况恢复旧标记，其余仍按当前规则只写唯一先手。
+
+20:51:55–20:53:10，在 `5ea964a` 上仅重编此处改动的引擎，原 `pinned-replays` 17/17 及全部 8 个指纹、`core-reprints` 18/18、`recorded-rules`、`snapshot-schema-ids` 和 `events` 通过。进程组峰值 618,991,616 字节。未改日常采样先手选择或回放校验逻辑，未重编 C++。
+
 ## 2026-12-15 · 按录制版本核对原始 EngineProof 回放
 
 13:16–13:19，dt 上使用 `6ef7646` 的普通版 Release、nice 18、单核、无模型，复现四组退出 134。输入为 [SoloStone 固定版本 8f58654](https://github.com/KeyStarr/SoloStone/tree/8f586547d7b5050a39c3f19c9685c47c98913b07) 的公开 `tests/goldens`、`tests/fixtures`、`tests/transport-invariants/replays`。按 `native/check_proofs.sh` 复制到独立的 fasterstone 目录。两类回放都用 schema 3、random 策略与录制的动作索引。复查 18 局 Core 所在的原文件、17 份回放和三套池的 XML、校验文件，均与上游原件逐字节相同。
