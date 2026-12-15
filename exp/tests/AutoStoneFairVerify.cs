@@ -299,6 +299,9 @@ internal static partial class TurnValueExperiment
         var result = policy.ChooseGumbelSearch(game, choices, 0, new float[choices.Length], false, false);
         Require(result.Visits.Sum() == 16 && targets.SetEquals([1, 2]) && log.Count == 257,
             "Both targets must be searched without mutating the root log.");
+        var expired = policy.ChooseGumbelSearch(game, choices, 0, new float[choices.Length], false, false, deadline: 1);
+        Require(expired.Chosen == -1 && expired.Visits.Sum() == 0 && policy.StoppedForTime && log.Count == 257,
+            "Expired Gumbel search should fall back to the root policy.");
 
         var fork = trace.ForkReplay();
         var own = fork.ForkReplay();

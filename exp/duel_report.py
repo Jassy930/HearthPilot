@@ -71,10 +71,14 @@ def timed_result(record, candidate, budget, turns, decisions):
                 or not math.isfinite(ms) or ms < 0):
             raise ValueError("Invalid decision time")
         previous = turn
+        stopped = sample.get("StoppedForTime", False)
+        if type(stopped) is not bool or (stopped and (not turn or not record.get("ScheduledTurnMs"))):
+            raise ValueError("Invalid search time stop")
         steps += seat == record["Seat"] and turn > 0
         if turn > 0:
             cost = decisions["candidate" if seat == candidate else "baseline"]
             cost["count"] += 1
+            cost["stopped"] += stopped
             cost["ms"] += ms
         elapsed[seat, turn] += ms
         if not timeout and elapsed[seat, turn] > budget:
@@ -119,11 +123,20 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_se
         counts[name] = dict(training_decks=len(known[name]), training_pairs=pairs, pool=len(set(keys.values())))
 
     total, cells, costs = Cell(), defaultdict(Cell), {}
+    scheduled = None
     timed, timeouts, turns, decisions = Cell(), Counter(), defaultdict(list), defaultdict(Counter)
+    timed_cells = defaultdict(Cell)
     for swapped, (role, rows) in enumerate((("candidate", primary), ("baseline", opponent))):
         seen = set()
         ms = steps = 0
         for record in rows:
+            limit = record.get("ScheduledTurnMs", 0)
+            if (type(limit) is not int or limit < 0 or (scheduled is not None and scheduled != limit)
+                    or (limit and turn_budget_ms is not None and limit != turn_budget_ms)):
+                raise ValueError("Mixed or mismatched scheduled turn budgets")
+            scheduled = limit
+            if limit:
+                turn_budget_ms = limit
             seed, seat, winner = record["Seed"], record["Seat"], record["Winner"]
             if (any(type(i) is not int for i in (seed, seat, winner))
                     or seed not in plan or seat not in (1, 2) or (seed, seat) in seen
@@ -148,7 +161,8 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_se
                 late = timed_result(record, candidate, turn_budget_ms, turns, decisions)
                 if late:
                     timeouts["candidate" if late == candidate else "baseline"] += 1
-                timed.add(seed, 3 - late if late else winner, candidate)
+                scored = seed, 3 - late if late else winner, candidate
+                timed.add(*scored)
             cells["seat", str(candidate)].add(*result)
             cells["round", role].add(*result)
             for name, classify in novelty.items():
@@ -165,6 +179,8 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_se
                     cells[name + "_unseen_side", side].add(*result)
             for name, keys in matrices.items():
                 cells[name, keys[a], keys[b]].add(*result)
+                if turn_budget_ms is not None:
+                    timed_cells[name, keys[a], keys[b]].add(*scored)
         if len(seen) != 2 * len(plan):
             raise ValueError(f"Missing duels for {role}: {len(seen)} of {2 * len(plan)}")
         costs[role] = dict(decisions=steps, avg_decision_ms=ms / steps if steps else None)
@@ -177,12 +193,14 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_se
         else:
             table[key] = cell.report()
     if turn_budget_ms is not None:
-        tables["turn_budget"] = dict(ms=turn_budget_ms, total=timed.report())
+        tables["turn_budget"] = dict(ms=turn_budget_ms, mode="scheduled" if scheduled else "posthoc", total=timed.report())
+        for (name, a, b), cell in sorted(timed_cells.items()):
+            tables["turn_budget"].setdefault(name, {}).setdefault(a, {})[b] = cell.report()
         for role, times in turns.items():
             times.sort()
             n = decisions[role]["count"]
             tables["turn_budget"][role] = dict(
-                first_timeouts=timeouts[role], turns=len(times),
+                first_timeouts=timeouts[role], turns=len(times), search_stops=decisions[role]["stopped"],
                 decisions=n, avg_decision_ms=decisions[role]["ms"] / n if n else None,
                 **{f"p{p}_ms": times[math.ceil(len(times) * p / 100) - 1] for p in (50, 95, 99)})
     if by_seed is not None:
@@ -200,12 +218,16 @@ def records(paths):
                 yield json.loads(line)
 
 
-def compare_run(directory, plan, train, decks, current, budget):
+def compare_run(directory, plan, train, decks, current, budget, *, mode=None):
     if read_plan(directory / "plan.json", decks.copy()) != plan:
         raise ValueError("Different evaluation pairs")
     reference = {}
-    analyze(plan, train, decks, records(directory.glob("primary-*.jsonl")),
-            records(directory.glob("opponent-*.jsonl")), budget, by_seed=reference)
+    report = analyze(plan, train, decks, records(directory.glob("primary-*.jsonl")),
+                     records(directory.glob("opponent-*.jsonl")), budget, by_seed=reference)
+    if mode is None and budget is not None:
+        mode = "posthoc"
+    if mode != report.get("turn_budget", {}).get("mode"):
+        raise ValueError("Different search time controls")
     return {key: paired_rates(wins, reference[key]) for key, wins in current.items()}
 
 
@@ -230,7 +252,8 @@ def main():
                      by_seed=current)
     if args.compare_run:
         report["paired_vs"] = args.compare_run.name
-        report["paired"] = compare_run(args.compare_run, plan, train, decks, current, args.turn_budget_ms)
+        clock = report.get("turn_budget", {})
+        report["paired"] = compare_run(args.compare_run, plan, train, decks, current, clock.get("ms"), mode=clock.get("mode"))
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
 

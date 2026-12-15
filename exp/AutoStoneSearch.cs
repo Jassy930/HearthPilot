@@ -937,7 +937,7 @@ internal static partial class TurnValueExperiment
 
         public AutoSearchResult ChooseGumbelSearch(Game game, PlayerTask[] legal, float rootValue, float[] rootLogits,
             bool lethalPlausible, bool recordPolicy, int requiredRoot = -1, Action<AutoTurnCandidate> collect = null,
-            AutoState rootSample = null, bool capturePath = false)
+            AutoState rootSample = null, bool capturePath = false, long deadline = 0)
         {
             search.RequireClockHead(model);
             bool useClock = search.UseClock;
@@ -1068,10 +1068,22 @@ internal static partial class TurnValueExperiment
             };
             int currentPhase = -1;
             int budgetLeft = totalK;
+            long phaseStart = 0;
             Span<int> rolloutNumbers = stackalloc int[2];
             var rootActiveSnapshot = string.IsNullOrEmpty(search.EvDiagLog) ? null : active;
             for (int phase = 0; phase < phases && budgetLeft > 0; phase++)
             {
+                // 限时对战只在阶段之间停。下一轮按上一轮耗时估算，保留同轮候选的完整比较。
+                if (deadline != 0)
+                {
+                    long now = System.Diagnostics.Stopwatch.GetTimestamp();
+                    if (deadline - now <= (phase == 0 ? 0 : now - phaseStart))
+                    {
+                        StoppedForTime = true;
+                        break;
+                    }
+                    phaseStart = now;
+                }
                 currentPhase = phase;
                 bool spendRemaining = phase == phases - 1 || active.Length == 1;
                 int perAction = spendRemaining ? budgetLeft / active.Length

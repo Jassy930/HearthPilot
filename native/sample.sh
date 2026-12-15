@@ -8,6 +8,15 @@ if [[ ${1-} == --population ]]; then
     shift 2
 fi
 compress=
+duel_turn_ms=
+if [[ ${1-} == --turn-budget-ms ]]; then
+    duel_turn_ms=${2-}
+    if [[ ! $duel_turn_ms =~ ^[1-9][0-9]*$ || ${3-} != --duel ]]; then
+        echo "回合时限只用于 --duel，须提供正整数毫秒" >&2
+        exit 2
+    fi
+    shift 2
+fi
 if [[ ${1-} == --zstd ]]; then
     compress=1
     shift
@@ -22,7 +31,7 @@ elif [[ ${1-} != --duel ]] && (( $# >= 5 && $# <= 7 )); then
     shift
 else
     echo "用法：bash native/sample.sh [--population 公开候选.json] [--zstd] POLICY.pt 新目录 TOP 起始种子 种子数 [进程数] [每进程并发]" >&2
-    echo "评测：bash native/sample.sh [--population 公开候选.json] --duel 候选.pt 基线.pt 新目录 TOP 起始种子 种子数 [进程数] [每进程并发] [评测牌池.tsv]" >&2
+    echo "评测：bash native/sample.sh [--population 公开候选.json] [--turn-budget-ms 时限] --duel 候选.pt 基线.pt 新目录 TOP 起始种子 种子数 [进程数] [每进程并发] [评测牌池.tsv]" >&2
     exit 2
 fi
 run=$(realpath -m -- "$1")
@@ -87,6 +96,10 @@ sample() {
     done
     for i in "${!pids[@]}"; do
         wait "${pids[i]}" || { tail "$run/$prefix-$i.log" >&2; return 1; }
+        if [[ -n $duel_turn_ms ]] && ! grep -Fxq "AutoStone scheduled turn budget: $duel_turn_ms ms" "$run/$prefix-$i.log"; then
+            echo "分片 $prefix-$i 没有确认按回合剩余时间调度搜索" >&2
+            return 1
+        fi
         if [[ -n $population ]] && ! grep -Eq '^Public population installed: [1-9][0-9]*$' "$run/$prefix-$i.log"; then
             echo "分片 $prefix-$i 没有确认使用指定公开牌池，请检查客户端版本" >&2
             return 1
@@ -104,6 +117,7 @@ if [[ -n $baseline ]]; then
     start_server "$baseline" "$run/baseline.log"
     other="gpu:127.0.0.1:$port/0"
     duel=(autostone-duel search_mode=gumbel rollout_k=16 lethal_k=64 lethal_ms=0 mull_draws=4 plan_reuse=1)
+    if [[ -n $duel_turn_ms ]]; then duel+=("duel_turn_ms=$duel_turn_ms"); fi
     paired_duel() {
         local run=$1 first=$2 seeds=$3 shards=$4 workers=$5 report
         sample primary "${duel[@]}" model="$model" opp_model="$other"

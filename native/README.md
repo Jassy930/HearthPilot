@@ -269,6 +269,19 @@ run=data/compare-8740000
 native/build/check_matchups "$run/plan.json" --duel "$run"/primary-*.jsonl --swap "$run"/opponent-*.jsonl
 ```
 
+### 相同回合时限
+
+在同一批种子上另开目录，使用 `--turn-budget-ms` 让双方按剩余时间调度，确认每片日志都有相同的时限。保留 Gumbel K16 / K64 作为上限，计时覆盖两方各自的推理、等待与搜索。同座位同回合共享时限，换牌单列为回合 0。根策略得到分数后若已没时间就直接选择，后续每轮用上一阶段耗时预估下一阶段，时间不足时仅用已完成的阶段。已发出的推理和已经开始的阶段不会被中止，仍可能超时。限时模式只用于双模型对战。
+
+```sh
+run=data/timed-8740000
+bash native/sample.sh --turn-budget-ms 500 --duel candidate.pt r12a.pt "$run" 100 8740000 512 12 4
+uv run --active python exp/duel_report.py "$run/plan.json" --training "$batch1/plan.json" "$batch2/plan.json" \
+    --primary "$run"/primary-*.jsonl --opponent "$run"/opponent-*.jsonl --turn-budget-ms 500 > "$run/report.json"
+```
+
+`batch1`、`batch2` 指生成训练数据的两个目录，按实际训练范围给全排表。报告 `total` 是打完整局的结果，`turn_budget.total` 以先超时者判负。后者用 `mode=scheduled` 标记对战时已启用时限的结果，`mode=posthoc` 代表固定搜索完成后再套用时限。职业与流派矩阵按这两种胜负口径分别列出。每方的 `search_stops` 记录提前停止搜索的决策数，`first_timeouts` 统计先超时的局数。不同并发度会改变排队时间，保持进程数和并发数相同。
+
 ### 手动评测一轮
 
 保留 R12a 服务。在采样终端导出候选权重，并在独立端口启动候选服务。使用未参与训练的种子。核对 `paired_seeds` 等于排表种子数、`games` 和 `valid` 均为两倍种子数。看 `seed_wr_ci95` 时每对先后手只算一个独立样本。

@@ -154,6 +154,7 @@ class DuelReportTests(unittest.TestCase):
         self.assertEqual(scores["turn_budget"], {1: 3, 2: 1})
         self.assertEqual(report["total"], self.run_report()["total"])
         clocks = report["turn_budget"]
+        self.assertEqual(clocks["mode"], "posthoc")
         self.assertEqual(clocks["candidate"]["first_timeouts"], 1)
         self.assertEqual(clocks["baseline"]["first_timeouts"], 1)
         self.assertEqual(clocks["baseline"]["p99_ms"], 20)
@@ -164,6 +165,29 @@ class DuelReportTests(unittest.TestCase):
         self.assertEqual(clocks["total"]["draws"], 0)
         self.assertEqual(clocks["total"]["seeds"], 2)
         self.assertNotIn("turn_budget", self.run_report())
+        for row in self.primary + self.swapped:
+            row["ScheduledTurnMs"] = 10
+        self.primary[0]["DecisionTimes"][2]["StoppedForTime"] = True
+        self.swapped[1]["DecisionTimes"][2]["StoppedForTime"] = True
+        scheduled = self.run_report()["turn_budget"]
+        self.assertEqual(scheduled["mode"], "scheduled")
+        self.assertEqual(scheduled["candidate"]["search_stops"], 1)
+        self.assertEqual(scheduled["baseline"]["search_stops"], 1)
+        self.assertEqual(scheduled["total"], clocks["total"])
+        self.assertEqual(scheduled["class_matrix"]["MAGE"]["DRUID"]["wins"], 1)
+        self.assertEqual(scheduled["archetype_matrix"]["B"]["A"]["wins"], 3)
+        with tempfile.TemporaryDirectory() as tmp, patch("duel_report.read_plan", return_value=self.plan):
+            path = Path(tmp)
+            for name, rows in (("primary", self.primary), ("opponent", self.swapped)):
+                (path / f"{name}-0.jsonl").write_text("\n".join(map(json.dumps, rows)))
+            with self.assertRaisesRegex(ValueError, "Different search time controls"):
+                compare_run(path, self.plan, self.train, self.decks, scores, 10, mode="posthoc")
+        with self.assertRaisesRegex(ValueError, "budgets"):
+            analyze(self.plan, self.train, self.decks, self.primary, self.swapped, 9)
+        del self.swapped[-1]["ScheduledTurnMs"]
+        with self.assertRaisesRegex(ValueError, "budgets"):
+            self.run_report()
+        self.swapped[-1]["ScheduledTurnMs"] = 10
         self.swapped[-1]["DecisionTimes"].pop(0)
         with self.assertRaisesRegex(ValueError, "Incomplete"):
             analyze(self.plan, self.train, self.decks, self.primary, self.swapped, 10)
