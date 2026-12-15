@@ -1,0 +1,96 @@
+"""从蒸馏断点提取同预算曲线。分开记录抽查、全量验证和留出，恢复点不重复计数。"""
+
+import argparse
+import json
+import math
+from pathlib import Path
+
+import torch
+
+
+def read_run(path):
+    # 只取与训练进度原子保存的记录，权重与优化器保持文件映射，不构建模型。
+    saved = torch.load(path / "resume.pt", weights_only=True, map_location="cpu", mmap=True)
+    return saved["settings"], saved["history"]
+
+
+def curves(runs):
+    reference = next(iter(runs))
+    baseline = runs[reference][0]
+    budget = ("seed", "batch_games", "epochs", "device", "bf16")
+    comparable = (*budget, "source", "collector")
+    histories, models = {}, {}
+    for name, (settings, history) in runs.items():
+        for key in comparable:
+            if settings[key] != baseline[key]:
+                raise ValueError(f"{name}: different {key}")
+        if settings["student"] == "multideck" and settings.get("public_history") != "public_counts":
+            raise ValueError(f"{name}: expected public_counts")
+        source = settings["source"]
+        if not source.get("mask_hand_age") or source.get("eot") != (True, 3):
+            raise ValueError(f"{name}: expected masked hand ages and EOT v3")
+        steps = [row["step"] for row in history]
+        if not steps or steps[0] != 0 or steps != sorted(set(steps)):
+            raise ValueError(f"{name}: ambiguous checkpoint order")
+        histories[name] = dict(zip(steps, history))
+        # 断点记录了私有路径，报告只保留训练配方和计数。
+        model = {k: v for k, v in settings.items() if k not in (*comparable, "initial_weights")}
+        models[name] = dict(model, params=history[0]["params"], last_step=steps[-1])
+
+    initial = histories[reference][0]
+    split = {k: initial[k] for k in ("train_games", "val_games", "holdout_games")}
+    batch = baseline["batch_games"]
+    per_epoch = math.ceil(split["train_games"] / batch)
+    common = sorted(set.intersection(*(set(h) for h in histories.values())))
+    previous = 0
+    points = []
+    for step in common:
+        epoch = math.ceil(step / per_epoch)
+        start = max(0, (epoch - 1) * per_epoch)
+        full = step % per_epoch == 0
+        scopes = ["val"] if full else ["probe"]
+        if full and split["holdout_games"]:
+            scopes.append("holdout")
+        base = histories[reference][step]
+        n = base.get("search_policy_steps", 0)
+        old_n = histories[reference][previous]["search_policy_steps"] if previous > start else 0
+        if old_n > n:
+            raise ValueError(f"Decreasing number of targets at step {step}")
+        scores = {}
+        for name, history in histories.items():
+            row = history[step]
+            if (row["epoch"] != epoch or any(row[k] != v for k, v in split.items())
+                    or row.get("search_policy_steps") != base.get("search_policy_steps")):
+                raise ValueError(f"{name}: different split or training budget at step {step}")
+            # 每轮重置累计均值。用相邻共同节点的误差总和之差求窗口均值。
+            window = None
+            if n > old_n:
+                total = row["train_policy_kl"] * n
+                past = history[previous]["train_policy_kl"] * old_n if old_n else 0.
+                window = (total - past) / (n - old_n)
+            stats = dict(seconds=row["seconds"], lr=row.get("lr"), window_train_kl=window,
+                         peak_cuda_bytes=row.get("peak_cuda_bytes"))
+            for scope in scopes:
+                stats[scope] = {k.removeprefix(scope + "_"): v for k, v in row.items()
+                                if k.startswith(scope + "_") and k != scope + "_games"}
+                key = scope + "_policy_kl"
+                if row[key] is not None and base[key] is not None:
+                    stats[scope]["delta_policy_kl"] = row[key] - base[key]
+            scores[name] = stats
+        seen = max(0, epoch - 1) * split["train_games"] + min(split["train_games"], (step - start) * batch)
+        points.append(dict(step=step, epoch=epoch, games_seen=seen, window_targets=n - old_n,
+                           probe_games=0 if full else min(128, split["val_games"]), models=scores))
+        previous = step
+    return dict(reference=reference, **split, **{k: baseline[k] for k in budget}, models=models, points=points)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--run", action="append", required=True, help="NAME=DIR，目录包含 resume.pt，首组为参照")
+    runs = {}
+    for spec in parser.parse_args().run:
+        name, _, directory = spec.partition("=")
+        if not name or not directory or name in runs:
+            parser.error("Expected unique NAME=DIR")
+        runs[name] = read_run(Path(directory))
+    print(json.dumps(curves(runs), indent=2, allow_nan=False))
