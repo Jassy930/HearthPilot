@@ -618,6 +618,17 @@ namespace SabberStoneCore.CardSets
 
 		}
 
+		private static ISimpleTask Menagerie(string enchantment)
+		{
+			// 各种族单独选取，缺少一种时仍要结算后面的种族。
+			ISimpleTask Buff(Race race) => ComplexTask.Create(
+				new IncludeTask(EntityType.MINIONS),
+				new FilterStackTask(SelfCondition.IsRace(race)),
+				new RandomTask(1, EntityType.STACK),
+				new AddEnchantmentTask(enchantment, EntityType.STACK));
+			return ComplexTask.Create(Buff(Race.BEAST), Buff(Race.DRAGON), Buff(Race.MURLOC));
+		}
+
 		private static void Neutral(IDictionary<string, CardDef> cards)
 		{
 			// --------------------------------------- MINION - NEUTRAL
@@ -832,19 +843,7 @@ namespace SabberStoneCore.CardSets
 			// --------------------------------------------------------
 			cards.Add("KAR_095", new CardDef(new Power
 			{
-				PowerTask = ComplexTask.Create(
-					new IncludeTask(EntityType.MINIONS),
-					new FilterStackTask(SelfCondition.IsRace(Race.BEAST)),
-					new RandomTask(1, EntityType.STACK),
-					new AddEnchantmentTask("KAR_095e", EntityType.STACK),
-					new IncludeTask(EntityType.MINIONS),
-					new FilterStackTask(SelfCondition.IsRace(Race.DRAGON)),
-					new RandomTask(1, EntityType.STACK),
-					new AddEnchantmentTask("KAR_095e", EntityType.STACK),
-					new IncludeTask(EntityType.MINIONS),
-					new FilterStackTask(SelfCondition.IsRace(Race.MURLOC)),
-					new RandomTask(1, EntityType.STACK),
-					new AddEnchantmentTask("KAR_095e", EntityType.STACK))
+				PowerTask = Menagerie("KAR_095e")
 			}));
 
 			// --------------------------------------- MINION - NEUTRAL
@@ -919,19 +918,7 @@ namespace SabberStoneCore.CardSets
 			// --------------------------------------------------------
 			cards.Add("KAR_702", new CardDef(new Power
 			{
-				PowerTask = ComplexTask.Create(
-					new IncludeTask(EntityType.MINIONS),
-					new FilterStackTask(SelfCondition.IsRace(Race.BEAST)),
-					new RandomTask(1, EntityType.STACK),
-					new AddEnchantmentTask("KAR_702e", EntityType.STACK),
-					new IncludeTask(EntityType.MINIONS),
-					new FilterStackTask(SelfCondition.IsRace(Race.DRAGON)),
-					new RandomTask(1, EntityType.STACK),
-					new AddEnchantmentTask("KAR_702e", EntityType.STACK),
-					new IncludeTask(EntityType.MINIONS),
-					new FilterStackTask(SelfCondition.IsRace(Race.MURLOC)),
-					new RandomTask(1, EntityType.STACK),
-					new AddEnchantmentTask("KAR_702e", EntityType.STACK))
+				PowerTask = Menagerie("KAR_702e")
 			}));
 
 			// --------------------------------------- MINION - NEUTRAL
