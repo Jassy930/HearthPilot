@@ -14,7 +14,7 @@ import train_autostone as auto
 import train_distill as distill
 
 
-VARIANTS = [dict(action_head="flat"), dict(action_head="hierarchical")]
+VARIANTS = [dict(action_head="flat"), dict(action_head="hierarchical"), dict(resource_encoder="set")]
 DECKS = {"mine": ((1, 1, 0, 1), (2, 2, 0, 1))}
 
 
@@ -123,6 +123,31 @@ def test_actions_are_ordered_masked_and_duplicates_share_mass(head):
         torch.testing.assert_close(logits[0, 1], only[0, 1])
 
 
+@pytest.mark.parametrize("mode", ["set"])
+def test_dynamic_resources_are_an_unordered_visible_multiset(mode):
+    model = tiny(5, 42, True, resource_encoder=mode).eval()
+    batch = inputs_for(game(), model.config)[0]
+
+    def observe(ids, counts):
+        inputs = dict(batch, deck=torch.tensor([ids] * 2, dtype=torch.long),
+                      deck_counts=torch.tensor([counts] * 2, dtype=torch.float32))
+        return model(inputs, return_rep=True)
+
+    empty = observe([], [])
+    assert torch.isfinite(empty["state_rep"]).all()
+    torch.testing.assert_close(empty, observe([0, 1], [4, 0]))
+    initial = observe([1, 2], [1, 2])
+    torch.testing.assert_close(initial, observe([2, 0, 1], [2, 0, 1]))
+    for ids, counts in (([2], [2]), ([1, 2], [2, 2]), ([1, 2, 3], [1, 2, 1]), ([3, 2], [1, 2])):
+        assert not torch.equal(initial["state_rep"], observe(ids, counts)["state_rep"])
+    assert not torch.equal(observe([1], [1])["state_rep"], observe([1], [2])["state_rep"])
+    model.unknown_card_id_start = 3
+    torch.testing.assert_close(initial, observe([1, 2, 3], [1, 2, 7]))
+    initial["policy_logits"][0, 0].backward()
+    for param in model.resources.parameters():
+        assert param.grad is not None and torch.isfinite(param.grad).all() and param.grad.abs().sum() > 0
+
+
 @pytest.mark.parametrize("variant", VARIANTS)
 def test_training_resume_self_update_and_native_export(tmp_path, variant):
     collector = tmp_path / "collector.pt"
@@ -153,21 +178,25 @@ def test_training_resume_self_update_and_native_export(tmp_path, variant):
         fit("bad", "--from-collector", *flags)
     with pytest.raises(ValueError, match="action head"):
         export(final, shard, tmp_path, device="cpu", expect_action_head="v3" if "action_head" in variant else "flat")
+    with pytest.raises(ValueError, match="resource encoder"):
+        export(final, shard, tmp_path, device="cpu", expect_resource_encoder="mean" if "resource_encoder" in variant else "set")
     g = game()
     g["Steps"] *= 8
     shard.write_text(json.dumps(g) + "\n")
     with patch("export_native_policy.load_decks", return_value=DECKS):
         export(final, shard, tmp_path, device="cpu", expect_student="multideck",
-               expect_action_head=model.config.action_head)
+               expect_action_head=model.config.action_head, expect_resource_encoder=model.config.resource_encoder)
     metadata = {"vocab.json": "", "preprocess": ""}
     trace = torch.jit.load(str(tmp_path / "policy.pt"), _extra_files=metadata)
     assert variant.items() <= json.loads(metadata["vocab.json"]).items()
     assert metadata["preprocess"].split()[1] == b"deck_v1"
     model.eval()
-    for width in (0, 1, 6, 79):
+    for width, deck_width in ((0, 0), (1, 1), (6, 2), (79, 4)):
         g = action_game()
         step = g["Steps"][0]
         batch = inputs_for(g, model.config)[0]
+        batch["deck"] = torch.arange(1, deck_width + 1).expand(2, -1)
+        batch["deck_counts"] = torch.ones(2, deck_width)
         for key in ("act_info", "act_ids", "act_flags", "act_mask"):
             batch[key] = batch[key][:, torch.arange(width) % len(step["Actions"])]
         with torch.no_grad(), torch.autocast("cpu", dtype=torch.bfloat16, cache_enabled=False):

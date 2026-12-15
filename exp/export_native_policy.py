@@ -12,8 +12,8 @@ from autostone_gpu_server import prev_turns_prefix_length
 from check_matchups import read_shard
 from multideck import add_context, load_decks
 from train_autostone import (
-    ACTION_HEADS, add_hand_age_option, clock_metrics_from_logits, encode_events, encode_state, eot_mask_tag_ids,
-    load_checkpoint, pack_history, pack_states,
+    ACTION_HEADS, RESOURCE_ENCODERS, add_hand_age_option, clock_metrics_from_logits,
+    encode_events, encode_state, eot_mask_tag_ids, load_checkpoint, pack_history, pack_states,
 )
 
 
@@ -65,12 +65,14 @@ class Policy(torch.nn.Module):
 
 @torch.no_grad()
 def export(checkpoint, rollout, out, *, device="cuda", expect_student=None, mask_hand_age=False,
-           expect_action_head=None):
+           expect_action_head=None, expect_resource_encoder=None):
     model, vocab = load_checkpoint(checkpoint, device, mask_hand_age=mask_hand_age)
     model.eval().requires_grad_(False)
     cfg = model.config
     if expect_action_head is not None and cfg.action_head != expect_action_head:
         raise ValueError(f"Expected action head {expect_action_head}, got {cfg.action_head}")
+    if expect_resource_encoder is not None and cfg.resource_encoder != expect_resource_encoder:
+        raise ValueError(f"Expected resource encoder {expect_resource_encoder}, got {cfg.resource_encoder}")
     if expect_student is not None:
         actual = "multideck" if cfg.use_deck_context else "base"
         if actual != expect_student or cfg.use_omniscient_critic or cfg.use_delta_head or cfg.history_mode != "none":
@@ -205,6 +207,7 @@ if __name__ == "__main__":
     parser.add_argument("out", type=Path)
     parser.add_argument("--expect-student", choices=("base", "multideck"), help="核对 B/C 学生类型后再导出")
     parser.add_argument("--expect-action-head", choices=ACTION_HEADS, help="核对训练检查点的动作头")
+    parser.add_argument("--expect-resource-encoder", choices=RESOURCE_ENCODERS, help="核对剩余牌库编码方式")
     args = parser.parse_args()
     export(args.checkpoint, args.rollout, args.out, expect_student=args.expect_student, mask_hand_age=args.mask_hand_age,
-           expect_action_head=args.expect_action_head)
+           expect_action_head=args.expect_action_head, expect_resource_encoder=args.expect_resource_encoder)
