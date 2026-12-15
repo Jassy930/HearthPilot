@@ -109,6 +109,74 @@ internal static partial class TurnValueExperiment
         }
     }
 
+    private static void VerifyOwnDeckProxies()
+    {
+        foreach (int seat in new[] { 1, 2 })
+        foreach (string source in new[] { "JAIL_734", "TIME_701", "CATA_591", "TLC_451", "TIME_432" })
+        {
+            var list = Enumerable.Repeat("CS2_182", 30).ToArray();
+            list[10] = "CS2_231";
+            list[11] = "CS2_200";
+            var game = FairFixture(own: list, seed: 41);
+            var trace = FairTrace(game);
+            if (seat == 2) FairMove(game, trace, t => t is EndTurnTask);
+            var owner = game.CurrentPlayer;
+            owner.BaseMana = 10;
+            var marked = (Minion)owner.DeckZone.Single(c => c.Card.Id == "CS2_200");
+            Generic.AddEnchantmentBlock(game, Cards.FromId("EDR_100t5e"), owner.Hero, marked);
+            marked.Cost = 4;
+            marked.AttackDamage = 9;
+            marked.HasTaunt = true;
+            var play = Add(owner, source, Zone.HAND);
+            FairMove(game, trace, t => t.Source == play);
+            if (source == "CATA_591")
+            {
+                FairMove(game, trace, t => t is EndTurnTask);
+                FairMove(game, trace, t => t is EndTurnTask);
+            }
+            var state = FairChoiceTemplate(Game.LoadSnapshot(game.SaveSnapshot()), seat, trace).Instantiate(5);
+            var world = state.FingerprintGame;
+            var picks = AutoSearchTasks(state).OfType<ChooseTask>().ToArray();
+            var offered = picks.Select(t => world.IdEntityDic[t.Choices.Single()]).ToArray();
+            var bindings = offered.Select(c => c[DiscoverRealRules.BoundEntity]).ToArray();
+            Require(bindings.Distinct().Count() == 3 && picks.Length == 3, "Missing distinct proxy bindings: " + source);
+            foreach (var task in picks)
+            {
+                var offer = world.IdEntityDic[task.Choices.Single()];
+                int bound = offer[DiscoverRealRules.BoundEntity];
+                var branch = state.ApplyLegal(BotAction.From(task));
+                var after = branch.FingerprintGame;
+                var actor = after.CurrentPlayer;
+                var picked = actor.HandZone.Last();
+                bool copy = source == "TIME_432";
+                bool destroy = source == "CATA_591";
+                Require((copy ? picked.Id != bound : picked.Id == bound) && picked.Card.Id == offer.Card.Id && !DarkGifts.Has(picked) &&
+                    actor.DeckZone.Count == owner.DeckZone.Count - (copy ? 0 : destroy ? 3 : 1),
+                    "Wrong simulated draw, copy or hidden gift: " + source);
+                if (picked.Card.Id == marked.Card.Id)
+                {
+                    var live = game.CloneExact();
+                    Apply(live, ChooseTask.Pick(live.CurrentPlayer, offer.Id));
+                    Require(DarkGifts.Has(live.CurrentPlayer.HandZone.Last()), "Lost the original gift: " + source);
+                    Require(picked is Minion { AttackDamage: 9, HasTaunt: true } && picked.Cost == (destroy ? 1 : 4),
+                        "Displayed stats or discount lost: " + source);
+                }
+                if (copy) Require(actor.Choice?.Choices.All(id => after.IdEntityDic[id] is Unknown) == true &&
+                    AutoSearchTasks(branch).Length == 0, "Fate guessed a future enemy offer.");
+                var rejected = bindings.Where(id => id != bound).Order().ToArray();
+                if (destroy) Require(rejected.All(id => after.IdEntityDic[id].Zone == actor.GraveyardZone),
+                    "Geddon destroyed the wrong cards.");
+                if (source == "TIME_701") Require(actor.DeckZone.Take(2).Select(c => c.Id).Order().SequenceEqual(rejected),
+                    "Waveshaping did not bottom the two displayed rejections.");
+                if (source == "TLC_451") Require(TemporaryRules.IsTemporary(picked) &&
+                    branch.ForReplyEndTurn().FingerprintGame.IdEntityDic[picked.Id].Zone.Type != Zone.HAND,
+                    "Cursed Catacombs lost the Temporary boundary.");
+            }
+            Require(DarkGifts.Has(marked) && marked.Zone == owner.DeckZone && owner.Choice.Choices.Count == 3,
+                "Search mutated a live offer: " + source);
+        }
+    }
+
     private static void VerifyCultistMap()
     {
         foreach (int seat in new[] { 1, 2 })
