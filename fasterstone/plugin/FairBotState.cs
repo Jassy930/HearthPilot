@@ -2303,7 +2303,7 @@ public sealed class FairBotState
 #endif
         return reply;
     }
-    private FairBotState WithGame(EngineGame clone)
+    private SortedOwnDeckKnowledge AfterDepartures(EngineGame clone)
     {
         SortedOwnDeckKnowledge known = null;
         if (ownDeckKnowledge.Count != 0)
@@ -2311,7 +2311,7 @@ public sealed class FairBotState
             var next = clone.Player1.PlayerId == owner ? clone.Player1 : clone.Player2;
             var deck = Bot.DeckZone;
 #if ENGINE_SOURCE
-            if (deck.SharesSlots(next.DeckZone)) return WithDeckKnowledge(clone, null);
+            if (deck.SharesSlots(next.DeckZone)) return null;
             for (int i = 0; i < deck.Count; i++)
                 if (deck.ReadSlot(i) is { } card && card is not EngineUnknown)
                     RemoveDepartedCard(next, card.Id, card.Card.Id, ref known);
@@ -2320,8 +2320,59 @@ public sealed class FairBotState
                 if (!(deck[i] is EngineUnknown)) RemoveDepartedCard(next, deck[i].Id, deck[i].Card.Id, ref known);
 #endif
         }
-        return WithDeckKnowledge(clone, known);
+        return known;
     }
+
+#if ENGINE_SOURCE
+    private static Dictionary<int, string> VisibleReturns(EngineController player, PlayerTask task)
+    {
+        if (task is TradeCardTask) return new Dictionary<int, string> { [task.Source.Id] = task.Source.Card.Id };
+        if (task is not ChooseTask || player.Choice == null) return null;
+        Dictionary<int, string> offers = null;
+        foreach (int id in player.Choice.Choices)
+        {
+            var offer = player.Game.IdEntityDic[id];
+            if (offer is not EngineUnknown && offer.Controller == player &&
+                offer.Zone?.Type is EngineZone.HAND or EngineZone.SETASIDE)
+                (offers ??= new Dictionary<int, string>())[id] = offer.Card.Id;
+        }
+        return offers;
+    }
+
+    private SortedOwnDeckKnowledge AfterReturns(EngineController player, long cursor, Dictionary<int, string> offers,
+        int nab, SortedOwnDeckKnowledge known)
+    {
+        var history = player.Game.HistoryFacts;
+        Dictionary<string, int> updated = null;
+        int copy = 0;
+        bool casting = false;
+        string victim = null;
+        for (long i = cursor + 1; i <= history.RecordCount; i++)
+        {
+            var fact = history.RecordAt(i);
+            if (nab != 0 && fact is SpellCastFact cast && cast.EntityId == nab)
+                casting = cast.Outcome == HistoryCastOutcome.Started;
+            if (fact is ResidenceChangedFact { Zone: EngineZone.DECK, Entered: true } move && move.ControllerId == player.Id)
+            {
+                if (offers != null && offers.Remove(move.EntityId, out string card)) Add(move.EntityId, card);
+                else if (casting && copy == 0) copy = move.EntityId;
+            }
+            // JAIL_225 生成新实体，身份只能由公开击杀确认。
+            if (nab != 0 && fact is MinionDiedFact { DefinitionKnown: true } death && death.SourceId == nab)
+                victim = Cards.FromAssetId(death.DbfId).Id;
+        }
+        if (copy != 0 && victim != null) Add(copy, victim);
+        return updated == null ? known : new SortedOwnDeckKnowledge(updated);
+
+        void Add(int id, string definition)
+        {
+            if (!player.Game.IdEntityDic.TryGetValue(id, out var entity) || entity.Zone != player.DeckZone) return;
+            updated ??= new Dictionary<string, int>(known ?? ownDeckKnowledge, StringComparer.Ordinal);
+            updated.TryGetValue(definition, out int count);
+            updated[definition] = count + 1;
+        }
+    }
+#endif
 
     private void RemoveDepartedCard(EngineController next, int id, string definition, ref SortedOwnDeckKnowledge known)
     {
@@ -2555,7 +2606,7 @@ public sealed class FairBotState
         using var timing = SearchPhaseTiming.Measure(SearchPhaseTiming.Phase.Apply);
 #if ENGINE_SOURCE
         // CloneForSimulation already retained the candidate and removed its transaction/offer.
-        if (RewindKeep != null && RewindKeep.Equals(action)) return WithGame(game.CloneExact());
+        if (RewindKeep != null && RewindKeep.Equals(action)) return WithDeckKnowledge(game.CloneExact(), null);
         consume = consume && !game._hasLazyChildren && (allowEndTurn || action.Type != PlayerTaskType.END_TURN) && RewindKeep == null && opaqueQuestRewards.Count == 0
             && (game.PowerHistory == null || !game.PowerHistory.CapturesPackets);
         var clone = consume ? game : opaqueQuestRewards.Count != 0 ? game.CloneExact(history: true) :
@@ -2583,6 +2634,9 @@ public sealed class FairBotState
                     break;
             }
         }
+        var offers = deckRoots == null ? null : VisibleReturns(player, task);
+        int nab = deckRoots != null && task is PlayCardTask && task.Source.Card.Id == "JAIL_225" ? task.Source.Id : 0;
+        long cursor = clone.HistoryFacts.RecordCount;
 #else
         task = action.Resolve(player.Options());
 #endif
@@ -2646,7 +2700,11 @@ public sealed class FairBotState
 #if ENGINE_SOURCE
         SabberStoneCore.Actions.DiscoverRealRules.RedactSuspiciousOffers(clone);
 #endif
-        var result = consume ? WithDeckKnowledge(clone, known) : WithGame(clone);
+        if (!consume) known = AfterDepartures(clone);
+#if ENGINE_SOURCE
+        if (offers != null || nab != 0) known = AfterReturns(player, cursor, offers, nab, known);
+#endif
+        var result = WithDeckKnowledge(clone, known);
 #if ENGINE_SOURCE
         if (result.opaqueQuestRewards.Count != 0) {
             // A prior belongs to this hand residence, even if the actor returns or keeps its ID/definition.
