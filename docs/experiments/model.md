@@ -1767,7 +1767,7 @@ done
 | `--v4-size m` | 256 | 8 | 6 | 2 | 1,024 |
 | `--v4-size l` | 384 | 12 | 8 | 3 | 1,536 |
 
-- [训练](../../exp/train_distill.py)只改变随机多牌组学生的主干。动作头、公开历史、实体初值、卡牌初始化、资源和辅助任务仍独立选择。集成线的冷启动快捷方式 `--v4-s` 维持原定义。评估和自更新从检查点读取实际规格，显式指定规模时核对一致性。已有的 `--init-v3` 允许沿用 S，不能直接扩层或改变宽度。
+- [训练](../../exp/train_distill.py)的随机多牌组学生独立选择主干、动作头、公开历史、实体初值、卡牌初始化、资源和辅助任务。集成线的冷启动快捷方式 `--v4-s` 维持原定义。评估和自更新从检查点读取实际规格，显式指定规模时核对一致性。V3 迁移的等价扩层见下节。
 - [初始化](../../exp/train_autostone.py)先在隔离随机流中构造 M/L，再用同一配方、相同种子和词表的 S 覆盖同名同形张量。没有加载教师参数。固定随机码和训练开始前的随机状态相同。层数改变后，训练时每步采样的 dropout 数量可能不同。词法初始化复用同一张原始随机码表。
 - 检查点的五项实际主干尺寸决定规模。M/L 在断点设置、指标、最终权重和 `vocab.json` 中另记 `v4_size`。默认及显式 S 不增加必填字段，可延续旧断点。`arch_version=3` 仍指输入布局。[导出](../../exp/export_native_policy.py)可加 `--expect-v4-size`。S 和 M 的静态缓存末维为 256，L 为 384，启用 `difference` 时各加 5。不同权重和模型之间不交换缓存。
 
@@ -1820,3 +1820,31 @@ python exp/distill_probe.py "${split[@]}" --collector "$collector" --defer-holdo
 2026-12-16 北京时间 02:32，基于上节的训练和曲线工具。CUDA 分配峰值属于单个进程，断点恢复后可能降低。两组共同保存的步数也可能漏掉旧进程峰值。[曲线报告](../../exp/distill_curve.py)在各模型的 `peak_cuda_bytes` 给出该模型所有已保存记录的最大值，单步读数仍保留，未记录则为空。模型设置和各步的规模标记、历次总参数量须一致。没有写入断点的瞬时峰值无法恢复，服务进程的采样显存另计。
 
 [合成用例](../../exp/test_distill_curve.py)在非共同步记录 90，恢复后为 60。汇总得 90，末步仍为 60，参照组无读数；更换任一步的规模或参数量后拒绝汇总。沿用上节 CPU 限制，分支及集成预演各 12 项曲线测试通过。未申请 CUDA。
+
+### V3 迁移先构造 S，再等价扩层到 M
+
+2026-12-16 北京时间 02:38–02:44，源版本 `04da8d9`，包含 `native-sampling@17e08ae`。原 [V3 初始化](../../exp/transfer_v4.py)只复制原公开参数和归一化，新增牌表与动作分支按原规则启动。`--init-v3` 默认行为及显式 `--v4-size s` 不变。`--v4-size m` 在构造同一 S 并执行可选的 `--deck-readout-init` 后，追加 1 个牌表块和 3 个局面块。L 改变宽度，拒绝用该方式初始化。
+
+每个新增 Pre-LN 块将自注意力、交叉注意力和前馈的末投影权重、偏置清零，保留投影前的随机参数，交叉注意力 KV 偏置沿用原迁移的零值。独立 CPU 随机流不改动已有参数、固定语义表、未知号阈值或下一次随机数。等价性限初始评估和关闭 dropout 的前向。若开启 dropout，新增层会消耗额外随机数。与 V3 对比时 D2 仍会平分同描述的合法动作，与对应 S 对比时该规则完全相同。
+
+**参数分组。** 扩层共增加 3,950,080 个参数。按 V3 迁移原规则只找 `.cross` 和牌表等原有前缀，会漏掉三个新增局面块中 2,369,280 个自注意力、前馈及归一化参数。扩层后整块使用 `--branch-lr-scale`。在 11,084 卡词表加零行、无辅助头的空存储图上，query + recent 的倍率组由 2,171,712 增至 6,121,792，flat + public_counts 由 1,853,952 增至 5,804,032，衰减 .01。两者的普通速率组均为 .01 衰减 3,374,087 个、.05 衰减 2,937,859 个，含不参与更新的旧参数。各组互斥且覆盖全部参数。
+
+**同预算命令。** 采用上节的严格索引和盲留出参数。全池实验移除 `--holdout-seeds` 和 `--defer-holdout`。冻结采集器始终为该批的真实来源，学生初始化来自无历史的 V3。若复用已有 S，先核对相同数据、采集器、初始化文件、训练预算和配置。中断后用原命令加 `--resume`，不能把 S 的优化器断点直接当成 M 的恢复点。
+
+```bash
+for size in s m; do
+    python exp/train_distill.py "${split[@]}" --collector "$collector" --defer-holdout \
+        --student multideck --init-v3 "$r12a" --v4-size "$size" --deck-readout-init \
+        --action-head query --public-history recent --no-dropout --branch-lr-scale 10 \
+        --seed 42 --device cuda --bf16 --workers 3 --batch-games 4 --epochs 1 --lr 3e-6 \
+        --save-every 1000 --out "$out/read-$size"
+    python exp/export_native_policy.py "$out/read-$size/final.pt" "$out/example/sample.jsonl" \
+        "$out/read-$size-export" --prepared --mask-hand-age --expect-student multideck \
+        --expect-v4-size "$size" --expect-action-head query --expect-public-history recent
+done
+python exp/distill_curve.py --only-change v4_size --run "s=$out/read-s" --run "m=$out/read-m"
+```
+
+**检查。** dt Ryzen 9 9950X3D 核 23、nice 18、2,000 MiB、禁交换、无 CUDA。[规模、恢复与梯度测试](../../exp/test_v4_size.py)连同原迁移、读出、曲线和数据切分共 62 项通过，6.08 秒、峰值 RSS 997,644 KiB。未选无关的价值微调用例。四卡合成夹具，学生 42、初始 V3 为 44、冻结采集器 43，批量 1、两步、关闭 dropout。恢复后模型与 AdamW 状态同连续完成逐位一致，检查点保留原 V3 统计。切换规模、学习率倍率会拒绝恢复。
+
+另保持正式层数和 16 维缩宽，构造 V3 种子 39，学生种子 42、43、44。两个动作头分别搭配上述历史模式，开启牌表读出。两副合成牌表和六个无重复动作的初始策略、价值与 V3、S 在 CPU FP32 及 BF16 下逐位相等，静态编码和遮罩与 S 一致。以价值和一个动作的 logit 之和作夹具损失，主干 3e−6、分支 3e−5，第一步新增 11 个输出投影的梯度范数为 .03737–.11952，第二步四处新增自注意力 QKV 梯度范数均大于 3.39e−5。种子 42 的两个头更新两步后，BF16 普通及预处理导出在变化后的牌表和动作宽度下逐位通过。耗时 2.70 秒、峰值 RSS 957,652 KiB。未开启牌表读出时，旧初始化的零归一化系数仍会阻断首步牌表内部梯度。未验证 CUDA、正式 R12a 权重、原生服务或实战。
