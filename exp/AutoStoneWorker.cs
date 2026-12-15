@@ -1387,6 +1387,19 @@ internal static partial class TurnValueExperiment
         public int MissedFreeDamageSeat2 { get; private set; }
         public void AddSiblingGroup(AutoSiblingGroup group) => (siblingGroups ??= []).Add(group);
 
+        // 失败路径也可能与提前获胜共用一个根，不能从最终访问次数反推次数。
+        private int failedWorlds, failedActions;
+        private string firstFailure;
+        public void RejectGumbel(int actor, int turn, int root = -1, int depth = -1)
+        {
+            if (root < 0) failedWorlds++;
+            else failedActions++;
+            firstFailure ??= $"actor={actor} turn={turn} cursor={Log(actor).Count} recorded={Steps.Count} root={root} depth={depth}";
+        }
+
+        public string GumbelFailures(int seat, int group) => firstFailure == null ? null :
+            $"GUMBEL_REJECT seed={seed} primary={seat} group={group} worlds={failedWorlds} actions={failedActions} first {firstFailure}";
+
         public void BeforeEndTurn(Game game, List<PlayerTask> tasks, PlayerTask task)
         {
             if (task.PlayerTaskType != PlayerTaskType.END_TURN) return;
@@ -2844,6 +2857,7 @@ internal static partial class TurnValueExperiment
                     temp, lethalMs, otherSearch, trace, group, mullDraws, v63, truncOpp: truncOpp);
                 var (winner, turns) = AutoPlayMatch(run, seed, seat, primary, opponent, trace, learner, other, settings,
                     record: true, recordOther: self);
+                if (trace.GumbelFailures(seat, group) is { } failures) Console.Error.WriteLine(failures);
                 AutoWrite(output, new AutoRolloutGame(seed, seat, group, primary.Label, opponent.Label, winner, turns,
                     trace.Openings, trace.EotSamples.ToArray(), trace.Steps.ToArray(), trace.Log(1).All(), trace.Log(2).All(),
                     trace.SiblingGroups.Count > 0 ? trace.SiblingGroups.ToArray() : null,
@@ -2979,6 +2993,7 @@ internal static partial class TurnValueExperiment
                 errorMessage = $"{error.GetType().Name}: {error.Message}";
                 Console.Error.WriteLine($"seed {seed} seat {seat}: {errorMessage}");
             }
+            if (trace.GumbelFailures(seat, 0) is { } failures) Console.Error.WriteLine(failures);
             var result = new AutoDuelGame(seed, seat, primary.Label, opponent.Label, winner, turns, learner.DecisionCount,
                 AutoLatency(learner.DecisionTicks, learner.DecisionCount), learner.LethalHits, learner.PlanReuseHits,
                 learner.PlanReuseMisses, learner.LethalBoostHits, learner.DecisionTicks,

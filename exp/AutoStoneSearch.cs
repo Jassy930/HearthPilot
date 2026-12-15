@@ -1850,8 +1850,13 @@ internal static partial class TurnValueExperiment
                 }
             }
 
-            FairBotState CreateRoot(int worldSeed) => TryV7Simulation(() =>
-                (template ??= GumbelTemplate(game, actor, trace, explicitOwnDeck)).Instantiate(worldSeed));
+            FairBotState CreateRoot(int worldSeed)
+            {
+                var state = TryV7Simulation(() =>
+                    (template ??= GumbelTemplate(game, actor, trace, explicitOwnDeck)).Instantiate(worldSeed));
+                if (state == null) trace.RejectGumbel(actor, game.Turn);
+                return state;
+            }
 
             AutoEndpointKey EndpointKey(SearchLane lane)
             {
@@ -1991,7 +1996,11 @@ internal static partial class TurnValueExperiment
                     }
                     next = TryV7Simulation(() => consume ? before.ApplyConsumable(move, legalHere, allowEndTurn: !keepBeforeEnd) :
                         legalHere ? before.ApplyLegal(move) : before.Apply(move));
-                    if (next == null) return false;
+                    if (next == null)
+                    {
+                        trace.RejectGumbel(actor, game.Turn, lane.RootIndex, step);
+                        return false;
+                    }
                     if (rerankEv) randomStep = BeamStepIsRandom(rng, deckCount, draws, next.FingerprintGame, actor);
                     lane.Log.After(next.FingerprintGame, actionEvent);
                     if (!consume && capturePlay) capturedPlay = CaptureTwoLayerPlay(gameBefore, actor, move);

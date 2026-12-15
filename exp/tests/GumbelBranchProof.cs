@@ -59,6 +59,22 @@ internal static partial class TurnValueExperiment
                 snapshot.AllRollouts.All(r => r.Lane.Path.Count == 16 && r.Lane.State.HasPendingChoice &&
                     r.Lane.State.CurrentPlayerId == 1 && r.Lane.RecordedScore == 0.625),
                 "A depth-limited branch must record its own value without forcing a turn end.");
+            Require(trace.GumbelFailures(1, 0) == null, "Depth limit counted as simulation rejection.");
+            // 把旧动作交给已移走该牌的副本，两世界都应拒绝，不能改写有效的搜索结果。
+            var missing = game.CloneExact();
+            var owner = missing.CurrentPlayer;
+            owner.SetasideZone.Add(owner.HandZone.Remove(missing.IdEntityDic[tasks[play].Source.Id]));
+            var fork = trace.ForkReplay();
+            var probe = new AutoStoneSeatPolicy(evaluator, 37, 1, null, 0, 0, options, fork, 0, 1);
+            var rejected = probe.ChooseGumbelSearch(missing, tasks, 0, new float[tasks.Length], false, true, requiredRoot: play);
+            string report = fork.GumbelFailures(2, 7);
+            Require(rejected.Visits.Sum() == 0 && report != null &&
+                report.StartsWith("GUMBEL_REJECT seed=37 primary=2 group=7 worlds=0 actions=16 first actor=1 ") &&
+                report.EndsWith($" recorded=0 root={play} depth=0") && trace.GumbelFailures(1, 0) == null,
+                "A rejected path lost its root, seed or seat, or affected its parent.");
+            fork.RejectGumbel(1, missing.Turn);
+            Require(fork.GumbelFailures(2, 7) == report.Replace("worlds=0", "worlds=1"),
+                "World rejections must retain the first action failure.");
             Console.WriteLine("PASS Gumbel depth limit: all 16 live paths evaluated at the pending choice");
         }
         static List<string> Watfin(int seat, bool redact)

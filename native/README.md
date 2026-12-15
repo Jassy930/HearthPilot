@@ -111,6 +111,8 @@ fi
 
 对 `unusual_visits` 中的原局使用 `verify_unusual=1`。程序按上述 K16/K64 口径从访问向量及 Q 分数重新定位待查步骤，逐局报告 `unusual`。同时传入 `verify_unvisited=1` 可以分别核对两类根数，`attempts` 为合计首步次数。原局、牌表、候选池必须与采集时相同。其他搜索预算不适用这项分类。
 
+采集和对战的标准错误流中，`GUMBEL_REJECT` 逐局报告 Gumbel 创建模拟世界或应用动作失败的次数，即使同一根的其他路径已找到赢法。按 `seed`、主座 `primary`、`group` 和对战方向定位。首个失败的 `actor` 是行动座，`cursor` 是该座事件数，`recorded` 是已记录的步骤数，仅在完整双座自博弈时等于待查步下标。动作的 `root` 和 `depth` 从零计，创建世界失败时均为 −1。该日志不进入训练输入，仅统计主搜索的这两个位置。旧包没有此日志，不能根据空日志推断零失败。
+
 ## 在现有训练和评测脚本里使用 C++
 
 Python 训练器、评测脚本、回合样本生成器和顾问桥接程序优先使用 `native/build/cpp/Experiment`。缺少该文件时沿用各脚本原有的 DLL 路径。可以用 `--worker` 显式指定原生程序或托管程序集。旧的 `lab.py`、`meta_driver.py`、`rerank_driver.py` 和 V7 PPO 仍使用参数名 `--dll`，同样支持这两种文件。只有传入 DLL 时才会启动 dotnet。旧的客户端配置若写死了 DLL，请删除 `--worker` 和对应路径，或改成相对于 `backend_cwd` 的原生程序路径。
