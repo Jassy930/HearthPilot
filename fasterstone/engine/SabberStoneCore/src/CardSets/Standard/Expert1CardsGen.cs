@@ -2043,7 +2043,8 @@ namespace SabberStoneCore.CardSets.Standard
 			cards.Add("EX1_350", new CardDef(new Power
 			{
 				Aura = new Aura(AuraType.CONTROLLER,
-					new Effect(GameTag.SPELLPOWER_DOUBLE, EffectOperator.ADD, 1))
+					new Effect(GameTag.SPELLPOWER_DOUBLE, EffectOperator.ADD, 1),
+					new Effect(GameTag.HERO_POWER_DOUBLE, EffectOperator.ADD, 1))
 			}));
 
 			// ---------------------------------------- MINION - PRIEST
