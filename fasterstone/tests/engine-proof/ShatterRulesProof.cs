@@ -177,6 +177,39 @@ internal static class ShatterRulesProof
             && p.GraveyardZone.Any(c => c.Card.Id == "CATA_489t2") && !p.HandZone.Any(c => c.Card.Id == "CATA_489t2"),
             "an observer taking the last slot before the split admits the left half and burns the right");
     }
+    [GroupProof("shatter-burns")]
+    internal static void BurnFacts()
+    {
+        foreach (string id in new[] { "CATA_489", "CATA_134", "CATA_306", "CATA_479", "CATA_820" })
+        foreach (bool second in new[] { false, true })
+        foreach (bool draw in new[] { true, false })
+        foreach (int held in new[] { 9, 8, 10 })
+        {
+            var game = HeraldProof.New(CardClass.MAGE, 31);
+            if (second) End(game);
+            PoolPilotProof.FillHand(game.CurrentPlayer, held);
+            PoolPilotProof.Resume(game, branch =>
+            {
+                var owner = branch.CurrentPlayer;
+                var parent = Entity.FromCard(owner, Cards.FromId(id), zone: draw ? owner.DeckZone : null);
+                if (draw) Generic.Draw(owner, parent); else Generic.AddHandPhase(owner, parent);
+                string expected = held == 9 ? parent.Card.Shatter.SecondHalfId : held == 10 && draw ? id : null;
+                var burn = branch.HistoryFacts.Query.Burns().SingleOrDefault();
+                var burned = owner.GraveyardZone.SingleOrDefault(c => c.Card.Id == expected);
+                string label = $"{id} P{owner.PlayerId} draw={draw} held={held}";
+                Check(expected == null ? burn == null : burned != null && burn?.CardId == burned.Id &&
+                    burn.ControllerId == owner.Id && burn.Turn == branch.Turn && burn.Reason == HistoryBurnReason.FullHand,
+                    label + " public burn fact");
+                branch.PowerHistory.FlushBurnedCards();
+                var shown = branch.PowerHistory.Full.OfType<PowerHistoryMetaData>()
+                    .Where(m => m.Type == MetaDataType.BURNED_CARD).SelectMany(m => m.Info);
+                Check(shown.SequenceEqual(burn == null ? Array.Empty<int>() : new[] { burn.CardId }),
+                    label + " public history and fact agree");
+            });
+        }
+        Console.WriteLine("PASS Shatter burn facts: five families, both seats, draw and grant, eight to ten held");
+    }
+
     private static void Unpinned_OneSlotBurn()
     {
         foreach (string mode in new[] { "overdraw", "draw", "generated" })
