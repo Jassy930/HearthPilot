@@ -306,6 +306,94 @@ def test_cold_start_checks_raw_states_before_network_masking():
         row["State"]["Dense128"][88] = 0
 
 
+def test_cold_start_two_compressed_rounds_and_resume(tmp_path, monkeypatch, zstd):
+    monkeypatch.setattr(random_selfplay, "public_vocab", lambda: VOCAB)
+    monkeypatch.setattr(random_selfplay, "random_model", tiny)
+    monkeypatch.setattr("multideck.load_decks", lambda *_: dict(DECKS, other=DECKS["mine"]))
+    info = dict(vocab=VOCAB, use_deck_context=True, mask_hand_age=True, token_init="both",
+                action_head="flat", public_history="public_counts", history_mode="public")
+
+    def rollout(command):
+        assert {"opp_model=self", "rollout_k=16", "lethal_k=64", "mull_draws=4",
+                "plan_reuse=0", "include_privileged=0"} <= set(command)
+        g = sample(0.)
+        g["Steps"][1].update(Seat=2, EventCursor=0, SearchVisits=[2, 1])
+        for step in g["Steps"]:
+            del step["OppHandIds"], step["OppDeckCounts"]
+        raw.write_text("".join(json.dumps(dict(g, Seed=s, Seat=i, GroupId=0)) + "\n"
+                               for s in (first, first + 1) for i in (1, 2)))
+        return dict(errors=0)
+
+    def fit(out, *options):
+        argv = ["train", "--from-collector", "--student", "multideck", "--collector", str(collector),
+                "--offline-dirs", str(folder), "--data-index", str(index), "--batch-games", "1", "--out", str(out)]
+        monkeypatch.setattr(sys, "argv", argv + list(map(str, options)))
+        distill.main()
+
+    update = distill.update
+
+    def check_prior(model, frozen, *args):
+        assert model is not frozen and not frozen.training and not any(p.requires_grad for p in frozen.parameters())
+        torch.testing.assert_close(frozen.state_dict(), prior.state_dict(), rtol=0, atol=0)
+        return update(model, frozen, *args)
+
+    monkeypatch.setattr(distill, "update", check_prior)
+    example = tmp_path / "shape.jsonl"
+    for first in (10, 20):
+        plan, folder, out = tmp_path / "plan.json", tmp_path / f"round{first}", tmp_path / f"fit{first}"
+        plan.write_text(json.dumps(dict(First=first, Pairs=[[0, 1]] * 2,
+                                        Decks=[dict(Label=k) for k in ("other", "mine")])))
+        raw, collector, index = folder / "rollout-0.jsonl", folder / "collector.pt", folder / "data.pt"
+        start = ["--v4-s"] if first == 10 else ["--init", str(previous / "final.pt")]
+        argv = ["cold", "--plan", str(plan), "--out", str(folder), "--worker", "Experiment", "--full-search",
+                "--native-server", "policy_server", "--multideck-example", str(example), *start]
+        with (patch.object(sys, "argv", argv), patch("export_native_policy.export") as export_policy,
+              patch("autostone_gpu_server.control_rpc", return_value=info), patch("subprocess.Popen") as server,
+              patch.object(auto, "run_worker", side_effect=rollout)):
+            server.return_value.__enter__.return_value.stdout.readline.return_value = "READY 1002"
+            random_selfplay.main()
+        export_policy.assert_called_once_with(collector, example, folder, expect_student="multideck")
+        prior, _ = auto.load_checkpoint(collector, "cpu")
+        if first == 20:
+            torch.testing.assert_close(prior.state_dict(), student.state_dict(), rtol=0, atol=0)
+        example = raw.with_suffix(".jsonl.zst")
+        example.write_bytes(b"".join(map(zstd.compress, raw.read_bytes().splitlines(keepends=True))))
+        raw.rename(folder / "original.jsonl")
+        args = SimpleNamespace(offline_dirs=[folder], holdout_seeds=None, data_index=index, evaluate=False)
+        stats = tiny(5, 42, mask_hand_age=True)
+        prepare_data(args, stats)
+        assert stats.dense_mean[17] == 4 and prior.dense_mean[17] == 0
+        if first == 20:
+            with pytest.raises(ValueError, match="saved with this round"):
+                fit(out, "--collector", old_collector)
+            with pytest.raises(ValueError, match="fresh data index"):
+                fit(out, "--data-index", old_index)
+            with pytest.raises(ValueError, match="Resume requires"):
+                fit(previous, "--resume")
+            fit(out, "--max-updates", 1)
+            # 同路径误换采集器时，samefile 仍通过，断点必须独立校验本轮目标来源。
+            original = collector.rename(folder / "saved.pt")
+            collector.write_bytes(old_collector.read_bytes())
+            with pytest.raises(ValueError, match="Resume requires"):
+                fit(out, "--resume")
+            original.replace(collector)
+            fit(out, "--resume")
+            full = tmp_path / "continuous"
+            fit(full)
+            resumed, direct = (torch.load(p / "resume.pt", weights_only=True) for p in (out, full))
+            for key in ("state_dict", "optimizer", "rng", "train_totals"):
+                torch.testing.assert_close(resumed[key], direct[key], atol=0, rtol=0)
+        else:
+            fit(out)
+        settings, history = read_run(out, final_key="from_collector")
+        assert settings["collector"] == distill_data.file_stamp(collector) and history[-1]["step"] == 2
+        student, _ = auto.load_checkpoint(out / "final.pt", "cpu")
+        assert student.config == prior.config and student.config.mask_hand_age
+        assert torch.equal(student.dense_mean, prior.dense_mean) and not student.dense_mean.count_nonzero()
+        assert not torch.equal(student.pol_head2.weight, prior.pol_head2.weight)
+        previous, old_collector, old_index = out, collector, index
+
+
 def test_parallel_index_chunks_keep_physical_offsets_and_moments(tmp_path, zstd):
     n = distill_data.INDEX_CHUNK
     held = tmp_path / "held.json"

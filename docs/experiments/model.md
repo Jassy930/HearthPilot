@@ -2275,3 +2275,57 @@ python exp/distill_probe.py --offline-dirs "${dirs50[@]}" --data-index "$idx50" 
 ```
 
 跨规模用共同 820 局比较，扩量同时增加样本与更新次数。5 万局内用完整 5,000 局比较，t-flat 包含新增分支的 10 倍学习率。要分离动作结构和倍率，补不带倍率的 flat1，再按前文两次 `--only-change` 校验。中断只按原目录原参数追加 `--resume`。重要方向再补训练种子 43、44，复用相同普通验证和实战种子。以上为待测方案，未运行新模型或实战。
+
+## 2026-12-16 · 无教师 V4-S 的 256 种子自采与接续复核
+
+基于 `2926dd0`，对照集成线 `401969e` 的调用接口。以下为待跑命令。使用 dt 的既有训练环境、同版本原生程序和 Top100，记下实际引擎与 Python 提交。词表只取本地公开卡表及 `Native.cs`、`FairBotState.cs` 定义的全局标记。随机语义码、D1 双项、扁平动作头、公开计数、EOTv3，不加载外来权重、文本向量或教师轨迹。
+
+先用独立随机 V3 跑 4 局 K2，仅给首次导出提供公开输入形状。正式 256 个种子换座共 512 局，双方都由同一个 V4-S 采样，K16、斩杀 K64、换牌 4 次、禁用计划复用和私有标签。默认只做一轮。验证多次接续时将循环种子列表改为 `9380000 9381000`，第二轮增加 512 局。用 Bash 在仓库根目录执行，`runs` 为已分配的输出父目录。
+
+```bash
+set -euo pipefail
+export OMP_NUM_THREADS=1 AUTOSTONE_BENCH_CLIENT_CACHE=1
+bin=$PWD/native/build
+pool=native/hsguru-37.2.2-20261214.tsv
+cold=$(mktemp -d "${runs:?请设置实验输出目录}/cold-v4s.XXXXXX")
+echo "$cold"
+"$bin/matchups" "$pool" 100 9379998 2 > "$cold/shape.json"
+python exp/random_selfplay.py --worker "$bin/cpp/Experiment" --mask-hand-age --workers 2 --seed 41 \
+    --plan "$cold/shape.json" --out "$cold/shape" > "$cold/shape.log" 2>&1
+grep -Fxq 'AutoStone opponent hand age: masked' "$cold/shape.log"
+example=$cold/shape/rollout-0.jsonl
+start=(--v4-s)
+for first in 9380000; do
+    run=$cold/$first
+    "$bin/matchups" "$pool" 100 "$first" 256 > "$run.json"
+    python exp/random_selfplay.py --worker "$bin/cpp/Experiment" --mask-hand-age \
+        --native-server "$bin/policy_server" --full-search --workers 8 --seed 42 "${start[@]}" \
+        --multideck-example "$example" --plan "$run.json" --out "$run" > "$run.log" 2>&1
+    grep -Fxq 'AutoStone opponent hand age: masked' "$run.log"
+    raw=$run/rollout-0.jsonl
+    "$bin/check_matchups_zstd" --pack < "$raw" > "$raw.zst.tmp"
+    "$bin/check_matchups_zstd" "$run/plan.json" "$raw.zst.tmp" > "$run/checked.json"
+    mv "$raw" "$run/original.jsonl"
+    mv "$raw.zst.tmp" "$raw.zst"
+    python exp/decision_probe_privacy.py --offline-dirs "$run" --frozen-plays > "$run/privacy.json"
+    python exp/distill_data.py --offline-dirs "$run" --mask-hand-age --data-index "$run/data.pt" \
+        --export-example "$run/example"
+    data=(--offline-dirs "$run" --data-index "$run/data.pt" --collector "$run/collector.pt" --mask-hand-age --device cuda)
+    train=("${data[@]}" --student multideck --from-collector --out "$run/update" --seed 42 \
+           --epochs 1 --batch-games 4 --lr 3e-4 --bf16 --workers 2 --save-every 50)
+    python exp/train_distill.py "${train[@]}" --max-updates 50
+    python exp/train_distill.py "${train[@]}" --resume
+    python exp/distill_probe.py "${data[@]}" --all --model "next=$run/update/final.pt" \
+        --reference next collector > "$run/fp32.json"
+    start=(--init "$run/update/final.pt")
+    example=$run/example/sample.jsonl
+done
+python exp/export_native_policy.py "$run/update/final.pt" "$example" "$run/serve" --device cuda \
+    --expect-student multideck --expect-v4-size s --expect-action-head flat \
+    --expect-public-history public_counts --expect-aux-task none --expect-card-init none
+```
+
+- **原始输入。** 引擎开局使用新数组，活局清零后只回填时间特征 `temporal[5:12]`。除日志标记外，采集脚本在网络掩码前逐行检查开局、回合末与决策的 `Dense128[84:89]` 全零，两个对手私有标签须缺失或为 null。原片移出训练文件名范围，压缩片每局一帧。普通原生检查核对排表与双方搜索，`privacy.json` 应无违规且无标签决策数等于全部步骤数。没有私有真值，无法据此核验同游标余牌。
+- **目标与恢复。** 采集时的 `policy.pt` 和更新后的 `serve/policy.pt` 分开留存。每轮用本目录 `collector.pt` 复制学生并冻结采集器，保留其归一化，初始均值 0、标准差 1。索引仅复用偏移与切分。严格模式从冻结采集器重算根值和策略，结合记录的访问量与搜索 Q 恢复目标。学生不提供先验。每轮 460 训、52 验、115 步，预热 5 步。在第 50 步中断后仅同轮追加 `--resume`，要省一次启动可将两条训练命令换成一次不带中断选项的调用。跨轮用上轮末步重新采集，新建索引、输出、AdamW 和调度。同轮用路径、大小和修改时间复核采集器及数据来源。保留原文件，这些信息无法识别刻意保留相同时间和大小的覆盖。FP32 只比较同轮普通验证集相对同一搜索目标的 KL，跨轮目标变化，不能据此判定胜率。
+- **蒸馏后换采集器。** 即使词表相同，`--init` 也不能证明没有教师训练史。R12a 词表的多牌组学生另用现有原生导出和 `native/sample.sh --zstd` 自采，把实际导出的训练检查点原样保存为新目录的 `collector.pt` 再接续。该脚本会保留私有审计标签，使用无特权头及无私有辅助任务的学生。禁用旧轮轨迹配新采集器。确需混轮时用离线 ExIt 的 `--offline-pairs` 逐目录绑定原采集器。t-flat 无牌表，不能使用 `--from-collector`。
+- **复核与成本。** 主线先运行 `python -m pytest -q -rs exp/test_distill_scale.py -k cold_start`，需有标准库或已有的 backports.zstd。四卡 16 维合成夹具替代原生采样和导出，覆盖两轮压缩、自更新、错轮及同路径误换采集器、恢复和连续训练逐位比较。实际运行另记形状、原生导出与采集、压缩核查、更新及重载时间。上述旧版 512 局使用随机 V3 采集，耗时不能直接外推到 V4-S。相同普通切分和批量 4 时，8,192、50,000、100,000 局单轮分别为 1,843、11,250、22,500 步。
