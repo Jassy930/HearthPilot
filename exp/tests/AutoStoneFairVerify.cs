@@ -25,6 +25,7 @@ internal static partial class TurnValueExperiment
         FairAzshara();
         FairBoardReturns();
         FairRewind();
+        VerifyRewindBurn(() => FairFixture(CardClass.DEMONHUNTER, seed: 1));
         FairDeckChanges();
         FairCopySpells();
         FairNabSource();
@@ -627,6 +628,10 @@ internal static partial class TurnValueExperiment
             var restored = state.Apply(retry).FingerprintGame;
             var sibling = state.ApplyConsumable(keep).FingerprintGame;
             var repeated = state.ForkForSearch(null).ApplyLegal(retry).FingerprintGame;
+            Require(restored.ReplayedFromHistoryCount.HasValue == !both &&
+                repeated.ReplayedFromHistoryCount == restored.ReplayedFromHistoryCount &&
+                sibling.ReplayedFromHistoryCount == null && game.ReplayedFromHistoryCount == null,
+                "The event cursor must move back only on the branch that restores the baseline.");
             Require(restored.Rewind == null && restored.RewindDisabled && restored.Player1.Choice == null &&
                 restored.Player1.RemainingMana == p.RemainingMana && sibling.Player1.RemainingMana == p.RemainingMana,
                 "A fair rewind must resolve once without replaying a private transaction or paying twice.");

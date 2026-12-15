@@ -9,6 +9,8 @@ namespace SabberStoneCore.Model
     {
         public RewindTransaction Rewind { get; internal set; }
         public bool RewindDisabled { get; private set; }
+        // The restored attempt can reuse fact numbers that both observers have already consumed.
+        [NonSerialized] internal int? ReplayedFromHistoryCount;
         [field: NonSerialized] public Action<string> RewindBoundaryDiagnostic { get; set; }
 
         internal void WarnRewindBoundary(string message)

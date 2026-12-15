@@ -164,6 +164,7 @@ namespace SabberStoneCore.Model.Rewind
 
         internal static void ReplayAttempt(Game game, RewindTransaction transaction)
         {
+            int historyStart = game.HistoryFacts.Count;
             var controller = game.ControllerById(transaction.ControllerId);
             var source = game.IdEntityDic[transaction.SourceId];
             transaction.Used++;
@@ -198,6 +199,7 @@ namespace SabberStoneCore.Model.Rewind
                 : new PlayCardTask(controller, source, target, transaction.ZonePosition, transaction.ChooseOne);
             if ((!transaction.IsHeroPowerActivation && source.Zone != controller.HandZone) || !game.ReplayRewind(replay))
                 throw new InvalidOperationException("Restored Rewind action could not be replayed.");
+            game.ReplayedFromHistoryCount = historyStart;
         }
 
         /// <summary>Effect-only repeat: no payment, source movement, hand-play facts or after-play tail.</summary>

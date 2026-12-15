@@ -1235,6 +1235,9 @@ internal static partial class TurnValueExperiment
         {
             if (action is { EventType: not 0 } pending)
             {
+                // 已看到的事件仍然有效，重来后只从还原点扫描这次新产生的公开爆牌。
+                if (pending.EventType == AutoChoose + 1 && game.ReplayedFromHistoryCount is int start)
+                    burnedHistoryCursor = Math.Min(burnedHistoryCursor, start);
                 var before = pending.Before;
                 var after = AutoStats.Read(Seat(game, seat));
                 Add(new AutoEvent(pending.Turn, pending.Step, pending.EventType, pending.IsOwn,
@@ -1408,7 +1411,11 @@ internal static partial class TurnValueExperiment
             };
             trace.logs[ownSeat] = ownLog.Clone();
             if (oppLog != null) trace.logs[3 - ownSeat] = oppLog.Clone();
-            else trace.logs[3 - ownSeat].SeedHistory(ownLog.FromOtherSeat(), branch.Turn);
+            else
+            {
+                trace.logs[3 - ownSeat].SeedHistory(ownLog.FromOtherSeat(), branch.Turn);
+                trace.logs[3 - ownSeat].MarkHistorySynchronized(branch);
+            }
             return trace;
         }
 

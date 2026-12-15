@@ -848,8 +848,11 @@ namespace SabberStoneCore.Model
         public bool Process(PlayerTask gameTask)
         {
             if (AutonomousTurnRules.IsActive(this) && !(gameTask is ConcedeTask)) return false;
+            var previousReplay = ReplayedFromHistoryCount;
+            ReplayedFromHistoryCount = null;
             bool result = Process(gameTask, preserveHistory: false);
             if (result) AutonomousTurnRules.Run(this);
+            else ReplayedFromHistoryCount = previousReplay;
             return result;
         }
 
