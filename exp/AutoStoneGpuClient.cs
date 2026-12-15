@@ -52,6 +52,7 @@ internal static partial class TurnValueExperiment
         private Dictionary<string, int> vocab;
         private bool hasDeltaHead;
         private bool hasClockHead;
+        private bool deckContext;
         private ThreadLocal<StepCache> stepCaches;
         private int disposed;
 
@@ -164,6 +165,8 @@ internal static partial class TurnValueExperiment
                     $"V8.2 requires dense_dim={AutoDenseDim}, tok_attr_dim={AutoTokAttrDim}, max_comp={AutoMaxComp}.");
             hasDeltaHead = json.RootElement.TryGetProperty("has_delta_head", out var delta) && delta.ValueKind == JsonValueKind.True;
             hasClockHead = json.RootElement.TryGetProperty("has_clock_head", out var clock) && clock.ValueKind == JsonValueKind.True;
+            deckContext = json.RootElement.TryGetProperty("use_deck_context", out var context)
+                && context.ValueKind == JsonValueKind.True;
             var ids = json.RootElement.GetProperty("vocab").Deserialize(WorkerJson.Default.DictionaryStringInt32)
                 ?? throw new InvalidDataException("Missing AutoStone GPU vocabulary.");
             if (Environment.GetEnvironmentVariable("AUTOSTONE_BENCH_CLIENT_CACHE") == "1"
@@ -192,6 +195,32 @@ internal static partial class TurnValueExperiment
         private static int VocabId(Dictionary<string, int> ids, string cardId) =>
             string.IsNullOrEmpty(cardId) ? 0 : ids.GetValueOrDefault(cardId);
 
+        internal int[] StartingCards(ImportedDeck deck)
+        {
+            var ids = Vocabulary();
+            if (!deckContext) return null;
+            if (deck == null) throw new InvalidDataException("deck_v1 requires the acting player's original deck.");
+            var rows = new List<(int Card, int Count, int Owner, int Role)>();
+            foreach (var group in deck.Main.GroupBy(card => card.Id))
+            {
+                if (LocalDecks.IsFabledCompanion(group.Key)) continue;
+                int owner = ids[group.Key], count = group.Count();
+                rows.Add((owner, count, 0, 1));
+                foreach (var child in LocalDecks.FabledBundle(group.Key))
+                    rows.Add((ids[child], count, owner, 2));
+            }
+            foreach (var entry in deck.Sideboards)
+                foreach (var group in entry.Value.GroupBy(id => id))
+                    rows.Add((ids[group.Key], group.Count(), ids[entry.Key], 3));
+            rows.Sort();
+            var cards = new int[rows.Count * 4];
+            for (int i = 0; i < rows.Count; i++)
+                (cards[i * 4], cards[i * 4 + 1], cards[i * 4 + 2], cards[i * 4 + 3]) = rows[i];
+            return cards;
+        }
+
+        private byte Opcode(byte op) => deckContext ? (byte)(0x80 | op) : op;
+
         private static void WriteFloats(BinaryWriter writer, float[] values, int count)
         {
             if (values.Length != count) throw new InvalidDataException($"Expected {count} floats.");
@@ -199,7 +228,7 @@ internal static partial class TurnValueExperiment
             else foreach (float value in values) writer.Write(value);
         }
 
-        private static void WriteStateFields(BinaryWriter w, AutoState state, Dictionary<string, int> ids)
+        private void WriteStateFields(BinaryWriter w, AutoState state, Dictionary<string, int> ids)
         {
             void WriteCounts(CountAtom[] items)
             {
@@ -208,6 +237,16 @@ internal static partial class TurnValueExperiment
                 foreach (var item in items) w.Write((float)item.Count);
             }
 
+            // 缓存和直接请求使用同一段字节，牌表或事件前缀改变时不能复用旧预测。
+            if (deckContext)
+            {
+                var cards = state.StartingCards;
+                if (cards == null || cards.Length == 0 || cards.Length % 4 != 0 || state.EventCounts?.Length != 32)
+                    throw new InvalidDataException("Missing deck_v1 starting cards or public history counts.");
+                w.Write(cards.Length / 4);
+                foreach (int value in cards) w.Write(value);
+                foreach (int value in state.EventCounts) w.Write(value);
+            }
             WriteFloats(w, state.Dense128, AutoDenseDim);
             WriteCounts(state.OwnDeck);
             WriteCounts(state.OppPlayed);
@@ -224,7 +263,7 @@ internal static partial class TurnValueExperiment
                     w.Write((byte)(token.CompRoles is { } roles && i < roles.Length ? roles[i] : 0));
         }
 
-        private static void WriteState(BinaryWriter w, AutoState state, AutoEvent[] events, Dictionary<string, int> ids)
+        private void WriteState(BinaryWriter w, AutoState state, AutoEvent[] events, Dictionary<string, int> ids)
         {
             WriteStateFields(w, state, ids);
             var recent = events.AsSpan(Math.Max(0, events.Length - MaxWireEvents));
@@ -294,7 +333,7 @@ internal static partial class TurnValueExperiment
             var ids = Vocabulary();
             var payload = Request(w =>
             {
-                w.Write((byte)1);
+                w.Write(Opcode(1));
                 w.Write(slot);
                 w.Write((ushort)0);
                 WriteState(w, state, events, ids);
@@ -348,7 +387,7 @@ internal static partial class TurnValueExperiment
                 return EvaluateCachedSteps(rows, ids, stepCaches.Value);
             var payload = Request(w =>
             {
-                w.Write((byte)3);
+                w.Write(Opcode(3));
                 w.Write(slot);
                 w.Write((ushort)rows.Length);
                 foreach (var row in rows)
@@ -422,7 +461,7 @@ internal static partial class TurnValueExperiment
             {
                 var payload = Request(w =>
                 {
-                    w.Write((byte)3);
+                    w.Write(Opcode(3));
                     w.Write(slot);
                     w.Write((ushort)misses.Count);
                     foreach (var miss in misses) w.Write(miss.Key.Bytes.Span);
@@ -569,7 +608,7 @@ internal static partial class TurnValueExperiment
             var ids = Vocabulary();
             var payload = Request(w =>
             {
-                w.Write((byte)2);
+                w.Write(Opcode(2));
                 w.Write(slot);
                 w.Write((ushort)states.Length);
                 for (int i = 0; i < states.Length; i++) WriteState(w, states[i], eventHistories[i], ids);
@@ -579,12 +618,23 @@ internal static partial class TurnValueExperiment
         }
 
         public IReadOnlyList<int> ChooseMulligan(MulliganCard[] offered, bool hasCoin, IReadOnlyList<string> deckCardIds,
-            CardClass ownClass, CardClass oppClass, int seed, int drawsPerMask = 16)
+            CardClass ownClass, CardClass oppClass, int seed, int drawsPerMask = 16) =>
+            ChooseMulligan(offered, hasCoin, deckCardIds, ownClass, oppClass, seed, drawsPerMask, null);
+
+        internal IReadOnlyList<int> ChooseMulligan(MulliganCard[] offered, bool hasCoin, IReadOnlyList<string> deckCardIds,
+            CardClass ownClass, CardClass oppClass, int seed, int drawsPerMask, int[] startingCards)
         {
             if (drawsPerMask < 1) throw new ArgumentOutOfRangeException(nameof(drawsPerMask));
+            var counts = startingCards == null ? null : new int[32];
             return MetaSearchEnsemble.ChooseMulliganWith(null, offered, hasCoin, deckCardIds, ownClass, oppClass, seed,
                 drawsPerMask, mullBonus: null, predictBatch: samples =>
-                    EvaluateValues(Array.ConvertAll(samples, sample => AutoTurn0State(sample, ownClass, oppClass)),
+                    EvaluateValues(Array.ConvertAll(samples, sample =>
+                    {
+                        var state = AutoTurn0State(sample, ownClass, oppClass);
+                        state.StartingCards = startingCards;
+                        state.EventCounts = counts;
+                        return state;
+                    }),
                         Array.ConvertAll(samples, _ => Array.Empty<AutoEvent>())));
         }
 

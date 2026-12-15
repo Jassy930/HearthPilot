@@ -21,7 +21,12 @@ internal static partial class TurnValueExperiment
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int[] CompRoles = null);
     [ThreadStatic] private static AutoToken[] tokenScratch;
     internal sealed record AutoState(int Turn, float[] Dense128, CountAtom[] OwnDeck, CountAtom[] OppPlayed,
-        AutoToken[] Tokens);
+        AutoToken[] Tokens)
+    {
+        // 只给声明 deck_v1 的推理服务。离线训练从排表和事件游标重建，不重复写入轨迹。
+        [JsonIgnore] internal int[] StartingCards;
+        [JsonIgnore] internal int[] EventCounts;
+    }
     internal readonly record struct AutoAction(int ActionType, int SourceTokenIdx, int TargetTokenIdx, string SourceCardId,
         string TargetCardId, int Position, int ChooseOne, bool HasTarget, bool TargetIsOwnHero,
         bool TargetIsEnemyHero, bool IsMinionPlayWithBoard);
@@ -990,6 +995,21 @@ internal static partial class TurnValueExperiment
         }
         public AutoEvent[] Recent() => Since(Math.Max(0, count - 256));
 
+        internal int[] VisibleCounts()
+        {
+            var counts = new int[32];
+            void Include(AutoEvent ev)
+            {
+                if (ev.EventType is not (0 or AutoChoose + 1 or AutoTrade + 1 or AutoPrepare + 1))
+                    counts[ev.EventType + (ev.IsOwn ? 16 : 0)]++;
+            }
+            // 分支只读克隆时的前缀。原局后来追加的事件不能进入本次决策。
+            int prefix = fork ? prefixCount : count;
+            for (int i = 0; i < prefix; i++) Include(events[i]);
+            for (var item = tail; item != null; item = item.Previous) Include(item.Value);
+            return counts;
+        }
+
         private void OwnEvents(int required)
         {
             if (!shared && required <= events.Length) return;
@@ -1624,6 +1644,8 @@ internal static partial class TurnValueExperiment
         string[] liveOppPlayed = null, double[] liveTemporal = null, AutoTruncOppContext truncOpp = null)
     {
         private readonly Random random = new(Salt(seed, actor, unchecked(707 + group * 1009)));
+        private readonly int[] startingCards = (model as AutoStoneGpuClient)?.StartingCards(
+            liveOppPlayed == null && explicitOwnDeck == null ? deck : null);
         private readonly GoldenPilot v63Pilot = v63 != null && deck != null ? BuildCleanGolden(deck, v63.Brain, v63.Budget) : null;
         public long DecisionTicks { get; private set; }
         public long MaxDecisionTicks { get; private set; }
@@ -1648,9 +1670,13 @@ internal static partial class TurnValueExperiment
                     var card = game.IdEntityDic[id].Card;
                     return new MulliganCard(id, card.Id, card.Cost);
                 }).ToArray();
-                var keep = model.ChooseMulligan(offered, game.FirstPlayer != ctrl, deck.Main.Select(c => c.Id).ToArray(),
-                    ctrl.BaseClass, ctrl.Opponent.BaseClass, unchecked(seed * 131 + actor),
-                    drawsPerMask: mullDraws).Order().ToArray();
+                var ids = deck.Main.Select(c => c.Id).ToArray();
+                int drawSeed = unchecked(seed * 131 + actor);
+                var keep = (startingCards == null
+                    ? model.ChooseMulligan(offered, game.FirstPlayer != ctrl, ids, ctrl.BaseClass, ctrl.Opponent.BaseClass,
+                        drawSeed, mullDraws)
+                    : ((AutoStoneGpuClient)model).ChooseMulligan(offered, game.FirstPlayer != ctrl, ids, ctrl.BaseClass,
+                        ctrl.Opponent.BaseClass, drawSeed, mullDraws, startingCards)).Order().ToArray();
                 return legal.OfType<ChooseTask>().Single(task => task.Choices.SequenceEqual(keep));
             }
 
@@ -1768,6 +1794,17 @@ internal static partial class TurnValueExperiment
         public (float ValueLogit, float[] PolicyLogits) EvaluateRoot(Game game, Controller ctrl, FairFacts facts, PlayerTask[] tasks)
             => EvaluateRoot(game, ctrl, facts, tasks, out _);
 
+        private AutoState WithContext(AutoState state, AutoEventLog log, bool own)
+        {
+            if (startingCards != null)
+            {
+                if (!own) throw new InvalidOperationException("Cannot use a hidden opponent deck for reply search.");
+                state.StartingCards = startingCards;
+                state.EventCounts = log.VisibleCounts();
+            }
+            return state;
+        }
+
         public (float ValueLogit, float[] PolicyLogits) EvaluateRoot(Game game, Controller ctrl, FairFacts facts,
             PlayerTask[] tasks, out AutoState state)
         {
@@ -1780,6 +1817,7 @@ internal static partial class TurnValueExperiment
                 log.TurnStep, out var pointers, explicitOwnDeck == null ? null :
                     explicitOwnDeck.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => new CountAtom(p.Key, p.Value)).ToArray(),
                 historyProgress: progress);
+            WithContext(state, log, ctrl.PlayerId == actor);
             return model.EvaluateStep(state, log.Recent(), Array.ConvertAll(tasks, t => DescribeAutoAction(t, pointers)));
         }
 
@@ -1848,7 +1886,8 @@ internal static partial class TurnValueExperiment
                             replyLog?.After(next.FingerprintGame, replyEvent);
                         var beforeEnd = move.Type == PlayerTaskType.END_TURN ? state : null;
                         var endpoint = new AutoEndpoint(next, log, first, beforeEnd, replyLog);
-                        unique.TryAdd(search.EotEval == "neural" ? V7EotKey(next) : V63EotKey(next, beforeEnd), endpoint);
+                        var endpointKey = search.EotEval == "neural" ? V7EotKey(next) : V63EotKey(next, beforeEnd);
+                        unique.TryAdd(WithPublicCounts(endpointKey, log), endpoint);
                         break;
                     }
                     replyLog?.After(next.FingerprintGame, replyEvent);
@@ -1936,8 +1975,9 @@ internal static partial class TurnValueExperiment
             if (ctrl.PlayerId == actor && liveTemporal is { Length: >= 12 })
                 trace.Temporal(temporal, game, ctrl, facts, played, liveTemporal, log);
             else trace.Temporal(temporal, game, ctrl, facts, played, history: temporalHistory);
-            return EncodeAutoState(game, ctrl, facts, played, temporal,
+            var sample = EncodeAutoState(game, ctrl, facts, played, temporal,
                 log.TurnStep, out pointers, deckCounts, playedAtoms, progress, needPointers, turnEvalCache, pointerBuffer);
+            return WithContext(sample, log, !reply && ctrl.PlayerId == actor);
         }
 
         [ThreadStatic] private static Dictionary<int, int> policyPointerScratch;

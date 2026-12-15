@@ -119,8 +119,8 @@ internal static partial class TurnValueExperiment
                         continue;
                     }
                     var key = delta ? new AutoEndpointKey(V63EotKey(position.State, position.BeforeEnd))
-                        : ObserveEndpointKey != null ? FastV7EotKey(position.State, cards: turnEvalCache?.EndpointCards)
-                        : position.EndpointKey ??= FastV7EotKey(position.State, cards: turnEvalCache?.EndpointCards);
+                        : ObserveEndpointKey != null ? NeuralEndpointKey(position.State, position.Log)
+                        : position.EndpointKey ??= NeuralEndpointKey(position.State, position.Log);
                     keys[i] = key;
                     if (cache.TryAdd(key, default)) missing.Add((key, position));
                 }
