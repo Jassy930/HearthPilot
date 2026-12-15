@@ -13,7 +13,7 @@ from check_matchups import read_shard
 from distill_aux import TASKS
 from multideck import add_context, check_public_turns, load_decks
 from train_autostone import (
-    ACTION_HEADS, PUBLIC_HISTORIES, RESOURCE_ENCODERS, add_hand_age_option, clock_metrics_from_logits,
+    ACTION_HEADS, CARD_INITS, PUBLIC_HISTORIES, RESOURCE_ENCODERS, add_hand_age_option, clock_metrics_from_logits,
     encode_events, encode_state, eot_mask_tag_ids, load_checkpoint, pack_history, pack_states,
 )
 
@@ -66,10 +66,13 @@ class Policy(torch.nn.Module):
 
 @torch.no_grad()
 def export(checkpoint, rollout, out, *, device="cuda", expect_student=None, mask_hand_age=False,
-           expect_action_head=None, expect_resource_encoder=None, expect_public_history=None, expect_aux_task=None):
+           expect_action_head=None, expect_resource_encoder=None, expect_public_history=None, expect_aux_task=None,
+           expect_card_init=None):
     model, vocab = load_checkpoint(checkpoint, device, mask_hand_age=mask_hand_age)
     model.eval().requires_grad_(False)
     cfg = model.config
+    if expect_card_init is not None and (cfg.card_init or "none") != expect_card_init:
+        raise ValueError(f"Expected card initialization {expect_card_init}, got {cfg.card_init}")
     if expect_action_head is not None and cfg.action_head != expect_action_head:
         raise ValueError(f"Expected action head {expect_action_head}, got {cfg.action_head}")
     if expect_resource_encoder is not None and cfg.resource_encoder != expect_resource_encoder:
@@ -229,7 +232,9 @@ if __name__ == "__main__":
     parser.add_argument("--expect-resource-encoder", choices=RESOURCE_ENCODERS, help="核对剩余牌库编码方式")
     parser.add_argument("--expect-public-history", choices=PUBLIC_HISTORIES, help="核对公开历史编码方式")
     parser.add_argument("--expect-aux-task", choices=("none", *TASKS), help="核对仅训练使用的辅助监督")
+    parser.add_argument("--expect-card-init", choices=("none", *CARD_INITS), help="核对是否使用本地卡牌初始化")
     args = parser.parse_args()
     export(args.checkpoint, args.rollout, args.out, expect_student=args.expect_student, mask_hand_age=args.mask_hand_age,
            expect_action_head=args.expect_action_head, expect_resource_encoder=args.expect_resource_encoder,
-           expect_public_history=args.expect_public_history, expect_aux_task=args.expect_aux_task)
+           expect_public_history=args.expect_public_history, expect_aux_task=args.expect_aux_task,
+           expect_card_init=args.expect_card_init)
