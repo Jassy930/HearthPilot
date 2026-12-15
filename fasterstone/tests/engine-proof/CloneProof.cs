@@ -83,6 +83,85 @@ internal static class CloneProof
                 clone.PowerHistory.Last.Select(e => Canonical.Value(e))), "focused clone future history");
     }
 
+    private static void TigerDefinitions()
+    {
+        var tiger = Cards.FromId("TRL_309t");
+        foreach (bool history in new[] { true, false })
+        {
+            var game = new Game(new GameConfig { RandomSeed = 1, StartPlayer = 1, SkipMulligan = true,
+                History = history, Logging = false, FormatType = FormatType.FT_WILD });
+            game.StartGame();
+            game.Player1.BaseMana = 10;
+            Play(game, "TRL_309");
+            Play(game, "CS2_024");
+            var clone = game.CloneExact(history);
+            var snapshot = game.SaveSnapshot();
+            var branch = game.CloneForSimulation(19, history);
+            Play(branch, "CS2_029");
+            var loaded = Game.LoadSnapshot(snapshot);
+            Check(snapshot.SequenceEqual(loaded.SaveSnapshot()), "Tiger snapshot bytes changed on load");
+            foreach (var state in new[] { game, clone, loaded, branch })
+            {
+                var tigers = state.Player1.BoardZone.Where(c => c.Card.Id == "TRL_309t").ToArray();
+                int[] sizes = state == branch ? [2, 4] : [2];
+                Check(tigers.Select(c => c.Card.ATK).SequenceEqual(sizes) && tigers.Select(c => c.Card.Health).SequenceEqual(sizes)
+                    && tigers.Select(c => c.AttackDamage).SequenceEqual(sizes) && tigers.Select(c => c.BaseHealth).SequenceEqual(sizes),
+                    "a later Tiger changed the first summon, a sibling or a saved game");
+                Check(state.HistoryFacts.Query.Summons().Where(f => f.DbfId == tiger.AssetId)
+                    .Select(f => f.Definition.Materialize().ATK).SequenceEqual(sizes), "the recorded Tiger definition changed");
+            }
+            Check(tiger.ATK == 1 && tiger.Health == 1 && tiger[GameTag.ATK] == 1 && tiger[GameTag.HEALTH] == 1,
+                "Spirit of the Tiger changed the catalogue");
+        }
+
+        static void Play(Game game, string id)
+        {
+            var player = game.Player1;
+            var card = Entity.FromCard(player, Cards.FromId(id), zone: player.HandZone);
+            Check(game.Process(PlayCardTask.Any(player, card, card is Spell ? player.Opponent.Hero : null)), "playing " + id);
+        }
+    }
+
+    private static void KazakusPotions()
+    {
+        foreach (var (seed, size, oil, fire, bloom, damage, armor) in new[] {
+            (33, "11", "3", "2", "4", 3, 4), (16, "12", "17", "16", "18", 5, 7), (16, "13", "26", "25", "33", 8, 10) })
+        {
+            Card Part(string id) => Cards.FromId("CFM_621t" + id);
+            var recipe = Part(size);
+            var plain = Card.CreateKazakusPotion(recipe, Part(bloom), Part(oil), true);
+            var game = new Game(new GameConfig { RandomSeed = seed, StartPlayer = 1, SkipMulligan = true,
+                History = true, Logging = false, FormatType = FormatType.FT_WILD });
+            game.StartGame();
+            var player = game.Player1;
+            player.BaseMana = 10;
+            var kazakus = Entity.FromCard(player, Cards.FromId("CFM_621"), zone: player.HandZone);
+            Check(game.Process(PlayCardTask.Any(player, kazakus)), "play Kazakus");
+            foreach (string part in new[] { size, oil, fire })
+            {
+                int id = player.Choice.Choices.Single(i => game.IdEntityDic[i].Card.Id == Part(part).Id);
+                Check(game.Process(ChooseTask.Pick(player, id)), "choose " + part);
+            }
+            var potion = player.HandZone.Last();
+            var second = Card.CreateKazakusPotion(recipe, Part(bloom), Part(fire), true);
+            Check(potion.Card.MustHaveTargetToPlay && second.MustHaveTargetToPlay && !plain.RequiresTarget && !recipe.RequiresTarget,
+                "Heart of Fire must target in either position without changing sibling potions or the recipe");
+            player.UsedMana = 0;
+            Entity.FromCard(player, Cards.FromId("CS2_052"), zone: player.BoardZone);
+            game.DeathProcessingAndAuraUpdate();
+            var snapshot = game.SaveSnapshot();
+            foreach (var state in new[] { game.CloneExact(), Game.LoadSnapshot(snapshot), game })
+            {
+                var owner = state.Player1;
+                var hero = state.Player2.Hero;
+                int hp = hero.Health;
+                var play = Legal(state).Single(t => t.Source?.Id == potion.Id && t.Target == hero);
+                Check(state.Process(play) && owner.Hero.Armor == armor && hp - hero.Health == damage + 1,
+                    $"Kazakus {recipe.Cost}: both ingredients and Spell Damage must survive a clone and snapshot");
+            }
+        }
+    }
+
     private static void ExtraHeroAttacks()
     {
         foreach (bool history in new[] { true, false })
@@ -513,6 +592,8 @@ internal static class CloneProof
     internal static void Run()
     {
         WholeGameProbes();
+        TigerDefinitions();
+        KazakusPotions();
         ManaDisplayHistory();
         FinjaRecruitment();
         ExtraHeroAttacks();

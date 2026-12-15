@@ -1291,27 +1291,23 @@ namespace SabberStoneCore.Model
 
 		public static Card CreateKazakusPotion(in Card firstCard, in Card secondCard, in Card thirdCard, bool modifyTags)
 		{
-			// TODO: Use placeholders
 			Card potion = firstCard.Clone();
-
 			potion.Text = secondCard.Text + "\n" + thirdCard.Text;
-
-			foreach (KeyValuePair<PlayReq, int> kvp in secondCard.PlayRequirements)
-			{
-				if (!potion.PlayRequirements.ContainsKey(kvp.Key))
-					potion.PlayRequirements.Add(kvp.Key, kvp.Value);
-			}
-
-			potion.MustHaveTargetToPlay = secondCard.MustHaveTargetToPlay;
-			potion.TargetingType = secondCard.TargetingType;
-			potion.PlayAvailabilityPredicate = secondCard.PlayAvailabilityPredicate;
-
+			// 原料按结算顺序传入。指定目标的火焰之心可能排在群体伤害后面。
+			var requirements = new Dictionary<PlayReq, int>(firstCard.PlayRequirements);
+			foreach (var part in new[] { secondCard, thirdCard })
+				foreach (var requirement in part.PlayRequirements)
+					requirements.TryAdd(requirement.Key, requirement.Value);
+			potion.SetPlayRequirements(requirements);
+			potion.IsAffectedBySpellDamage = secondCard.IsAffectedBySpellDamage || thirdCard.IsAffectedBySpellDamage;
+			if (potion.IsAffectedBySpellDamage) potion.Tags[GameTag.AFFECTED_BY_SPELL_POWER] = 1;
+			potion.Power = new Power { PowerTask = Tasks.StateTaskList.Chain(secondCard.Power.PowerTask, thirdCard.Power.PowerTask) };
 			return potion;
 		}
 
 		public static Card GetTigerCard(int value, bool modifyTags)
 		{
-			Card instance = Cards.FromId("TRL_309t");
+			Card instance = Cards.FromId("TRL_309t").Clone();
 			instance.ATK = value;
 			instance.Health = value;
 			if (modifyTags)
