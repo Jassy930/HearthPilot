@@ -49,6 +49,28 @@ internal static class HistoryDisplayFairViewProof
         own.ProjectHistoryForFairView(2);
         Play(own, own.Player1, "CS2_120");
         End(own);
+
+        foreach (int seat in new[] { 1, 2 })
+        {
+            var game = HistoryFactsProof.Fixture();
+            if (seat == 2) End(game);
+            var player = game.CurrentPlayer;
+            var held = Add(player, "CATA_132");
+            var branch = game.CloneExact();
+            branch.ProjectHistoryForFairView(seat);
+            var enemy = branch.CurrentPlayer.Opponent;
+            // MEND_045 的亡语可以在投影后才将这张龙加入对方手牌。
+            var generated = Add(enemy, "CATA_132");
+            int display = generated[Shots];
+            Add(enemy, "CS2_182");
+            Play(branch, branch.CurrentPlayer, "CS2_120");
+            Verify(generated[Shots] == display, "opponent display changed without visible spending");
+            Verify(branch.IdEntityDic[held.Id][Shots] == 6 && held[Shots] == 8, "viewer spending and source isolation");
+            bool denied = false;
+            try { _ = branch.HistoryFacts.Query.ManaSpentWhileHolding(generated.Id, enemy.Id); }
+            catch (NotSupportedException e) when (HistoryFacts.IsPrivateRefusal(e)) { denied = true; }
+            Verify(denied, "opponent residence must stay private");
+        }
         Console.WriteLine("PASS history display in a fair view never fails an action");
     }
 }
