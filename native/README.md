@@ -78,6 +78,26 @@ uv run --active python exp/lab.py play --dll native/build/cpp/Experiment --first
 
 仅在对照 Python 服务时，可用 `uv run --active python exp/autostone_native_validate.py --build` 编译可选的 C 扩展，验证协议帧和 GPU 输入打包。支持 Linux 和 Windows 的 x86-64、CPython 3.10 及以上的常规 GIL 构建，需 GCC、Python 开发头文件和 NumPy。产物只放在本地 `__pycache__`，原生采样器不使用该扩展。
 
+### 复现旧对手和双层搜索测试
+
+旧测试从 `exp/runs` 读取 Meta、Transformer、UniStone 和牌组计划。没有旧权重时，可以在隔离副本里用当前训练器生成固定种子的微型模型。以下命令从已构建好原生程序的仓库根目录执行，使用已激活的 Python 测试环境。生成器拒绝覆盖已有目录。生成的随机权重仅供接口测试，不能用于训练、胜率评测或正式采样。
+
+```sh
+(
+  set -eu
+  testdir=$(mktemp -d)
+  echo "$testdir"
+  git archive HEAD | tar -x -C "$testdir"
+  ln -s "$PWD/native/build" "$testdir/native/build"
+  cd "$testdir"
+  uv run --active python exp/make_test_fixtures.py exp/runs
+  uv run --active python exp/autostone_native_validate.py --build
+  AUTOSTONE_TEST_SYNTHETIC=1 uv run --active python -m pytest -q -rs exp client/tests native/test_matchups.py
+  node exp/tests/autostone-protocol-smoke.cjs --worker native/build/cpp/Experiment --opponents
+  (cd exp && ../native/build/cpp/Experiment autostone-two-layer-verify)
+)
+```
+
 ## NativeAOT 对照构建
 
 在仓库根目录执行。构建机需要 .NET 10 SDK、Clang、zlib 开发包和 C++20 编译器。轨迹校验器使用 simdjson（Ubuntu 的 `libsimdjson-dev`）。若系统只有版本化的 Clang 命令，在 make 参数中加上 `AOT_CC=clang-18`。

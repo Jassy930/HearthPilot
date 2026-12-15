@@ -163,6 +163,7 @@ function decode(body) {
 }
 
 const server = net.createServer((socket) => {
+    socket.setNoDelay(true);
     sockets.add(socket);
     socket.on('close', () => sockets.delete(socket));
     socket.on('error', () => {});
