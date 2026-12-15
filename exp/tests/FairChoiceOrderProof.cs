@@ -37,6 +37,7 @@ internal static partial class TurnValueExperiment
         Require(failures.Count == 0, "Hidden offer order changed " + string.Join(", ", failures));
         VerifyOfferTies();
         VerifyWatfinDeckTies();
+        VerifyWatfinReshuffle();
 
         static (string[] Raw, string[] Pairs, Dictionary<string, string> Rows) Run(int seat, string scenario,
             bool reverse, bool changeGifts = false)
@@ -291,6 +292,106 @@ internal static partial class TurnValueExperiment
 
             static string Describe(IPlayable c) => c.Card.Name + "/" + string.Join(",", c.Card.Races) + "/" +
                 string.Join(",", DarkGifts.GiftsOf(c).Select(e => e.Card.Id));
+        }
+    }
+
+    private static void VerifyWatfinReshuffle()
+    {
+        // Top100 的 43017131 镜像。正常起手、全留、后手出币，直到能把同费的原版和变体一起洗回。
+        const string code = "AAECAea5AwaongbDgweD2gfX6Qen9wfziQgM4fgF0J4G3v8G/oMHqocHtpcHm7AHlb8Ht+EHqvoHvoEI+4kIAAA=";
+        var meta = ExperimentMeta.Load("black-empire");
+        var deck = ImportedDeck.Parse("43017131", code, meta);
+        foreach (var (seat, seed, card, reverse, swap) in new[] {
+            (1, 436027, "TIME_047", 131, 49), (2, 609664, "CORE_SCH_713", 10, 25), (1, 1211975, "BE_204", 131, 49)
+        })
+        {
+            var live = Run(0);
+            var flipped = Run(reverse);
+            Require(live.Top != flipped.Top && live.Gifts == flipped.Gifts && live.Rows.SequenceEqual(flipped.Rows),
+                $"Watfin {seed}: hidden position changed a pick, a gift or the search input.");
+            var exchanged = Run(swap);
+            Require(exchanged.Top == flipped.Top && exchanged.Gifts != live.Gifts && !exchanged.Rows.SequenceEqual(live.Rows),
+                $"Watfin {seed}: swapping visible gifts must change their effects.");
+
+            (int Top, string Gifts, List<string> Rows) Run(int shuffle)
+            {
+                var game = ImportedDeck.CreateGame(deck, deck, seed, meta);
+                var trace = new AutoMatchTrace(37, deck, deck, new BrainOptions(), true, false);
+                trace.BeforeDecision(game);
+                void Play(string id) => FairMove(game, trace, t => t is PlayCardTask && t.Source.Card.Id == id);
+                void Pick(int id) => FairMove(game, trace, t => t is ChooseTask task && task.Choices.Contains(id));
+                void End() => FairMove(game, trace, t => t is EndTurnTask);
+                for (int i = 0; i < 2; i++)
+                    FairMove(game, trace, t => t is ChooseTask c && c.Choices.Count == c.Controller.Choice.Choices.Count);
+                while (game.Turn < (seat == 1 ? 13 : 12))
+                {
+                    if (game.Turn == 2) Play("GAME_005");
+                    End();
+                }
+                var owner = game.CurrentPlayer;
+                int original = owner.HandZone.First(c => c.Card.Id == card).Id;
+                Play("JAIL_EVENT_100");
+                int variant = owner.Choice.Choices.Single(id => game.IdEntityDic[id].Card.Id == WatfinAnswer);
+                Pick(variant);
+                Play("JAIL_719");
+                End();
+                End();
+                Play("BE_566");
+                Pick(original);
+                Play("BE_566");
+                // 只在第二次回洗前调整对照组的随机种子。实局位置和两项赠礼都由真实结算产生。
+                if (shuffle != 0) game.SetRandomSeed(shuffle);
+                Pick(variant);
+                Play("EDR_856");
+                string Gift(int id) => game.IdEntityDic[game.IdEntityDic[id][GameTag.DARK_GIFT_ENTITY]].Card.Id;
+                int top = owner.DeckZone.TopCard.Id;
+                var legal = Legal(game, trace.Steps.Count);
+                var tasks = AutoChoiceTasks(legal).Cast<ChooseTask>().ToArray();
+                var tokens = SrbEncode(game, trace, seat).State.Tokens.Where(t => t.Zone == 8).ToArray();
+                Require(owner.DeckZone.Count == 2 && owner.Choice.Choices.Last() == top && tokens.Length == 2 &&
+                    tokens.All(t => t.CardId == card && t.CompIds == null) && tokens[0].Attrs.SequenceEqual(tokens[1].Attrs),
+                    $"Watfin {seed}: expected two identical encoded offers.");
+
+                var rows = new List<string>();
+                var loaded = Game.LoadSnapshotWithPools(game.SaveSnapshot(), meta.Manifest);
+                var state = FairChoiceTemplate(loaded, seat, trace).Instantiate(3);
+                var picks = AutoSearchTasks(state).OfType<ChooseTask>().ToArray();
+                Require(tasks.Length == 2 && picks.Length == 2, "A tied option disappeared.");
+                for (int i = 0; i < 2; i++)
+                {
+                    int id = tasks[i].Choices.Single();
+                    var copy = game.CloneExact();
+                    Apply(copy, ChooseTask.Pick(copy.CurrentPlayer, id));
+                    var actual = copy.CurrentPlayer.HandZone.Last();
+                    var branch = state.ApplyLegal(BotAction.From(picks[i])).FingerprintGame;
+                    Require(picks[i].Choices.Single() == id && actual.Id == id &&
+                        DarkGifts.GiftsOf(actual).Single().Card.Id == DarkGifts.Registry.Single(g => g.SpellId == Gift(id)).EnchantmentId &&
+                        Result(actual) == Result(branch.CurrentPlayer.HandZone.Last()), "An action lost its variant or gift.");
+                    rows.Add(Result(actual));
+                }
+                var evaluator = new BeamVerifyEvaluator {
+                    Prior = (st, h, a) => { Record(st, h); rows.Add(JsonSerializer.Serialize(a, AutoJson)); return 0; },
+                    Value = (st, h) => { Record(st, h); return 0; }
+                };
+                var options = AutoSearch(new() { ["search_mode"] = "gumbel", ["rollout_k"] = "8", ["lethal_k"] = "8",
+                    ["gumbel_m"] = "2", ["q_agg"] = "world2max", ["rollout_temp"] = "0" });
+                var policy = new AutoStoneSeatPolicy(evaluator, 37, seat, deck, 0, 0, options, trace, 0, 1);
+                var pick = policy.Choose(game, legal, recordPolicy: true);
+                trace.BeforeTask(game, legal, pick, true);
+                var step = trace.Steps[^1];
+                Require(step.SearchVisits?.Sum() == 8 && tasks[step.ChosenIdx] == pick && owner.DeckZone.TopCard.Id == top,
+                    "Gumbel lost a visit, returned a different task or changed the real deck.");
+                rows.Add(JsonSerializer.Serialize(step, AutoJson));
+                return (top, Gift(original) + "/" + Gift(variant), rows);
+
+                void Record(AutoState st, AutoEvent[] h)
+                {
+                    rows.Add(JsonSerializer.Serialize(st, AutoJson));
+                    rows.Add(JsonSerializer.Serialize(h, AutoJson));
+                }
+                static string Result(IPlayable c) => c.Card.Name + "/" + string.Join(",", c.Card.Races) +
+                    "/" + c.Cost + "/" + DarkGifts.GiftsOf(c).Single().Card.Id;
+            }
         }
     }
 
