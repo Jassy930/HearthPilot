@@ -39,10 +39,13 @@ static void counts(element cards, bool privileged = false) {
 // AutoOpening 没有游标，私有辅助标签只随正式采样的决策保存。
 static void training(element game) {
     array<size_t, 2> lengths{};
+    auto steps = game["Steps"].get_array().value();
     size_t i = 0;
     for (auto name : {"EventsSeat1", "EventsSeat2"}) {
         auto events = game[name].get_array().value();
         lengths[i++] = events.size();
+        auto next = steps.begin();
+        size_t cursor = 0;
         for (element e : events) {
             require(e["Turn"].is_int64() && e["TurnStep"].is_int64() && e["EventType"].is_uint64() &&
                     e["IsOwn"].is_bool() && e["TargetSide"].is_int64() &&
@@ -50,7 +53,22 @@ static void training(element game) {
             public_card(e["SourceCardId"]);
             public_card(e["TargetCardId"]);
             features(e["Delta6"], 6);
+            auto kind = e["EventType"].get_uint64().value();
+            require(kind >= 1 && kind <= 13, "Invalid event type");
+            if (kind <= 11) {
+                require(next != steps.end(), "Extra action in event history");
+                element step = *next;
+                bool own = step["Seat"].get_uint64().value() == i;
+                auto chosen = step["Actions"].at(step["ChosenIdx"].get_uint64().value());
+                require(e["IsOwn"].get_bool().value() == own &&
+                        e["Turn"].get_int64().value() == step["Turn"].get_int64().value() &&
+                        chosen["ActionType"].get_uint64().value() == kind - 1 &&
+                        (!own || step["EventCursor"].get_uint64().value() == cursor), "Invalid decision cursor");
+                ++next;
+            }
+            ++cursor;
         }
+        require(next == steps.end(), "Missing action in event history");
     }
     require(game["Turns"].get_uint64().value() > 0, "Invalid turn count");
     for (string_view name : {"Turn0Samples", "EotSamples", "Steps"}) {

@@ -36,25 +36,20 @@ class CheckMatchups(unittest.TestCase):
         action = dict(ActionType=5, SourceTokenIdx=-1, TargetTokenIdx=-1, Position=-1, ChooseOne=-1,
                       SourceCardId="", TargetCardId="", HasTarget=False, TargetIsOwnHero=False,
                       TargetIsEnemyHero=False, IsMinionPlayWithBoard=False)
-        turn = dict(State=state, EventCursor=1, Turn=1, OwnHp=30, OppHp=30)
-        return [dict(game, Turns=2, EventsSeat1=[event], EventsSeat2=[event],
+        turn = dict(State=state, Turn=1, OwnHp=30, OppHp=30)
+
+        def history(seat):
+            return [event, *(dict(event, Turn=1, EventType=6, IsOwn=i == seat) for i in (1, 2))]
+
+        return [dict(game, Turns=2, EventsSeat1=history(1), EventsSeat2=history(2),
                      Turn0Samples=[dict(Seat=seat, State=state) for seat in (1, 2)],
-                     EotSamples=[dict(turn, Seat=1)],
-                     Steps=[dict(step, **turn, OldLogProb=-1, OldValueProb=.5, OppHandIds=[], OppDeckCounts=[],
+                     EotSamples=[dict(turn, Seat=1, EventCursor=2)],
+                     Steps=[dict(step, **turn, EventCursor=step["Seat"], OldLogProb=-1, OldValueProb=.5, OppHandIds=[], OppDeckCounts=[],
                                  Actions=[action, dict(action, ActionType=3)]) for step in game["Steps"]])
                 for game in self.games[::2]]
 
-    def games_with_history(self):
-        games = self.training_games()
-        for game in games:
-            for seat in (1, 2):
-                events = game[f"EventsSeat{seat}"]
-                events.append(dict(events[0], Turn=1, EventType=6))
-            game["EotSamples"][0]["EventCursor"] = 2
-        return games
-
     def test_training_history_rejects_future_or_hidden_inputs(self):
-        games = self.games_with_history()
+        games = self.training_games()
 
         def verify():
             audit = Counter()
@@ -78,6 +73,33 @@ class CheckMatchups(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cursor"):
             verify()
 
+    def test_same_turn_future_cursor(self):
+        games = self.training_games()
+        game = games[0]
+        first, other = game["Steps"]
+        game["Steps"].insert(1, dict(first, EventCursor=3))
+        other["EventCursor"] = 4
+        for seat in (1, 2):
+            events = game[f"EventsSeat{seat}"]
+            events.insert(2, dict(events[1], EventType=13))
+            events.insert(3, dict(events[1]))
+        check(self.plan, map(json.dumps, games), 1, audit=Counter())
+        first["EventCursor"] = 3
+        with self.assertRaisesRegex(ValueError, "cursor"):
+            check(self.plan, map(json.dumps, games), 1, audit=Counter())
+        binary = Path(__file__).resolve().parents[1] / "native/build/check_matchups"
+        if binary.exists():
+            with tempfile.TemporaryDirectory() as tmp:
+                plan, shard = Path(tmp) / "plan.json", Path(tmp) / "rollout-0.jsonl"
+                plan.write_text(json.dumps(self.plan))
+                for cursor in (1, 3):
+                    first["EventCursor"] = cursor
+                    shard.write_text("\n".join(map(json.dumps, games)))
+                    result = subprocess.run([binary, plan, "--training", shard], capture_output=True)
+                    self.assertEqual(result.returncode == 0, cursor == 1, result.stderr)
+                    if cursor != 1:
+                        self.assertIn(b"cursor", result.stderr)
+
     def test_training_checks_hand_bindings(self):
         binary = Path(__file__).resolve().parents[1] / "native/build/check_matchups"
         with tempfile.TemporaryDirectory() as tmp:
@@ -89,7 +111,7 @@ class CheckMatchups(unittest.TestCase):
                 for zone, x, y, ok in ((6, a, b if pair else 0, True), (6, 0, 0, True), (7, 0, 0, False),
                                        (6, 0, a, pair), (6, a, a, False), (6, a, a + 1e-7, False),
                                        (6, 2.70805, 3.04452, False), (6, b, a, False)):
-                    games = self.games_with_history()
+                    games = self.training_games()
                     tokens = games[0]["Steps"][0]["State"]["Tokens"]
                     tokens.extend(dict(tokens[0], Zone=3, Slot=s) for s in (0, 1))
                     tokens.append(dict(tokens[0], CardId=card, Zone=zone, Attrs=[0] * 8 + [x, y] + [0] * 34))
@@ -117,7 +139,7 @@ class CheckMatchups(unittest.TestCase):
                 ("EDR_259e1", 6, 8, 5, "Entity number"), ("EDR_259e1", 6, 9, 5, None),
                 ("EDR_259e1", 7, 9, 5, "Private stored spell"), ("BE_055t", 7, 8, 5, "Private stored spell"),
             ):
-                games = self.games_with_history()
+                games = self.training_games()
                 tokens = games[0]["EotSamples"][0]["State"]["Tokens"]
                 attrs = [0] * 44
                 attrs[column] = 1
@@ -141,7 +163,7 @@ class CheckMatchups(unittest.TestCase):
             plan.write_text(json.dumps(self.plan))
             answer = "JAIL_EVENT_100t"
             for field in ("labels", "CardId", "CompIds", "OwnDeck", "OppPlayed", "action", "history"):
-                games = self.games_with_history()
+                games = self.training_games()
                 step = games[0]["Steps"][0]
                 step["OppHandIds"] = [answer]
                 step["OppDeckCounts"] = [dict(Id=answer, Count=1)]

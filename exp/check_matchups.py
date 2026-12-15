@@ -50,6 +50,16 @@ def _training_history(game, stats):
                     raise ValueError(f"Private opponent action at {where}")
                 if event["TargetSide"] == 5 and event["TargetCardId"]:
                     raise ValueError(f"Private hand target at {where}")
+        # 两侧各自排除开局与爆牌事件。只看回合、类型会放过同回合的下一次同类动作。
+        decisions = [(i, e) for i, e in enumerate(history) if e["EventType"] <= 11]
+        if len(decisions) != len(game["Steps"]):
+            raise ValueError(f"Wrong number of action events for seed {game['Seed']}")
+        for (i, event), step in zip(decisions, game["Steps"], strict=True):
+            own = step["Seat"] == seat
+            if (event["IsOwn"] != own or event["Turn"] != step["Turn"]
+                    or event["EventType"] != step["Actions"][step["ChosenIdx"]]["ActionType"] + 1
+                    or (own and step["EventCursor"] != i)):
+                raise ValueError(f"Invalid decision cursor for seed {game['Seed']} seat {seat} at {i}")
 
     for field in ("Turn0Samples", "EotSamples", "Steps"):
         for sample in game[field]:
@@ -68,10 +78,6 @@ def _training_history(game, stats):
             if field == "Steps":
                 if any(WATFIN_ANSWER in (a["SourceCardId"], a["TargetCardId"]) for a in sample["Actions"]):
                     raise ValueError("Watfin answer in model input")
-                # 第 i 条是接下来执行的动作，推理最多只能取 [0, i)。
-                if (i == len(history) or not history[i]["IsOwn"] or history[i]["Turn"] != sample["Turn"]
-                        or history[i]["EventType"] != sample["Actions"][sample["ChosenIdx"]]["ActionType"] + 1):
-                    raise ValueError(f"Decision cursor does not precede the chosen action for seed {game['Seed']}")
                 if not isinstance(sample.get("OppHandIds"), list) or not isinstance(sample.get("OppDeckCounts"), list):
                     raise ValueError(f"Missing training labels for seed {game['Seed']}")
                 stats["privileged_both"] += 1
