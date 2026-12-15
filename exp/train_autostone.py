@@ -1322,12 +1322,20 @@ def offline_shard_priors(pairs):
     return shards
 
 
+def check_unique_game(seen, key):
+    if key in seen:
+        raise ValueError(f"Duplicate training game {key}")
+    seen.add(key)
+
+
 def index_offline_games(pairs):
     train, val = [], []
+    seen = set()
     for path, prior_key in offline_shard_priors(pairs).items():
         for offset, game in indexed_games(path):
             if game["Winner"] in (0, 1, 2):
                 seed = game["Seed"]
+                check_unique_game(seen, (seed, game.get("Seat"), game.get("GroupId", 0)))
                 (train if seed % 10 else val).append(OfflineGame(path, offset, seed, prior_key))
     return train, val
 
