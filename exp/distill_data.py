@@ -51,7 +51,7 @@ def training_batches(entries, args, vocab, config):
 
 
 def prepare_data(args, model, *, keep_stats=False):
-    fit = not args.evaluate and not keep_stats
+    fit = not keep_stats and not args.evaluate
     shards = list(dict.fromkeys(p.resolve() for root in args.offline_dirs for p in auto.offline_rollout_shards(root)))
     if not shards:
         raise ValueError("No training shards found")

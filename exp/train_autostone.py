@@ -2998,12 +2998,6 @@ def train_delta_ft(args):
 
 def train_exit_offline(args):
     pairs = args.offline_pairs or [(directory, None) for directory in args.offline_dirs]
-    held = read_holdout(getattr(args, "holdout_seeds", None))
-    train_index, val_index, holdout = split_holdout(*index_offline_games(pairs), held)
-    if held and (not train_index or not val_index):
-        raise ValueError("Need validation and training games after holdout")
-    if not train_index and not val_index:
-        raise ValueError("No usable games in offline rollout shards")
     history_override = getattr(args, "history_mode", None)
     eot_mask_version = getattr(args, "eot_mask_version", None)
     mask_override = True if eot_mask_version in (2, 3) or getattr(args, "mask_eot_dead_features", False) else None
@@ -3013,6 +3007,17 @@ def train_exit_offline(args):
                                    eot_mask_version=eot_mask_version)
     if model.config.mask_hand_age:
         warn_legacy_search()
+    if getattr(args, "data_index", None):
+        from distill_data import prepare_data
+        # 只复用分片偏移与切分。续训必须保留初始策略的归一化参数。
+        train_index, val_index, holdout, _ = prepare_data(args, model, keep_stats=True)
+    else:
+        held = read_holdout(getattr(args, "holdout_seeds", None))
+        train_index, val_index, holdout = split_holdout(*index_offline_games(pairs), held)
+        if held and (not train_index or not val_index):
+            raise ValueError("Need validation and training games after holdout")
+        if not train_index and not val_index:
+            raise ValueError("No usable games in offline rollout shards")
     base_vocab = vocab
     require_exit_delta_head(model, args)
     if history_override is None:
@@ -3454,6 +3459,7 @@ def main():
                                  metavar="DIR=PRIOR_CKPT",
                                  help="Train jointly from saved rollout shards and their collector checkpoints.")
             online.add_argument("--holdout-seeds", type=Path, help="JSON seed list excluded from updates and model selection.")
+            online.add_argument("--data-index", type=Path, help="Use an existing distill_data.py index with --offline-dirs.")
             online.add_argument("--dry-run-target-kl", action="store_true",
                                 help="Measure offline target KL without training.")
             online.add_argument("--best-metric", choices=("policy_kl", "eot_vf", "combo"), default="policy_kl",
@@ -3528,6 +3534,8 @@ def main():
         if args.rollout_procs < 1:
             parser.error("--rollout-procs must be positive")
         if args.mode == "exit":
+            if args.data_index and (not args.offline_dirs or not args.data_index.is_file()):
+                parser.error("--data-index requires an existing index and --offline-dirs")
             if args.holdout_seeds and not (args.offline_dirs or args.offline_pairs):
                 parser.error("--holdout-seeds requires --offline-dirs or --offline-pairs")
             if args.dry_run_target_kl and not (args.offline_dirs or args.offline_pairs):
