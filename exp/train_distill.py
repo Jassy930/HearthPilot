@@ -10,6 +10,7 @@ import time
 import torch
 from torch.nn import functional as F
 
+from distill_data import file_stamp, prepare_data
 import train_autostone as auto
 
 
@@ -46,9 +47,6 @@ def update(model, collector, optimizer, games, vocab, args):
 
 def run(args):
     started = time.perf_counter()
-    train, val = auto.index_offline_games([(path, None) for path in args.offline_dirs])
-    if not val or (not train and not args.evaluate):
-        raise ValueError("Need validation (Seed % 10 == 0) and non-validation training games")
     collector, vocab = auto.load_checkpoint(args.collector, args.device)
     collector.eval().requires_grad_(False)
     if args.evaluate:
@@ -59,40 +57,88 @@ def run(args):
         model = random_model(len(vocab) + 1, args.seed, args.student == "multideck").to(args.device)
     if auto.eot_mask_settings(collector.config) != auto.eot_mask_settings(model.config):
         raise ValueError("Student and collector must use identical EOT masking")
+    if collector.config.use_deck_context and not model.config.use_deck_context:
+        raise ValueError("A deck-conditioned collector requires starting decks for target reconstruction")
     if model.config.use_deck_context:
         from multideck import load_decks
         args.decks = load_decks(args.offline_dirs, vocab)
+    train, val, holdout, source = prepare_data(args, model)
 
-    def validate():
-        return auto.validate_own_games(model, collector, val, vocab, args, prior_models={None: collector})
+    def validate(rows, prefix="val"):
+        metrics = auto.validate_own_games(model, collector, rows, vocab, args, prior_models={None: collector})
+        return {key.replace("val_", prefix + "_", 1): value for key, value in metrics.items()}
+
+    def full_validation():
+        metrics = validate(val)
+        if holdout:
+            metrics.update(validate(holdout, "holdout"))
+        return metrics
+
+    history = []
+    elapsed = 0.
+    step = 0
 
     def report(**metrics):
-        metrics.update(train_games=len(train), val_games=len(val), params=sum(p.numel() for p in model.parameters()),
-                       seconds=time.perf_counter() - started)
+        metrics.update(step=step, student=args.student, use_deck_context=model.config.use_deck_context,
+                       train_games=len(train), val_games=len(val), holdout_games=len(holdout),
+                       params=sum(p.numel() for p in model.parameters()), seconds=elapsed + time.perf_counter() - started)
         if torch.device(args.device).type == "cuda":
             metrics["peak_cuda_bytes"] = torch.cuda.max_memory_allocated(args.device)
-        line = json.dumps(metrics, allow_nan=False)
-        print(line, flush=True)
-        if not args.evaluate:
-            with (args.out / "metrics.jsonl").open("a", encoding="utf-8") as log:
-                print(line, file=log)
+        print(json.dumps(metrics, allow_nan=False), flush=True)
+        history.append(metrics)
 
     if args.evaluate:
-        report(**validate())
+        report(**full_validation())
         return
-    args.out.mkdir(parents=True, exist_ok=False)
-    auto.set_dense_stats(model, (auto.load_indexed_games([entry])[0] for entry in train))
+    settings = dict(student=args.student, seed=args.seed, batch_games=args.batch_games, epochs=args.epochs,
+                    lr=args.lr, bf16=args.bf16, device=args.device, source=source, collector=file_stamp(args.collector))
     optimizer = auto.online_optimizer(model, args.lr)
     rng = random.Random(args.seed)
-    steps = math.ceil(len(train) / args.batch_games) * args.epochs
+    per_epoch = math.ceil(len(train) / args.batch_games)
+    steps = per_epoch * args.epochs
     warmup = max(1, steps // 20)
-    step = 0
-    report(epoch=0, **validate())
+    resume = args.out / "resume.pt"
+    cuda = torch.device(args.device).type == "cuda"
+    count = kl_sum = 0
+    if args.resume:
+        saved = torch.load(resume, map_location="cpu", weights_only=True)
+        if saved.get("settings") != settings or saved["vocab"] != vocab:
+            raise ValueError("Resume requires the same student, collector, data, split and training budget")
+        model.load_state_dict(saved["state_dict"])
+        optimizer.load_state_dict(saved["optimizer"])
+        history = saved["history"]
+        step, elapsed = history[-1]["step"], history[-1]["seconds"]
+        count, kl_sum = saved["train_totals"]
+        torch.set_rng_state(saved["rng"])
+        if cuda:
+            torch.cuda.set_rng_state(saved["cuda_rng"], args.device)
+        del saved
+    else:
+        args.out.mkdir(parents=True, exist_ok=False)
+        report(epoch=0, **full_validation())
+
+    def save_progress():
+        auto.save_checkpoint(resume, model, vocab, settings=settings, optimizer=optimizer.state_dict(),
+                             history=history, train_totals=(count, kl_sum), rng=torch.get_rng_state(),
+                             cuda_rng=torch.cuda.get_rng_state(args.device) if cuda else None)
+        # 从同一恢复点重写曲线，避免中途退出后追加重复记录。
+        tmp = args.out / "metrics.jsonl.tmp"
+        tmp.write_text("".join(json.dumps(row, allow_nan=False) + "\n" for row in history))
+        tmp.replace(args.out / "metrics.jsonl")
+
+    if not args.resume:
+        save_progress()
+    stop = min(steps, step + args.max_updates) if args.max_updates else steps
     for epoch in range(1, args.epochs + 1):
+        # 重放固定种子的原地洗牌，也恢复了已完成轮次对下一轮顺序的影响。
         rng.shuffle(train)
+        if step >= per_epoch * epoch:
+            continue
+        start = step % per_epoch
+        if not start:
+            count = kl_sum = 0
         model.train()
-        count = kl_sum = 0
-        for entries in auto.batches(train, args.batch_games):
+        for entries in auto.batches(train[start * args.batch_games:], args.batch_games):
             step += 1
             lr = (args.lr * step / warmup if step <= warmup else
                   auto.schedule(args.lr, args.lr * 0.1, (step - warmup) / (steps - warmup)))
@@ -101,11 +147,19 @@ def run(args):
             n, kl = update(model, collector, optimizer, auto.load_indexed_games(entries), vocab, args)
             count += n
             kl_sum += kl
-        if not count:
-            raise ValueError("No visited multi-action policy targets")
-        metrics = validate()
-        auto.save_checkpoint(args.out / "final.pt", model, vocab, epoch=epoch, seed=args.seed, lr=args.lr)
-        report(epoch=epoch, train_policy_kl=kl_sum / count, search_policy_steps=count, **metrics)
+            complete = step % per_epoch == 0
+            if complete or step == stop or step % args.save_every == 0:
+                if complete and not count:
+                    raise ValueError("No visited multi-action policy targets")
+                metrics = full_validation() if complete else validate(val[:128], "probe")
+                report(epoch=epoch, lr=lr, train_policy_kl=kl_sum / count if count else None,
+                       search_policy_steps=count, **metrics)
+                save_progress()
+                if step == stop and step < steps:
+                    return
+                model.train()
+    auto.save_checkpoint(args.out / "final.pt", model, vocab, epoch=args.epochs, seed=args.seed,
+                         student=args.student, step=step, lr=args.lr)
 
 
 def main():
@@ -116,6 +170,11 @@ def main():
     mode.add_argument("--student", choices=("base", "multideck"))
     mode.add_argument("--evaluate", type=Path)
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--data-index", type=Path, help="两种学生共用的分片偏移、切分与训练集归一化统计")
+    parser.add_argument("--holdout-seeds", type=Path, help="近似牌组留出种子 JSON 数组，两座位均隔离")
+    parser.add_argument("--resume", action="store_true", help="从输出目录的 resume.pt 继续相同训练")
+    parser.add_argument("--save-every", type=int, default=500, help="保存进度并抽查验证集前128局的更新间隔")
+    parser.add_argument("--max-updates", type=int, help="本次最多更新次数，不改变总预算或学习率曲线")
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--bf16", action="store_true")
     parser.add_argument("--seed", type=int, default=42)
@@ -128,6 +187,10 @@ def main():
     args = parser.parse_args()
     if args.student and args.out is None:
         parser.error("--student requires --out")
+    if args.evaluate and (args.resume or args.max_updates is not None):
+        parser.error("Evaluation does not update or resume training")
+    if args.save_every < 1 or (args.max_updates is not None and args.max_updates < 1):
+        parser.error("Expected positive update limits")
     if args.batch_games < 1 or args.epochs < 1 or not math.isfinite(args.lr) or args.lr <= 0:
         parser.error("Expected positive batch size, epochs and finite positive learning rate")
     run(args)
