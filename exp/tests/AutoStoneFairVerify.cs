@@ -15,6 +15,7 @@ internal static partial class TurnValueExperiment
         FairHiddenShuffle();
         FairHandBinding();
         FairMapBinding();
+        VerifyBoundActions();
         FairCapturedSpell();
         VerifyHandOffers();
         VerifyDeckOffers();
@@ -270,6 +271,9 @@ internal static partial class TurnValueExperiment
             int chosen = p.Choice.Choices[1];
             FairMove(game, trace, t => t is ChooseTask choice && choice.Choices.Contains(chosen));
             var effect = p.AppliedEnchantments.Single(e => e.Card.Id == id + "e");
+            var facts = trace.Facts(game, p);
+            Require(facts.Own.Hand.Single(facts.IsBoundHand).EntityId == chosen,
+                $"{id}: only the selected copy may receive the second discovery.");
             var own = SrbEncode(game, trace, 1).State.Tokens.Single(t => t.CardId == id + "e");
             Require(p.HandZone.Last().Id == chosen && effect[GameTag.TAG_SCRIPT_DATA_NUM_1] == chosen &&
                 effect[GameTag.TAG_SCRIPT_DATA_NUM_2] > 0 && own.Zone == 6 &&

@@ -28,6 +28,8 @@ internal static partial class TurnValueExperiment
             Require(!PayloadRules.Entries(other.IdEntityDic[marker.Id]).Any(),
                 "The opposite seat received private choices from Odd Map.");
             var state = FairChoiceTemplate(Game.LoadSnapshot(game.SaveSnapshot()), seat, trace).Instantiate(3);
+            Require(state.Facts.Own.Hand.Single(state.Facts.IsBoundHand).EntityId == chosen.Id,
+                "Odd Map did not distinguish the selected copy from its duplicate.");
             foreach (var card in new[] { duplicate, chosen })
             {
                 var live = game.CloneExact();

@@ -831,6 +831,8 @@ public sealed class FairFacts
     public readonly bool HealingDoesDamage;
     public readonly FairPlayer Own, Opponent;
     public readonly IReadOnlyDictionary<string, int> OwnDeckKnowledge;
+    private readonly List<FairCard> boundHand;
+    internal bool IsBoundHand(FairCard card) => boundHand?.Contains(card) == true;
     // Derived public bounds belong to this immutable snapshot, including the reversed reply perspective.
     internal long? OwnThreatBound, OpponentThreatBound;
     internal FairFacts(EngineGame game, EngineController owner, int opponentSecrets, IReadOnlyDictionary<string, int> ownDeck,
@@ -845,9 +847,32 @@ public sealed class FairFacts
         OpponentSecretCount = opponentSecrets; OwnDeckKnowledge = ownDeck;
         HealingDoesDamage = owner.ControllerAuraEffects[GameTag.HEALING_DOES_DAMAGE] != 0;
 #if ENGINE_SOURCE
-        if (!HealingDoesDamage && owner.AppliedEnchantments is { } effects)
+        if (owner.AppliedEnchantments is { } effects)
             for (int i = 0; i < effects.Count; i++)
-                if (effects[i].Card.Id == "CATA_301e") { HealingDoesDamage = true; break; }
+            {
+                var effect = effects[i];
+                string id = effect.Card.Id;
+                if (id == "CATA_301e") HealingDoesDamage = true;
+                // 这些联动记在玩家身上，手牌自身的数值和标签仍可完全相同。
+                int first, second = 0;
+                if (FairCard.IsHandBinding(id))
+                {
+                    first = effect.ScriptTag1;
+                    if (id == "BE_EVENT_103e") second = effect.ScriptTag2;
+                }
+                else if ((id == "TLC_515e" || id == "TLC_464e") && effect[DiscoverRealRules.Pending] == 0
+                    && effect[DiscoverRealRules.WatchedTurn] == Turn && effect[DiscoverRealRules.WatchedDefinition] != 0)
+                    first = effect[DiscoverRealRules.WatchedEntity];
+                else if (id == "TLC_824e")
+                    first = PayloadRules.Entries(effect, 1).SingleOrDefault()?[PayloadRules.Value] ?? 0;
+                else continue;
+                for (int j = 0; j < Own.Hand.Count; j++)
+                {
+                    var card = Own.Hand[j];
+                    if (card.EntityId != 0 && (card.EntityId == first || card.EntityId == second))
+                        (boundHand ??= new List<FairCard>()).Add(card);
+                }
+            }
         DistinctFriendlyCharactersDamagedThisTurn = game.HistoryFacts.DistinctCharactersDamagedThisTurn(owner.Id);
 #endif
     }
