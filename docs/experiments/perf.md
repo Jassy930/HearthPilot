@@ -345,6 +345,8 @@ uv run --active python native/compare_search.py "$reference" "$candidate" "$poli
 
 新旧包均捕获一次 22,324,240 字节的申请，换算为 21,804 KiB。新包调用链是搜索中的 `Game.Process → HistoryRecorder.Play → HistoryDefinition.Freeze → SnapshotSchema.Fields`，触发 `SnapshotSchema` 静态初始化，`RegisteredDefinitionTypes` 遍历卡牌时扩容 `HashSet<object>`。因此该尺寸有明确的进程级初始化来源。另一个 2,052 KiB 尺寸也可能来自共享池的 2 MiB 字节数组。正式采集没有抓取告警发生时的栈，不能仅凭大小断定每条告警的来源或是否泄漏。保留全部长局和告警。
 
+**12 月 16 日复核。** 主线报告 `269c058` 第五批 8×9 BF16 采样前两组耗时 251.324 和 254.941 秒。首组无告警，起始种子 9002048 的第二组第 0 片出现 3,188 KiB 告警。该版 `AutoWrite` 仍先将整局序列化为字符串。按上面的分配公式，这一尺寸可对应含单个换行符的 1,630,197–1,632,244 字节 ASCII 行。北京时间 04:20 预检时 dt 可用内存 12.92 GiB，低于 18 GiB 门槛，未读取该片。没有告警时的调用栈，不能确认具体来源、泄漏或两组耗时差的原因。
+
 ## 2026-12-15 · 批量补充小对象与淘汰搜索分支
 
 ### 批量补充
