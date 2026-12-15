@@ -2,7 +2,8 @@
 set -euo pipefail
 
 out=$(realpath "${1:?需要一个新建的生成目录}")
-cd "$(dirname "$0")/../.."
+# MSBuild 以真实路径列出源文件，软链接工作目录也必须使用同一根路径。
+cd -P "$(dirname "$0")/../.."
 version=10.0.13
 tool=$out/IL2CXX
 mkdir "$tool" "$out/pal" "$out/fixtures"

@@ -11,6 +11,7 @@ import torch
 
 from decision_probe import Probe, public_batch, public_sets, run, search_scores, select
 from decision_probe_visibility import peak_prior
+from distill_data import data_files
 import train_autostone as auto
 
 
@@ -102,6 +103,34 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(report["opening"]["all"]["decisive"], 1)
         self.assertEqual(report["segments"]["observed_finish"]["rows"], 0)
 
+    @patch("decision_probe.combo_cards", return_value={"b"})
+    def test_sequence_labels_stay_on_the_recorded_turn(self, _):
+        g = game()
+        step = g["Steps"][0]
+        start = deepcopy(step)
+        start["State"]["Tokens"].extend(dict(start["State"]["Tokens"][2], Zone=5) for _ in range(3))
+        start["Actions"] += [dict(start["Actions"][2], SourceCardId="x")] * 3
+        start.update(SearchQ=None, SearchVisits=None, ChosenIdx=3)
+        third = deepcopy(step)
+        third["Actions"][2]["SourceCardId"] = "x"
+        third["ChosenIdx"] = 2
+        g["Steps"] = [start, dict(step, ChosenIdx=2), third, step]
+        groups = next(select(g, Counter(), sequences=True))[2]
+        for name in ("observed_clear", "observed_win_chain", "observed_combo_setup", "observed_three_cards"):
+            self.assertEqual(groups[name], {3})
+            self.assertNotIn(name, next(select(g, Counter()))[2])
+        start["State"]["Tokens"][-1]["Attrs"] = [0] * 6 + [1] + [0] * 37
+        self.assertNotIn("observed_clear", next(select(g, Counter(), sequences=True))[2])
+        g["Steps"] = [dict(step, ChosenIdx=4), dict(step, Turn=4, Seat=2, ChosenIdx=3),
+                      dict(step, Turn=5, ChosenIdx=2), dict(step, Turn=7, ChosenIdx=3)]
+        g.update(Winner=2, Turns=7)
+        groups = next(select(g, Counter(), sequences=True))[2]
+        self.assertEqual(groups["played_next_turn"], {2})
+        self.assertNotIn("observed_combo_setup", groups)
+        self.assertNotIn("observed_win_chain", groups)
+        g["Steps"].insert(0, dict(step, ChosenIdx=2))
+        self.assertFalse(any("played_next_turn" in row[2] for row in select(g, Counter(), sequences=True)))
+
     @torch.inference_mode()
     def test_training_equivalence_and_prefix_only(self):
         g = game()
@@ -154,6 +183,26 @@ class ProbeTests(unittest.TestCase):
             for split, seed in (("holdout", 10), ("validation", 20)):
                 self.assertEqual(metrics[split]["coverage"]["games"], 2)
                 self.assertEqual(metrics[split]["segments"]["coin"]["example"]["seed"], seed)
+            args.data_index = path / "data.pt"
+            offsets = [(0, len("".join(lines[:i]).encode()), json.loads(line)["Seed"]) for i, line in enumerate(lines)]
+            source = dict(files=data_files([path])[1], held=[10])
+            torch.save(dict(source=source, splits=[offsets[2:4], offsets[4:], offsets[:2]]), args.data_index)
+            with patch("decision_probe.read_shard", side_effect=AssertionError("unexpected rescan")):
+                self.assertEqual(run(args), metrics)
+            args.defer_holdout = True
+            with patch.object(auto, "load_indexed_games", wraps=auto.load_indexed_games) as load:
+                self.assertEqual(run(args), {"validation": metrics["validation"]})
+                self.assertEqual([call.args[0][0].seed for call in load.call_args_list], [20, 20])
+            with patch.object(args, "holdout_seeds", None), self.assertRaisesRegex(ValueError, "requires"):
+                run(args)
+            args.defer_holdout = False
+            torch.save(dict(source=source, splits=[[], [(0, 0, 20)], offsets[:2]]), args.data_index)
+            with self.assertRaisesRegex(ValueError, "indexed seed"):
+                run(args)
+            shard.write_text("".join(lines) + "\n")
+            with self.assertRaisesRegex(ValueError, "fresh data index"):
+                run(args)
+            args.data_index = None
             for malformed in (lines[:-1], lines * 2):
                 shard.write_text("".join(malformed))
                 with self.assertRaises(ValueError):

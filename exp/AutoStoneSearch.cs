@@ -229,6 +229,13 @@ internal static partial class TurnValueExperiment
 
     private static int Salt(int seed, int actor, int turn, int world) => Salt(Salt(seed, actor, turn), 0, world);
 
+    private static FairBotState.FairWorldTemplate GumbelTemplate(Game game, int actor, AutoMatchTrace trace,
+        IReadOnlyDictionary<string, int> ownDeck = null) =>
+        FairBotState.CreateTemplate(game, actor, DeckStyle.Control, new FairOptions {
+            TrackOwnDeck = true, Observations = trace.Ledger(actor), RemoveOpponentSecrets = true,
+            MaterializeOwnDeckTriggers = true, ExplicitOwnDeck = ownDeck, ShowOwnCarriedCards = true, ShowPublicCaptures = true
+        });
+
     private sealed class AutoQAggregation
     {
         public readonly int[] Visits;
@@ -793,7 +800,7 @@ internal static partial class TurnValueExperiment
         private V63Turn CreateV63Turn(Game game, FairBotState root, bool finalistTeacher = false)
         {
             var ctrl = Seat(game, actor);
-            var played = AutoPublicPlays(game, ctrl);
+            var played = PolicyPublicPlays(trace.Log(actor), ctrl);
             var evaluator = CreateV63Evaluator(root, played);
             if (!finalistTeacher && search.EotEval != "v63_deep" && search.ReplyMode != "v63_minimax")
                 return new V63Turn(evaluator, played, null, 0, 0, 0, 0);
@@ -923,8 +930,13 @@ internal static partial class TurnValueExperiment
             beforeEnd == null ? V7EotKey(state) : V7EotKey(state) + "|pre:" + V7EotKey(beforeEnd);
 
         // 同一个根的起始牌表固定，但到达相同局面的行动前缀可能不同。
-        private string WithPublicCounts(string key, AutoEventLog log) =>
-            startingCards == null ? key : key + "|events:" + string.Join(",", log.VisibleCounts());
+        private string WithPublicCounts(string key, AutoEventLog log)
+        {
+            if (startingCards == null) return key;
+            if (!publicHistory) return key + "|events:" + string.Join(",", log.VisibleCounts());
+            var (counts, window) = log.PublicContext();
+            return key + "|events:" + string.Join(",", counts) + "|recent:" + string.Join(",", window);
+        }
 
         private AutoEndpointKey NeuralEndpointKey(FairBotState state, AutoEventLog log, int world = -1) =>
             startingCards == null ? FastV7EotKey(state, world, turnEvalCache?.EndpointCards)
@@ -932,7 +944,7 @@ internal static partial class TurnValueExperiment
 
         public AutoSearchResult ChooseGumbelSearch(Game game, PlayerTask[] legal, float rootValue, float[] rootLogits,
             bool lethalPlausible, bool recordPolicy, int requiredRoot = -1, Action<AutoTurnCandidate> collect = null,
-            AutoState rootSample = null, bool capturePath = false)
+            AutoState rootSample = null, bool capturePath = false, long deadline = 0)
         {
             search.RequireClockHead(model);
             bool useClock = search.UseClock;
@@ -949,7 +961,7 @@ internal static partial class TurnValueExperiment
             {
                 var ctrl = Seat(game, actor);
                 var facts = trace.Facts(game, ctrl);
-                var played = AutoPublicPlays(game, ctrl);
+                var played = PolicyPublicPlays(rootLog, ctrl);
                 rootSample = EncodeAutoState(game, ctrl, facts, played, trace.Temporal(game, ctrl, facts, played),
                     rootLog.TurnStep, out _);
                 WithContext(rootSample, rootLog, ctrl.PlayerId == actor);
@@ -1063,10 +1075,22 @@ internal static partial class TurnValueExperiment
             };
             int currentPhase = -1;
             int budgetLeft = totalK;
+            long phaseStart = 0;
             Span<int> rolloutNumbers = stackalloc int[2];
             var rootActiveSnapshot = string.IsNullOrEmpty(search.EvDiagLog) ? null : active;
             for (int phase = 0; phase < phases && budgetLeft > 0; phase++)
             {
+                // 限时对战只在阶段之间停。下一轮按上一轮耗时估算，保留同轮候选的完整比较。
+                if (deadline != 0)
+                {
+                    long now = System.Diagnostics.Stopwatch.GetTimestamp();
+                    if (deadline - now <= (phase == 0 ? 0 : now - phaseStart))
+                    {
+                        StoppedForTime = true;
+                        break;
+                    }
+                    phaseStart = now;
+                }
                 currentPhase = phase;
                 bool spendRemaining = phase == phases - 1 || active.Length == 1;
                 int perAction = spendRemaining ? budgetLeft / active.Length
@@ -1149,6 +1173,8 @@ internal static partial class TurnValueExperiment
                     running = next;
                 }
 
+                // 走满深度的路径仍有可评估的局面。沿用实际历史，不补结束回合动作。
+                if (running.Count != 0) completed.AddRange(running);
                 if (search.TrailingHp) AddTrailingHeroPowerSiblings(completed);
                 var keys = completed.Select(lane =>
                 {
@@ -1824,10 +1850,8 @@ internal static partial class TurnValueExperiment
                 }
             }
 
-            FairBotState CreateRoot(int worldSeed) => TryV7Simulation(() => (template ??= FairBotState.CreateTemplate(game, actor,
-                DeckStyle.Control, new FairOptions { TrackOwnDeck = true, Observations = trace.Ledger(actor),
-                    RemoveOpponentSecrets = true, MaterializeOwnDeckTriggers = true, ExplicitOwnDeck = explicitOwnDeck,
-                    ShowOwnCarriedCards = true, ShowPublicCaptures = true })).Instantiate(worldSeed));
+            FairBotState CreateRoot(int worldSeed) => TryV7Simulation(() =>
+                (template ??= GumbelTemplate(game, actor, trace, explicitOwnDeck)).Instantiate(worldSeed));
 
             AutoEndpointKey EndpointKey(SearchLane lane)
             {

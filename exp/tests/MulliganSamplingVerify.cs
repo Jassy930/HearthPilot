@@ -1,4 +1,5 @@
 using SabberStoneCore.Enums;
+using SabberStoneCore.Tasks.PlayerTasks;
 
 internal static partial class TurnValueExperiment
 {
@@ -85,6 +86,51 @@ internal static partial class TurnValueExperiment
         var shortDeck = Capture([new(1, unique, 1), new(2, filler, 1)], false, [unique, filler, twin], masks: 4, expectedKeeps: []);
         Check(shortDeck.Take(draws).All(s => s.Hand.Select(c => c.Id).SequenceEqual(new[] { twin, filler, unique }) && s.OwnDeck.Length == 0),
             "With only one replacement available, the unfilled slot stays and the first draw picks the returned card.");
+
+        var pending = Capture([new(1, unique, 1), new(2, filler, 1)], false,
+            [unique, filler, twin, "TIME_020", "TIME_875t"], masks: 4, expectedKeeps: []);
+        for (int i = 0; i < pending.Length; i++)
+            Check(pending[i].Hand.SequenceEqual(shortDeck[i].Hand) && pending[i].OwnDeck.Length == 0 &&
+                pending[i].Dense64[21] == 0, "Self-removing opening cards cannot be replacements or the first draw.");
+
+        var blocked = Capture(secondOffers, true,
+            [quest, sidequest, unique, twin, "TIME_020", "TIME_875t"], masks: 4, expectedKeeps: [11, 12]);
+        foreach (var sample in blocked)
+        {
+            CheckDeck(sample, [quest, sidequest, unique, twin], 0);
+            Check(sample.Hand.Count(c => c.Id == coin) == 1, "No replacement available must preserve the Coin.");
+        }
+
+        const string storm = "TLC_EVENT_400";
+        var side = Capture([new(30, unique, 1), new(20, storm, 1), new(10, twin, 4)], false,
+            [unique, storm, twin, filler, filler], masks: 4, expectedKeeps: [20]);
+        Check(side.All(s => s.Hand[1].Id == storm), "A forced Sidequest cannot displace another slot.");
+
+        // 只剩一张可换牌时，每个保留集合的换入和先手首抽都唯一，可直接与实局逐槽核对。
+        foreach (int seat in new[] { 1, 2 })
+        {
+            string[] deck = seat == 1 ? [unique, twin, filler, "CS2_029"] : [unique, twin, filler, "CS2_029", "CS2_179"];
+            var game = FairFixture(own: seat == 1 ? deck : null, enemy: seat == 2 ? deck : null, mulligan: true);
+            var offered = Seat(game, seat).HandZone.Select(c => new MulliganCard(c.Id, c.Card.Id, c.Card.Cost)).ToArray();
+            var byId = offered.Where(c => c.CardId != coin).OrderBy(c => c.EntityId).ToArray();
+            int masks = 1 << byId.Length;
+            var samples = Capture(offered, seat == 2, deck, masks, expectedKeeps: []);
+            for (int mask = 0; mask < masks; mask++)
+            {
+                var branch = game.CloneExact(history: true);
+                var player = Seat(branch, seat);
+                var keep = byId.Where((_, i) => (mask & (1 << i)) != 0).Select(c => c.EntityId).ToList();
+                foreach (var p in new[] { branch.Player2, branch.Player1 })
+                    Check(branch.Process(ChooseTask.Mulligan(p, p == player ? keep : p.Choice.Choices.ToList())), "Opening rejected.");
+                branch.MainBegin();
+                var actual = player.HandZone.Select(c => c.Card.Id).ToArray();
+                foreach (var sample in samples.Skip(mask * draws).Take(draws))
+                    Check(sample.Hand.Select(c => c.Id).SequenceEqual(actual), $"Wrong hand slots for seat {seat}, mask {mask}.");
+                var tokens = AutoTurn0State(samples[mask * draws], player.BaseClass, player.Opponent.BaseClass).Tokens.Where(t => t.Zone == 3);
+                Check(tokens.Select(t => t.CardId).SequenceEqual(actual) && !tokens.Where((t, i) => t.Slot != i || t.Attrs[9] != i / 10f).Any(),
+                    "Opening tokens or slot features differ from the game.");
+            }
+        }
 
         Console.WriteLine("Mulligan sampling regression passed.");
         return 0;

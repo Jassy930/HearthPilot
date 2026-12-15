@@ -19,7 +19,8 @@ internal static class EvHooksRegressionProof
         var failures = new List<string>();
         foreach (var test in new Action[] { TotemEncoding, ChooseOneDefinition, ZombeastTypes,
             RootDeathsBeforeGreen, FairSuspicion, UniformMutationTypes, FairFutureSuspicion,
-            FairNestedMetadata, FairWholeViewPrivacy, FairHiddenDescendants, FairOpeningDeckPrivacy, FairQueuedCraftPrivacy, FairOwnCraftRewardVisible, ModifiedDecisionBattlecry, ModifiedAffordableSpellBattlecry, ModifiedPoolRecipes })
+            FairNestedMetadata, FairLazyOffers, FairTransformedCreator, FairWholeViewPrivacy,
+            FairHiddenDescendants, FairOpeningDeckPrivacy, FairQueuedCraftPrivacy, FairOwnCraftRewardVisible, ModifiedDecisionBattlecry, ModifiedAffordableSpellBattlecry, ModifiedPoolRecipes })
         {
             try { test(); Console.WriteLine("PASS " + test.Method.Name); }
             catch (Exception e) { failures.Add(test.Method.Name + ": " + e); Console.WriteLine("FAIL " + test.Method.Name + ": " + e.Message); }
@@ -35,6 +36,19 @@ internal static class EvHooksRegressionProof
             EvHooksCardsProof.Pick(game,modified);
             PlayEntity(game,game.Player1,game.IdEntityDic[modified]);
             Check(game.Player1.Choice!=null,"modified Xavius opens its inherited Battlecry decision");
+            var fair = FairBotState.CreateTemplate(game, 1, DeckStyle.Value, new FairOptions()).Instantiate(37);
+            Check(fair.Actions.Length == game.Player1.Choice.Choices.Count, "modified decision retains legal actions");
+            foreach (var action in fair.Actions)
+            {
+                var branch = fair.ApplyLegal(action);
+                while (branch.FingerprintGame.Player1.Choice != null) branch = branch.ApplyLegal(branch.Actions.First());
+                Check(branch.FingerprintGame.IdEntityDic[modified].Card.Id == "EDR_856"
+                    && !branch.FingerprintGame.Resolution.HasSuspendedEffect, "modified decision resolves as the visible card");
+            }
+            Check(fair.Facts.Own.Board.Any(m => m.CardId == "EDR_856")
+                && !fair.FingerprintGame.Player1.NativeTags.Values.Contains(133446)
+                && !fair.FingerprintGame.IdEntityDic.Values.Any(e => e.Card.Id == "JAIL_EVENT_100t"),
+                "the action, board and continuation expose only the visible identity");
             foreach(var next in new[]{game.CloneExact(history:true),Game.LoadSnapshotWithPools(game.SaveSnapshot(),game.OfflinePools),game}) {
                 B15PoolTest.AnswerAll(next);
                 Check(next.Player1.Choice==null && !next.Resolution.HasSuspendedEffect
@@ -292,6 +306,83 @@ internal static class EvHooksRegressionProof
             DetachedMetadata(offered,offered.CurrentPlayer.Choice.Choices);
         }
     }
+    private static Game ForkOffers(Game parent) =>
+        parent.CloneExact(history:false, suppressPowerHistory:true, lazyDormant:true);
+
+    private static void SameOffers(Game expected, Game actual)
+    {
+        Check(Canonical.State(expected) == Canonical.State(actual)
+            && expected.HistoryFacts.CanonicalText() == actual.HistoryFacts.CanonicalText()
+            && expected.Random.CaptureState().Equals(actual.Random.CaptureState()),
+            "lazy projection matches full projection in state, history and RNG");
+    }
+
+    private static void FairLazyOffers()
+    {
+        var parent = QuestLifecycleProof.Fixture();
+        Play(parent, parent.Player1, "JAIL_EVENT_100");
+        var ids = parent.Player1.Choice.Choices.ToArray();
+        int special = ids.Single(id => parent.IdEntityDic[id].Card.Id == "JAIL_EVENT_100t");
+        // 即使创建者不可见，特殊选项也必须按自身定义投影。
+        parent.IdEntityDic[special][GameTag.CREATOR] = 0;
+        int top = parent.Player1.DeckZone.TopCard.Id;
+        var rng = parent.Random.CaptureState();
+        var child = ForkOffers(parent);
+        var sibling = ForkOffers(parent);
+        DiscoverRealRules.RedactSuspiciousOffers(child);
+        Check(child.IdEntityDic.LocalAt(top) == null && child.Player1.DeckZone.SharesSlots(parent.Player1.DeckZone),
+            "unrelated deck stays borrowed while projecting the pending choice");
+        Check(ids.Length > 1 && ids.All(id => child.IdEntityDic.LocalAt(id) != null),
+            "both ordinary and suspicious offers are local before projection");
+        DetachedMetadata(child, ids);
+        foreach (var game in new[] { parent, sibling })
+            Check(game.IdEntityDic.RawAt(special).Card.Id == "JAIL_EVENT_100t" && game.Random.CaptureState().Equals(rng),
+                "projection leaves parent and sibling answers private");
+        foreach (var actor in sibling.IdEntityDic.Values) Watfin.RedactForFairView(actor);
+        // Canonical.State 会读遍实体，先保留仍然借用牌库的分支用于续打。
+        var continuation = ForkOffers(child);
+        SameOffers(sibling, child);
+        EvHooksCardsProof.Pick(sibling, special);
+        EvHooksCardsProof.Pick(continuation, special);
+        SameOffers(sibling, continuation);
+        Check(parent.Player1.Choice != null && parent.IdEntityDic[special].Card.Id == "JAIL_EVENT_100t",
+            "answering a fork leaves the parent choice pending");
+    }
+
+    private static void FairTransformedCreator()
+    {
+        foreach (bool intoWatfin in new[] { true, false })
+        {
+            var parent = QuestLifecycleProof.Fixture();
+            var owner = parent.Player1;
+            var creator = Add(owner, intoWatfin ? "CS2_182" : "JAIL_EVENT_100");
+            var offer = Entity.FromCard(owner, Cards.FromId("CS2_231"), zone:owner.SetasideZone);
+            offer[GameTag.CREATOR] = creator.Id;
+            var unrelated = Entity.FromCard(owner, Cards.FromId("CS2_182"), zone:owner.SetasideZone);
+            unrelated[GameTag.CREATOR] = int.MaxValue;
+            var other = Add(owner, "JAIL_EVENT_100");
+            var child = ForkOffers(parent);
+            var expected = ForkOffers(parent);
+            foreach (var game in new[] { child, expected })
+                Generic.ChangeEntityBlock(game.Player1, game.IdEntityDic[creator.Id],
+                    Cards.FromId(intoWatfin ? "JAIL_EVENT_100" : "CS2_182"), true);
+            Check(child.IdEntityDic.LocalAt(offer.Id) == null, "offer still borrows the old creator's game");
+            DiscoverRealRules.RedactSuspiciousOffers(child);
+            Check((child.IdEntityDic.LocalAt(offer.Id) != null) == intoWatfin
+                && child.IdEntityDic.LocalAt(unrelated.Id) == null, "only the current branch creator selects the offer");
+            if (intoWatfin) DetachedMetadata(child, new[] { offer.Id });
+            foreach (var actor in expected.IdEntityDic.Values) Watfin.RedactForFairView(actor);
+            SameOffers(expected, child);
+            Check(ReferenceEquals(offer.Card, Cards.FromId("CS2_231")), "parent retains its original definition");
+            if (intoWatfin) continue;
+            Generic.ChangeEntityBlock(child.Player1, child.IdEntityDic[other.Id], Cards.FromId("CS2_182"), true);
+            var empty = ForkOffers(child);
+            DiscoverRealRules.RedactSuspiciousOffers(empty);
+            Check(empty.HasWatfinRule && empty.Player1.DeckZone.SharesSlots(child.Player1.DeckZone),
+                "stale Watfin flag does not materialize the deck after both creators transform away");
+        }
+    }
+
     private static void NoPrivateIdentity(FairBotState fair, IEnumerable<string> forbidden, string context)
     {
         // Walk the whole reference graph, not a selection of fields; Unknown has no snapshot definition.

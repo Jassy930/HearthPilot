@@ -25,6 +25,7 @@ cmp "$run/cards.ref.json" "$run/卡牌 📋.json"
 
 "${worker[@]}" advisor-live-smoke
 "${worker[@]}" client-wire-verify
+"${worker[@]}" autostone-fair-verify
 "${worker[@]}" autostone-beam-ev-verify
 
 # 先用固定评估器生成候选，再核对实际写出的字段、空值和隐藏信息。
@@ -36,6 +37,8 @@ for variant in ref native; do
     else
         app=("${worker[@]}")
     fi
+    "${app[@]}" mulligan-sampling-verify > "$run/$variant.mulligan"
+    grep -Fxq 'Mulligan sampling regression passed.' "$run/$variant.mulligan"
     "${app[@]}" autostone-srb-sample "${srb[@]}" fixture=1 score_s5=0 seeds=3 target_roots=4 \
         search_mode=gumbel rollout_k=16 out="$run/$variant.roots"
     "${app[@]}" autostone-srb-render "${srb[@]}" in="$run/$variant.roots" out="$run/$variant.render"
@@ -57,7 +60,7 @@ for stage in disagree rollouts scores delta meta; do
     test "$(wc -l < "$run/ref.$stage")" -eq 2
     cmp "$run/ref.$stage" "$run/native.$stage"
 done
-for stage in roots render audit; do
+for stage in mulligan roots render audit; do
     cmp "$run/ref.$stage" "$run/native.$stage"
 done
 "${worker[@]}" autostone-srb-render-verify "${srb[@]}" in="$run/native.roots" cases=4
@@ -115,13 +118,30 @@ echo "$(cat "$pool.sha256")  $pool" | sha256sum -c -
 # 这里只解析对照程序集中的 IL 字节，不执行其中的代码。
 proof=$root/fasterstone/tests/engine-proof/bin/Release/net10.0/EngineProof.dll
 isolated "$bin/EngineProof" --il-calls "$proof"
+# 旧录制使用仓库随附的池。两端都要验证，避免各自能往返但定义、元数据或分支行为不同。
+for suite in recorded-rules fair-ectoplasm suppressed-hand snapshot-definitions snapshot-field-metadata \
+    fair-transfer fair-discard fair-augur fair-rat-burglar fair-autonomous-turn fair-autoplay fair-turn-expiry \
+    ev-hooks-regressions b18-t-generated b15-assemble-cards b18-t-misc-rajh-cards; do
+    fixtures="$root/fasterstone"
+    if [[ "$suite" == recorded-rules ]]; then fixtures="$root/exp"; fi
+    (cd "$fixtures" && dotnet "$proof" "--$suite-only") > "$run/ref/$suite.txt"
+    (cd "$fixtures" && isolated "$bin/EngineProof" "--$suite-only") > "$run/native/$suite.txt"
+    grep -q '^PASS ' "$run/ref/$suite.txt"
+    cmp "$run/ref/$suite.txt" "$run/native/$suite.txt"
+    cat "$run/native/$suite.txt"
+done
 # 两端独立写出，再交换读取并续打，避免只验证各自的编解码自洽。
 dotnet "$proof" --snapshot-export "$run/ref/exchange"
 isolated "$bin/EngineProof" --snapshot-export "$run/native/exchange"
+for side in ref native; do
+    test -s "$run/$side/exchange/observed.snapshot"
+    test -s "$run/$side/exchange/observed.snapshot.known"
+done
 isolated "$bin/EngineProof" --snapshot-child "$run/ref/exchange"
 dotnet "$proof" --snapshot-child "$run/native/exchange"
 diff -qr "$run/ref/exchange" "$run/native/exchange"
-for suite in runtime shared-fixtures clone events hero-shield poisonous targeting achievement-history offline-pool-decisions snapshot-schema-ids rewind cross-class standard-sets; do
+for suite in runtime shared-fixtures clone mulligan-replacements events hero-shield poisonous targeting achievement-history offline-pool-decisions snapshot-schema-ids rewind cross-class standard-sets \
+    opening-returns board-returns shatter-burns; do
     isolated "$bin/EngineProof" "--$suite-only"
 done
 isolated "$bin/EngineProof" --decisions-only --full

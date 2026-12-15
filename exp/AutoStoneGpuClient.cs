@@ -53,6 +53,8 @@ internal static partial class TurnValueExperiment
         private bool hasDeltaHead;
         private bool hasClockHead;
         private bool deckContext;
+        private bool publicHistory;
+        private static readonly byte[] EmptyDeltas = new byte[MaxWireEvents * 24];
         private ThreadLocal<StepCache> stepCaches;
         private int disposed;
 
@@ -62,6 +64,15 @@ internal static partial class TurnValueExperiment
             {
                 _ = Vocabulary();
                 return hasDeltaHead;
+            }
+        }
+
+        internal bool UsesPublicHistory
+        {
+            get
+            {
+                _ = Vocabulary();
+                return publicHistory;
             }
         }
 
@@ -167,6 +178,12 @@ internal static partial class TurnValueExperiment
             hasClockHead = json.RootElement.TryGetProperty("has_clock_head", out var clock) && clock.ValueKind == JsonValueKind.True;
             deckContext = json.RootElement.TryGetProperty("use_deck_context", out var context)
                 && context.ValueKind == JsonValueKind.True;
+            publicHistory = json.RootElement.TryGetProperty("history_mode", out var mode)
+                && mode.ValueKind == JsonValueKind.String && mode.ValueEquals("public");
+            var summary = json.RootElement.TryGetProperty("public_history", out var variant) ? variant.GetString() : null;
+            if (publicHistory ? !deckContext || summary is not ("public_counts" or "recent" or "turns" or "decay")
+                : summary is not (null or "counts"))
+                throw new InvalidDataException("Inconsistent public history and deck metadata.");
             var ids = json.RootElement.GetProperty("vocab").Deserialize(WorkerJson.Default.DictionaryStringInt32)
                 ?? throw new InvalidDataException("Missing AutoStone GPU vocabulary.");
             if (Environment.GetEnvironmentVariable("AUTOSTONE_BENCH_CLIENT_CACHE") == "1"
@@ -199,7 +216,7 @@ internal static partial class TurnValueExperiment
         {
             var ids = Vocabulary();
             if (!deckContext) return null;
-            if (deck == null) throw new InvalidDataException("deck_v1 requires the acting player's original deck.");
+            if (deck == null) throw new InvalidDataException("Deck context requires the acting player's original deck.");
             var rows = new List<(int Card, int Count, int Owner, int Role)>();
             foreach (var group in deck.Main.GroupBy(card => card.Id))
             {
@@ -242,7 +259,7 @@ internal static partial class TurnValueExperiment
             {
                 var cards = state.StartingCards;
                 if (cards == null || cards.Length == 0 || cards.Length % 4 != 0 || state.EventCounts?.Length != 32)
-                    throw new InvalidDataException("Missing deck_v1 starting cards or public history counts.");
+                    throw new InvalidDataException("Missing starting cards or public history counts.");
                 w.Write(cards.Length / 4);
                 foreach (int value in cards) w.Write(value);
                 foreach (int value in state.EventCounts) w.Write(value);
@@ -266,6 +283,24 @@ internal static partial class TurnValueExperiment
         private void WriteState(BinaryWriter w, AutoState state, AutoEvent[] events, Dictionary<string, int> ids)
         {
             WriteStateFields(w, state, ids);
+            if (publicHistory)
+            {
+                var window = state.PublicEvents;
+                if (window == null || window.Length > MaxWireEvents)
+                    throw new InvalidDataException("Missing or oversized public history.");
+                w.Write(window.Length);
+                // 沿用原帧布局，只发送公开类别、行动方和回合。
+                w.Write(EmptyDeltas, 0, window.Length * 8);
+                foreach (int code in window)
+                {
+                    w.Write((byte)(code & 15));
+                    w.Write((byte)((code >> 4) & 1));
+                    w.Write((ushort)0);
+                    w.Write((byte)(code >> 5));
+                }
+                w.Write(EmptyDeltas, 0, window.Length * 24);
+                return;
+            }
             var recent = events.AsSpan(Math.Max(0, events.Length - MaxWireEvents));
             w.Write(recent.Length);
             foreach (var ev in recent) w.Write(VocabId(ids, ev.SourceCardId));
@@ -633,6 +668,7 @@ internal static partial class TurnValueExperiment
                         var state = AutoTurn0State(sample, ownClass, oppClass);
                         state.StartingCards = startingCards;
                         state.EventCounts = counts;
+                        if (publicHistory) state.PublicEvents = [];
                         return state;
                     }),
                         Array.ConvertAll(samples, _ => Array.Empty<AutoEvent>())));

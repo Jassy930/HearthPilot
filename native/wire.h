@@ -19,16 +19,18 @@ constexpr int max_frame = 64 << 20;
 
 struct Masks {
     int version, vocab, events;
-    bool history, previous, deck_context;
+    bool history, previous, deck_context, skip_burns;
     std::vector<bool> global, eot;
     explicit Masks(const std::string& metadata) {
         std::istringstream in(metadata);
         std::string mode;
         if (!(in >> version >> mode >> vocab >> events) || version < 0 || version > 3 || vocab <= 0 || events <= 0 ||
-                (mode != "none" && mode != "full" && mode != "prev_turns" && mode != "deck_v1"))
+                (mode != "none" && mode != "full" && mode != "prev_turns" && mode != "deck_v1" && mode != "deck_v2" &&
+                 !(version == 3 && mode == "none_v2")))
             throw std::runtime_error("Export the V3 model with exp/export_native_policy.py");
-        deck_context = mode == "deck_v1";
-        history = mode == "full" || mode == "prev_turns";
+        deck_context = mode == "deck_v1" || mode == "deck_v2";
+        skip_burns = deck_context || mode == "none_v2";
+        history = mode == "full" || mode == "prev_turns" || mode == "deck_v2";
         previous = mode == "prev_turns";
         for (auto* mask : {&global, &eot}) {
             mask->resize(vocab + 1);
@@ -86,6 +88,29 @@ struct Reader {
         }
     }
 
+    static void check_public_history(const Row& r, int n) {
+        constexpr std::array<int, 8> kinds{1, 2, 3, 4, 6, 7, 9, 13};
+        auto visible = [&](int kind) { return std::ranges::find(kinds, kind) != kinds.end(); };
+        auto nonzero = [](auto value) { return std::bit_cast<uint32_t>(value) != 0; };
+        if (std::ranges::any_of(r.ev_src, nonzero) || std::ranges::any_of(r.ev_tgt, nonzero) ||
+            std::ranges::any_of(r.ev_delta, nonzero))
+            throw std::invalid_argument("Unexpected card or delta in public history");
+        int64_t total = 0;
+        for (int i = 0; i < 32; ++i) {
+            if (r.event_counts[i] && !visible(i % 16)) throw std::invalid_argument("Unexpected public event count");
+            total += r.event_counts[i];
+        }
+        // 计数覆盖整个可见前缀。超过窗口后只能逐类核对下界。
+        if (n != std::min<int64_t>(total, 256)) throw std::invalid_argument("Incomplete public history");
+        std::array<int, 32> seen{};
+        for (int i = 0; i < n; ++i) {
+            const auto* e = r.ev_meta.data() + 5 * i;
+            if (!visible(e[0]) || e[2] || e[3]) throw std::invalid_argument("Unexpected public event metadata");
+            int index = e[0] + 16 * e[1];
+            if (++seen[index] > r.event_counts[index]) throw std::invalid_argument("Inconsistent public event count");
+        }
+    }
+
     bool history(Row& r, Input input) {
         int n = count(256);
         if (masks.history) {
@@ -107,9 +132,8 @@ struct Reader {
             auto [kind, own, side, step, turn] = event;
             if (kind >= masks.events || own > 1 || side >= 7 || step >= 16 || turn >= 64)
                 throw std::invalid_argument("Invalid event metadata");
-            // 单独估值看末条事件，分组估值由根和候选的位置决定掩码。
-            // 结束回合的结算可能追加爆牌。旧模型沿用原掩码。
-            if (input == Input::value && !(masks.deck_context && kind == 13)) eot = kind == 6 && own == 1;
+            // 爆牌属于上一动作的结算。旧 none 包保留原判定，分组估值仍按根和候选位置。
+            if (input == Input::value && !(masks.skip_burns && kind == 13)) eot = kind == 6 && own == 1;
             if (masks.history) {
                 std::copy_n(event, 5, &r.ev_meta[5 * i]);
                 if (turn == 0 || (!own && kind != 13)) last_opp = std::max(last_opp, int(turn));
@@ -117,6 +141,7 @@ struct Reader {
         }
         if (masks.history) {
             read(r.ev_delta, n * 6);
+            if (masks.deck_context) check_public_history(r, n);
             if (masks.previous) {
                 while (n && r.ev_meta[n * 5 - 1] > last_opp) --n;
                 r.ev_src.resize(n);
@@ -270,7 +295,8 @@ public:
         int tag = reader.get<uint8_t>();
         op = tag & 0x7f;
         if (bool(tag & 0x80) != masks.deck_context || (masks.deck_context && op > 3))
-            throw std::invalid_argument("Policy and deck_v1 request do not match");
+            throw std::invalid_argument(masks.deck_context && masks.history ? "Policy and deck_v2 request do not match"
+                                                                            : "Policy and deck_v1 request do not match");
         if (reader.get<uint8_t>() != 0) throw std::invalid_argument("Only slot 0 is available");
         int n = reader.get<uint16_t>();
         if (op < 1 || op > 5 || (op == 1) != (n == 0))

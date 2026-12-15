@@ -61,7 +61,7 @@ namespace SabberStoneCore.Actions
             if (weapon?.Card.Id == "BE_055t") Clear(weapon);
         }
         public const GameTag CoinReplacement = (GameTag)32318;
-        private const int GeneratedDecision = 18018;
+        internal const int GeneratedDecision = 18018;
         internal static void CaptureGeneratedDecision(Controller c, Card definition)
         {
             if (definition.Id == "CATA_470t1" || definition.Id == "JAIL_EVENT_100t") StoreCard(c, GeneratedDecision, definition, 0);

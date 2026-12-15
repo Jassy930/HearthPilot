@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter
+from contextlib import ExitStack
 import csv
 import json
 from pathlib import Path
@@ -35,7 +36,7 @@ def paired_decks(game):
         yield i, j, known, truth, extra, alias
 
 
-def audit(paths, details=None):
+def audit(paths, details=None, replay=None):
     counts = Counter(deck_excess=0, deck_alias=0, min_extra_copies=0)
     seeds, cards = Counter(), Counter()
     seen = set()
@@ -52,12 +53,16 @@ def audit(paths, details=None):
             seen.add(key)
             counts["games"] += 1
             counts["eot"] += len(game["EotSamples"])
+            selected = False
             for i, j, known, truth, extra, alias in paired_decks(game):
                 counts["paired_eot"] += 1
                 counts["partial"] += int(known.total() < truth.total())
                 counts["oversized"] += int(known.total() > truth.total())
                 if not extra:
                     continue
+                if replay is not None and not selected:
+                    replay.write(line.rstrip("\r\n") + "\n")
+                    selected = True
                 row = game["EotSamples"][i]
                 if alias >= extra.total():
                     counts["deck_alias"] += 1
@@ -80,10 +85,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("rollout", type=Path, nargs="+", help="一份或多份原始 .jsonl 或逐局 .jsonl.zst")
     parser.add_argument("--details", type=Path, help="新建逐卡差异 CSV，索引从零起，含可能的伪装号差异")
+    parser.add_argument("--replay", type=Path, help="新建含差异的原局 JSONL，保留事后标签，仅供离线复放")
     args = parser.parse_args()
-    if args.details:
-        with args.details.open("x", encoding="utf-8", newline="") as stream:
-            report = audit(args.rollout, stream)
-    else:
-        report = audit(args.rollout)
+    with ExitStack() as stack:
+        details, replay = [stack.enter_context(p.open("x", encoding="utf-8", newline="")) if p else None
+                           for p in (args.details, args.replay)]
+        report = audit(args.rollout, details, replay)
     print(json.dumps(report, sort_keys=True))

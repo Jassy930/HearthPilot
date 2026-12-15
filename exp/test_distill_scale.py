@@ -13,7 +13,7 @@ import torch
 import train_autostone as auto
 import train_distill as distill
 from distill_curve import curves, read_run
-from distill_data import prepare_data
+from distill_data import prepare_data, write_export_example
 from test_distill_resume import tiny
 from test_train_distill import VOCAB
 from test_train_hand_age import sample, write_games
@@ -68,6 +68,33 @@ def held(tmp_path):
                 g["Steps"][0]["State"]["Dense128"][0] = seed
                 print(json.dumps(g), file=stream)
     return held
+
+
+def test_export_examples_skip_held_validation_and_private_labels(tmp_path, held):
+    plan = dict(Decks=[dict(Label=name, Code=name) for name in ("mine", "other", "held")])
+    (tmp_path / "plan.json").write_text(json.dumps(plan))
+    shard = tmp_path / "rollout-0.jsonl"
+    games = list(auto.read_games([shard]))
+    for game in games:
+        game["Steps"][0].update(OppHandIds=["private"], OppDeckCounts=["private"])
+    shard.write_text("".join(json.dumps(g) + "\n" for g in games))
+    args = SimpleNamespace(offline_dirs=[tmp_path], data_index=tmp_path / "data.pt", holdout_seeds=held, evaluate=None)
+    train, val, blind, source = prepare_data(args, tiny(5, 42))
+    out = tmp_path / "examples"
+    reserved = set(source["held"])
+    with pytest.raises(ValueError, match="eight"):
+        write_export_example(out, train[:1], reserved)
+    write_export_example(out, train, reserved)
+    sample_path = out / "sample.jsonl"
+    assert [g["Seed"] for g in auto.read_games([sample_path])] == [1, 1, 3, 3, 5, 5]
+    assert "private" not in sample_path.read_text() and "held" not in (out / "plan.json").read_text()
+    with pytest.raises(FileExistsError):
+        write_export_example(out, train, reserved)
+    for entry in (blind[0], val[0]):
+        with pytest.raises(ValueError, match="Non-training"):
+            write_export_example(out, [entry], reserved)
+        with pytest.raises(ValueError, match="offset"):
+            write_export_example(out, [train[0]._replace(offset=entry.offset)], reserved)
 
 
 @pytest.mark.parametrize("mode", ["exit", "distill"])
@@ -172,3 +199,152 @@ def test_value_ft_excludes_both_seats_from_updates_and_selection(tmp_path, held)
     held.write_text("[10,20]")
     with patch.object(sys, "argv", argv), pytest.raises(ValueError, match="after holdout"):
         auto.main()
+
+
+@pytest.mark.parametrize("head", ["query", "flat"])
+def test_value_ft_loads_multideck_shards_and_freezes_all_policy_parameters(tmp_path, head):
+    train = write_games(tmp_path / "train", .1)
+    val = write_games(tmp_path / "val", .2)
+    init, out = tmp_path / "v4.pt", tmp_path / "fit"
+    model = tiny(5, 42, True, public_history="recent", action_head=head, combat_bias=head == "flat")
+    auto.save_checkpoint(init, model, VOCAB)
+    argv = ["train", "value-ft", "--device", "cpu", "--init", str(init), "--out", str(out),
+            "--data-dirs", str(train.parent), "--val-dirs", str(val), "--epochs", "1",
+            "--freeze-policy-delta", "--mask-hand-age", "--no-omniscient-critic"]
+    with patch.object(sys, "argv", argv), patch("multideck.load_decks", return_value=DECKS) as load:
+        auto.main()
+    assert set(load.call_args.args[0]) == {train.parent, val.parent}
+    fitted, _ = auto.load_checkpoint(out / "final.pt", "cpu")
+    assert fitted.config.mask_hand_age and fitted.config.public_history == "recent"
+    for key, before in model.named_parameters():
+        if key.startswith(("pol_", "delta_")) or key == "combat_bias":
+            assert torch.equal(before, fitted.get_parameter(key)), key
+    assert not torch.equal(model.value_head[-1].weight, fitted.value_head[-1].weight)
+
+
+def test_offline_exit_excludes_validation_and_held_seeds_from_auxiliary_bc(tmp_path, held):
+    ckpt = tmp_path / "teacher.pt"
+    auto.save_checkpoint(ckpt, tiny(5, 42), VOCAB)
+    argv = ["train", "exit", "--device", "cpu", "--init", str(ckpt), "--out", str(tmp_path / "fit"),
+            "--offline-dirs", str(tmp_path), "--bc-aux-dirs", str(tmp_path), "--bc-aux-weight", ".1",
+            "--holdout-seeds", str(held), "--defer-holdout", "--update-epochs", "1", "--no-omniscient-critic",
+            "--save-every", "1"]
+    load = auto.load_online_expert
+
+    def checked(*args, **kwargs):
+        games = load(*args, **kwargs)
+        assert sorted(g["Seed"] for g in games) == [1, 1, 3, 3, 5, 5]
+        return games
+
+    with patch.object(sys, "argv", argv), patch.object(auto, "load_online_expert", checked):
+        auto.main()
+    checkpoint = tmp_path / "fit/resume.pt"
+    with patch.object(sys, "argv", argv[:-2]), patch.object(auto, "train_exit_offline") as run:
+        with pytest.raises(SystemExit):
+            auto.main()
+        run.assert_not_called()
+    saved = torch.load(checkpoint, weights_only=True)
+    settings = json.loads(saved["settings"])
+    assert settings["options"].pop("exclude_eval_from_bc")
+    saved["settings"] = json.dumps(settings, sort_keys=True)
+    torch.save(saved, checkpoint)
+    with patch.object(sys, "argv", [*argv, "--resume"]), pytest.raises(ValueError, match="Resume requires"):
+        auto.main()
+
+
+def test_external_auxiliary_games_cannot_reintroduce_a_reserved_deck(tmp_path, held):
+    ckpt = tmp_path / "student.pt"
+    auto.save_checkpoint(ckpt, tiny(5, 42), VOCAB)
+    external = tmp_path / "other.jsonl"
+    external.write_text("".join(json.dumps(dict(sample(.3), Seed=i)) + "\n" for i in (30, 31)))
+    argv = ["train", "exit", "--device", "cpu", "--init", str(ckpt), "--out", str(tmp_path / "fit"),
+            "--offline-dirs", str(tmp_path), "--bc-aux-dirs", str(external), "--bc-aux-weight", ".1",
+            "--holdout-seeds", str(held), "--defer-holdout", "--update-epochs", "1", "--no-omniscient-critic"]
+    with patch.object(sys, "argv", argv), pytest.raises(ValueError, match="training shards"):
+        auto.main()
+    args = SimpleNamespace(bc_aux_weight=.1, bc_aux_dirs=[external])
+    assert [g["Seed"] for g in auto.load_online_expert(args, excluded={10})] == [31]
+    assert [g["Seed"] for g in auto.load_online_expert(args)] == [30, 31]
+
+
+def test_offline_exit_keeps_each_recorded_collector_with_a_shared_index(tmp_path):
+    dirs = [write_games(tmp_path / name, age).parent for name, age in (("one", .1), ("two", .2))]
+    second = dirs[1] / "rollout-0.jsonl"
+    games = [dict(g, Seed=g["Seed"] + 100) for g in auto.read_games([second])]
+    second.write_text("".join(json.dumps(g) + "\n" for g in games))
+    priors = [d / "collector.pt" for d in dirs]
+    init, index = tmp_path / "student.pt", tmp_path / "data.pt"
+    for i, path in enumerate([init, *priors]):
+        auto.save_checkpoint(path, tiny(5, i), VOCAB)
+    args = SimpleNamespace(offline_dirs=dirs, data_index=index, holdout_seeds=None, evaluate=None)
+    prepare_data(args, tiny(5, 0))
+    argv = ["train", "exit", "--device", "cpu", "--init", str(init), "--out", str(tmp_path / "out"),
+            "--seed", "5", "--dry-run-target-kl"]
+    pairs = ["--offline-pairs", *(f"{d}={p}" for d, p in zip(dirs, priors))]
+    with patch.object(auto, "dry_run_target_kl", return_value={}) as probe:
+        for options in ([], ["--data-index", str(index)]):
+            with patch.object(sys, "argv", [*argv, *options, *pairs]):
+                auto.main()
+            entries, references, *_ = probe.call_args.args
+            assert set(references) == set(priors)
+            assert {e.seed: e.prior_key for e in entries} == {10: priors[0], 20: priors[0],
+                                                              110: priors[1], 120: priors[1]}
+            for source in (["--offline-dirs", *map(str, dirs)], [*pairs[:2], f"{dirs[1]}={priors[0]}"]):
+                with patch.object(sys, "argv", [*argv, *options, *source]), pytest.raises(ValueError, match="collector.pt"):
+                    auto.main()
+
+
+@pytest.mark.parametrize("record", ["collector.pt", "random.pt"])
+def test_training_and_probes_refuse_another_rounds_prior(tmp_path, record):
+    import decision_probe
+
+    prior = tmp_path / "other.pt"
+    prior.write_bytes(b"first-round")
+    (tmp_path / record).write_bytes(b"other-round")
+    common = ["--collector", str(prior), "--offline-dirs", str(tmp_path)]
+    for mode in (["--student", "base", "--out", str(tmp_path / "fit")], ["--evaluate", str(prior)]):
+        with (patch.object(sys, "argv", ["distill", *common, *mode]),
+              patch.object(auto, "load_checkpoint", side_effect=AssertionError("loaded mismatched prior")),
+              pytest.raises(ValueError, match=record)):
+            distill.main()
+    args = SimpleNamespace(offline_dirs=[tmp_path], collector=prior, holdout_seeds=None, per_dir=1, model=[])
+    with pytest.raises(ValueError, match=record):
+        decision_probe.run(args)
+    copy = tmp_path / "copy.pt"
+    copy.write_bytes((tmp_path / record).read_bytes())
+    auto.check_collector(tmp_path, copy)
+    with pytest.raises(ValueError, match="this round"):
+        auto.check_collector(tmp_path, copy, self_update=True)
+
+
+@pytest.mark.parametrize("role", ["learner", "collector", "anchor", "self"])
+def test_offline_exit_multideck_roles(tmp_path, role):
+    folder = write_games(tmp_path / "games", .8).parent
+    base, deck = tmp_path / "base.pt", tmp_path / "deck.pt"
+    auto.save_checkpoint(base, tiny(5, 2), VOCAB)
+    auto.save_checkpoint(deck, tiny(5, 3, True, public_history="recent", action_head="query"), VOCAB)
+    learner = deck if role in ("learner", "self") else base
+    collector = deck if role == "collector" else base
+    source = ["--offline-dirs", str(folder)] if role == "self" else ["--offline-pairs", f"{folder}={collector}"]
+    out = tmp_path / "fit"
+    argv = ["train", "exit", "--device", "cpu", "--init", str(learner), "--out", str(out),
+            "--anchor", str(deck if role == "anchor" else learner), "--no-omniscient-critic",
+            "--update-epochs", "1", "--mask-hand-age", *source]
+    with patch("multideck.load_decks", return_value=DECKS) as load:
+        if role == "collector":
+            with patch.object(sys, "argv", [*argv, "--dry-run-target-kl"]):
+                auto.main()
+        if role == "learner":
+            for flag in ("--eot-hist-consist-coef", "--v-mono-weight"):
+                with patch.object(sys, "argv", [*argv, flag, ".1"]), pytest.raises(ValueError, match="Deck context"):
+                    auto.main()
+        argv += ["--save-every", "1"]
+        with patch.object(sys, "argv", argv):
+            auto.main()
+        assert set(load.call_args.args[0]) == {folder}
+        with patch.object(sys, "argv", [*argv, "--resume"]), patch.object(auto, "online_update", side_effect=AssertionError):
+            auto.main()
+    student, _ = auto.load_checkpoint(out / "final.pt", "cpu")
+    start, _ = auto.load_checkpoint(learner, "cpu")
+    assert student.config.use_deck_context == (learner == deck)
+    assert not torch.equal(start.pol_head2.weight, student.pol_head2.weight)

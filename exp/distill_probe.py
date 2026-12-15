@@ -11,8 +11,9 @@ from types import SimpleNamespace
 import numpy as np
 import torch
 
-from decision_probe import public_batch, run, search_scores
+from decision_probe import add_holdout_options, model_inputs, predict, public_batch, run, search_scores
 from eval_opponent import paired_gain
+from multideck import add_history
 import train_autostone as auto
 
 
@@ -78,8 +79,14 @@ def parameter_counts(model, batch):
 
 
 class DistillProbe:
-    def __init__(self, models, pool=None, *, mask_hand_age=False, single_win_pair=None):
+    def __init__(self, models, pool=None, *, mask_hand_age=False, device="cpu", references=(), single_win_pair=None):
         self.models = models
+        self.references = {}
+        for model, base in references:
+            if model in self.references or model == "collector" or model == base or model not in models or base not in models:
+                raise ValueError(f"Invalid paired KL reference: {model} vs {base}")
+            self.references[model] = base
+        self.device = device
         self.pool = pool
         self.actors = []
         self.values = defaultdict(list)
@@ -93,15 +100,16 @@ class DistillProbe:
             self.single_win = SingleWinPair(models, single_win_pair)
         self.strict = mask_hand_age or any(net.config.mask_hand_age for net, _, _ in models.values())
         teacher, vocab, decks = models["collector"]
-        self.config = teacher.config
+        self.config = replace(teacher.config, mask_hand_age=self.strict)
         for net, mapping, cards in models.values():
             if mapping != vocab or auto.eot_mask_settings(net.config) != auto.eot_mask_settings(teacher.config):
                 raise ValueError("Different vocabularies or EOT preprocessing")
             if net.config.arch_version != 3 or net.config.history_mode != "none":
                 raise ValueError("Expected a V3 feature layout without sequence history")
+            net.to(device)
             if self.strict:
                 net.config = replace(net.config, mask_hand_age=True)
-            if net.config.use_deck_context or not self.config.use_deck_context:
+            if not self.config.use_deck_context or net.config.public_history != "counts":
                 self.config, decks = net.config, cards
         self.args = SimpleNamespace(in_turn_vf_weight=.25, turn0_weight=1.5, decks=decks, gumbel_cvisit=10.,
                                     gumbel_cscale=.5, q_norm="none", q_norm_eps=.01)
@@ -114,8 +122,20 @@ class DistillProbe:
         teacher, vocab, _ = self.models["collector"]
         inputs, labels = auto.trajectory_batch([game], vocab, "cpu", self.args, config=self.config)
         batch = inputs[0]
-        # 只向网络传入可见状态与前缀摘要，完整事件、排表和监督留在评估器。
-        outputs = {name: model(batch) for name, (model, _, _) in self.models.items()}
+        shared = model_inputs(batch, self.device)
+        # E1 先过滤开局触发。旧 C 仍需按旧口径计数，不能复用 E1 的窗口或计数。
+        legacy = None
+        outputs = {}
+        for name, (model, _, _) in self.models.items():
+            if (self.config.public_history != "counts" and model.config.public_history == "counts"
+                    and model.config.use_deck_context):
+                if legacy is None:
+                    legacy = {k: v for k, v in shared.items() if k not in ("ev_meta", "ev_lengths")}
+                    add_history(legacy, inputs[1]["ev_meta"], inputs[2], inputs[3])
+                    legacy["event_counts"] = legacy["event_counts"].to(self.device)
+                outputs[name] = predict(model, legacy)
+            else:
+                outputs[name] = predict(model, shared)
         if self.pool is not None:
             self.values["kind"].append(labels["kind"])
             self.values["outcome"].append(labels["outcome"])
@@ -125,7 +145,7 @@ class DistillProbe:
             if steps and not self.params:
                 for name, (model, _, decks) in self.models.items():
                     sample = public_batch(game, steps[:1], model.config, vocab, decks)
-                    self.params[name] = parameter_counts(model, sample)
+                    self.params[name] = parameter_counts(model, model_inputs(sample, self.device))
         if not steps:
             return
         select = labels["has_search_q"]
@@ -183,9 +203,10 @@ class DistillProbe:
                     metrics["values"][label] = value_metrics(values["outcome"][take], values[name, "logit"][take])
             results[name] = metrics
         students = [name for name in self.models if name != "collector"]
-        reference = students[0]
-        for name in students[1:]:
-            results[name]["delta_kl_vs_" + reference] = paired_gain(data[name, "kl"] - data[reference, "kl"], cluster)
+        for name in students:
+            reference = self.references.get(name, students[0])
+            if name != reference:
+                results[name]["delta_kl_vs_" + reference] = paired_gain(data[name, "kl"] - data[reference, "kl"], cluster)
         report = dict(mask_hand_age=self.strict, games=self.games, seeds=len(self.seeds), rows=len(n),
                       target_entropy=float(data["entropy"].mean()), models=results)
         if self.single_win:
@@ -196,8 +217,10 @@ class DistillProbe:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     auto.add_hand_age_option(parser)
+    parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu", help="模型前向设备，目标恢复与统计使用 CPU")
     parser.add_argument("--offline-dirs", type=Path, nargs="+", required=True)
-    parser.add_argument("--holdout-seeds", type=Path)
+    parser.add_argument("--data-index", type=Path, help="复用同批训练索引，按偏移只解压所选对局")
+    add_holdout_options(parser)
     count = parser.add_mutually_exclusive_group()
     count.add_argument("--per-dir", type=int, default=16, help="每目录每个集合取前 N 个种子的两座位")
     count.add_argument("--all", action="store_const", dest="per_dir", const=None, help="核对完整验证和留出集")
@@ -205,9 +228,12 @@ if __name__ == "__main__":
     parser.add_argument("--single-win-pair", nargs=2, metavar=("BASE", "CANDIDATE"),
                         help="按总访问次数和该回合实胜分组，报告候选相对参照的改判和配对差")
     parser.add_argument("--model", action="append", required=True, help="NAME=CHECKPOINT，首个模型作配对差值基准")
+    parser.add_argument("--reference", nargs=2, action="append", default=[], metavar=("MODEL", "BASE"),
+                        help="指定该学生的配对 KL 参照，可用 collector。每个学生至多指定一次")
     args = parser.parse_args()
     if args.per_dir is not None and args.per_dir < 1:
         parser.error("Expected positive --per-dir")
     args.model.insert(0, f"collector={args.collector}")
-    probe = partial(DistillProbe, mask_hand_age=args.mask_hand_age, single_win_pair=args.single_win_pair)
+    probe = partial(DistillProbe, mask_hand_age=args.mask_hand_age, device=args.device, references=args.reference,
+                    single_win_pair=args.single_win_pair)
     print(json.dumps(run(args, probe), allow_nan=False, indent=2))

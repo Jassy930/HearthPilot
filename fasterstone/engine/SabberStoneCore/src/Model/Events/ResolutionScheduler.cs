@@ -258,6 +258,8 @@ namespace SabberStoneCore.Model.Events
                 if (game.IdEntityDic.TryGetValue(pending.SourceId, out var source)) source[Actions.DiscoverRealRules.Budget] = 0;
             _effects.Clear();
             Actions.OutcastRules.EndContinuation(game, frame.SourceId);
+            if (game.SpellCompletion != null && game.IdEntityDic[game.SpellCompletion.SourceId] is Spell spell)
+                Actions.RepeatRules.ClearAdjacent(spell);
             game.SpellCompletion = null;
             Actions.Generic.CancelDecisionPlay(game.Player1);
             Actions.Generic.CancelDecisionPlay(game.Player2);

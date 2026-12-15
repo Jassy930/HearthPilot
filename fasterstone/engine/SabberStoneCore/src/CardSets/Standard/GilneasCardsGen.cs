@@ -2283,7 +2283,7 @@ namespace SabberStoneCore.CardSets.Standard
 						return ordered.TakeWhile(p => p.Cost == lowest).ToList();
 					}),
 					new RandomTask(1, EntityType.STACK),
-					new DrawTask())
+					new DrawStackTask())
 			}));
 
 			// --------------------------------------- MINION - NEUTRAL

@@ -457,7 +457,8 @@ namespace SabberStoneCore.Model
 			//IdEntityDic = new Dictionary<int, IPlayable>(game.IdEntityDic.Count);
 			IdEntityDic = new EntityList(lazyDormant ? 0 : game.IdEntityDic.Count);
 			Game = this;
-			BindRuleTags();
+			// 记录数据包时与新局和快照一致，根实体的结算深度不应触发费用重发。
+			if (!history || suppressPowerHistory) BindRuleTags();
 			_ruleFlags = game.RuleFlags;
 			_ruleFlagsReady = true;
 			_cloningRuleCards = true;
@@ -473,6 +474,8 @@ namespace SabberStoneCore.Model
 				PowerHistory = suppressPowerHistory ? Kettle.PowerHistory.Suppressed : new PowerHistory(history, game.PowerHistory);
 				if (history && !suppressPowerHistory)
 				{
+                    // 克隆保留全部事实，展示包却从当前分支重新计数。
+                    PowerHistory.FirstFactSequence = game.HistoryFacts.Sequence;
 					EntityChoicesMap = new Dictionary<int, PowerEntityChoices>();
 					AllOptionsMap = new Dictionary<int, PowerAllOptions>();
 				}
@@ -845,8 +848,11 @@ namespace SabberStoneCore.Model
         public bool Process(PlayerTask gameTask)
         {
             if (AutonomousTurnRules.IsActive(this) && !(gameTask is ConcedeTask)) return false;
+            var previousReplay = ReplayedFromHistoryCount;
+            ReplayedFromHistoryCount = null;
             bool result = Process(gameTask, preserveHistory: false);
             if (result) AutonomousTurnRules.Run(this);
+            else ReplayedFromHistoryCount = previousReplay;
             return result;
         }
 
@@ -856,6 +862,13 @@ namespace SabberStoneCore.Model
         {
             RequireMutableSimulation();
             if (gameTask is ConcedeTask) Resolution.RequireQuiescent();
+            // 在 ProcessCore 更新决策编号和历史之前，按当前分支的开局选项校验。
+            if (gameTask is ChooseTask keep && Step == Step.BEGIN_MULLIGAN)
+            {
+                var offer = ControllerById(keep.Controller.Id).Choice;
+                if (offer == null || offer.ChoiceType == ChoiceType.MULLIGAN && !Generic.ValidMulliganKeep(offer, keep.Choices))
+                    return false;
+            }
             if (Rewind?.Stage == RewindStage.Offered && !(gameTask is ConcedeTask))
             {
                 bool answered = gameTask is ChooseTask choose && RewindRules.Answer(this, choose);
@@ -1086,10 +1099,17 @@ namespace SabberStoneCore.Model
 				PowerHistory.Add(opening = PowerHistoryBuilder.BlockStart(BlockType.TRIGGER, Id, "", -1, 0, effectIndex: -1));
 
 			// getting first player
-			FirstPlayer = _gameConfig.StartPlayer < 0
+			var ordinary = _gameConfig.StartPlayer < 0
 				? _players[Random.Next(0, 2)]
 				: _players[_gameConfig.StartPlayer - 1];
-			FirstPlayer = CardSets.Client.Sets.AyaLotusKingpin.FirstPlayer(this, FirstPlayer);
+			var assigned = CardSets.Client.Sets.AyaLotusKingpin.FirstPlayer(this, ordinary);
+			if (OfflinePools.Replay370 && ordinary != assigned)
+			{
+				// 37.0 录制时艾雅改先手未清除原标记，换牌和终局指纹都依赖这两个标记。
+				ordinary[GameTag.FIRST_PLAYER] = 1;
+				assigned[GameTag.FIRST_PLAYER] = 1;
+			}
+			else FirstPlayer = assigned;
 			CurrentPlayer = FirstPlayer;
 
 			Log(LogLevel.INFO, BlockType.PLAY, "Game", !Logging ? "" : $"Starting Player is {CurrentPlayer.Name}.");
@@ -2498,7 +2518,11 @@ namespace SabberStoneCore.Model
 		public Controller FirstPlayer
 		{
 			get => Player1[GameTag.FIRST_PLAYER] == 1 ? Player1 : Player2[GameTag.FIRST_PLAYER] == 1 ? Player2 : null;
-			set => value[GameTag.FIRST_PLAYER] = 1;
+			set
+			{
+				if (value.Opponent[GameTag.FIRST_PLAYER] != 0) value.Opponent[GameTag.FIRST_PLAYER] = 0;
+				value[GameTag.FIRST_PLAYER] = 1;
+			}
 		}
 
 		/// <summary>

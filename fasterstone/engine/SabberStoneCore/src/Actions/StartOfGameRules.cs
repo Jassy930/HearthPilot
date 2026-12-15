@@ -62,22 +62,31 @@ namespace SabberStoneCore.Actions
         /// <summary>Only excluded sources remain: deal nothing rather than an excluded card.</summary>
         internal static bool OpeningBlocked(Controller c) => c.DeckZone.Any(Excluded) && c.DeckZone.All(Excluded);
 
-        private static bool Excluded(IPlayable e) => e[Pending] == 1 && NeverOpening.Contains(e.Card.AssetId);
+        internal static bool LeavesBeforeFirstDraw(Card card) => card != null && NeverOpening.Contains(card.AssetId);
+        private static bool Excluded(IPlayable e) => e[Pending] == 1 && LeavesBeforeFirstDraw(e.Card);
+
+        internal static IPlayable[] PendingSources(Game game) =>
+            game.IdEntityDic.Values.Where(e => e[Pending] == 1)
+                .OrderBy(e => Definitions[e.Card.AssetId].Priority)
+                .ThenBy(e => e.Controller == game.FirstPlayer ? 0 : 1).ThenBy(e => e.Id).ToArray();
 
         /// <summary>Runs in MainBegin: retail lands Start of Game effects after both mulligans, before MAIN_READY
         /// (data/rules-evidence/start-of-game/sog-timing-generic.yaml). Eligibility stays captured before the deal.</summary>
         internal static void Resolve(Game game)
         {
-            var sources = game.IdEntityDic.Values.Where(e=>e[Pending] == 1)
-                .OrderBy(e=>Definitions[e.Card.AssetId].Priority)
-                .ThenBy(e=>e.Controller == game.FirstPlayer ? 0 : 1).ThenBy(e=>e.Id).ToArray();
+            var sources = PendingSources(game);
             // Ordinary legacy games must keep their post-mulligan queue timing.
             if (sources.Length > 0) game.ProcessTasks();
             foreach (var source in sources)
             {
                 source[Pending] = -1;
-                if (game.History) game.PowerHistory.Add(SabberStoneCore.Kettle.PowerHistoryBuilder.BlockStart(
-                    BlockType.TRIGGER,source.Id,"",-1,0,effectIndex:-1));
+                if (game.History)
+                {
+                    var block = SabberStoneCore.Kettle.PowerHistoryBuilder.BlockStart(
+                        BlockType.TRIGGER,source.Id,"",-1,0,effectIndex:-1);
+                    block.OpeningCardId = source.Card.Id;
+                    game.PowerHistory.Add(block);
+                }
                 Definitions[source.Card.AssetId].Effect(source);
                 game.ProcessTasks();
                 if (game.History) game.PowerHistory.Add(SabberStoneCore.Kettle.PowerHistoryBuilder.BlockEnd());

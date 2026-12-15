@@ -453,8 +453,67 @@ internal static class CloneProof
         }
     }
 
+    private static void ManaDisplayHistory()
+    {
+        foreach (string id in new[] { "JAIL_501", "BE_142" })
+        {
+            var game = LocationProofs.Game();
+            var player = game.Player1;
+            var driver = Core2026Proof.Add(player, "JAIL_462");
+            player.BaseMana = driver.Cost + 2;
+            var draw = Entity.FromCard(player, Cards.FromId(id), zone: player.DeckZone);
+            var exact = game.CloneExact(history: true);
+            var loaded = Game.LoadSnapshot(game.SaveSnapshot());
+            foreach (var branch in new[] { game, exact, loaded })
+            {
+                Check(branch.Process(PlayCardTask.Any(branch.Player1, branch.IdEntityDic[driver.Id])), "Hogdriver draw");
+                var held = branch.IdEntityDic[draw.Id];
+                Check(held.Zone == branch.Player1.HandZone && held.Cost == 2, "drawn card tracks remaining mana");
+            }
+            SameState(game, exact);
+            SameState(game, loaded);
+        }
+    }
+
+    private static void WholeGameProbes()
+    {
+        var decks = Simulation.DeckIds("classic");
+        string Probe(Action<Game> drift)
+        {
+            var record = new GameRecord { Suite = "classic", Player = decks[0], Opponent = decks[1],
+                Seed = 9151221, Policy = "first", ClonePoints = [0, 1] };
+            try
+            {
+                Simulation.Run(record, processed: task =>
+                {
+                    if (record.Actions.Count == 1) drift?.Invoke(task.Controller.Game);
+                });
+            }
+            catch (InvariantException error) { return $"{error.Invariant}@{record.Actions.Count}"; }
+            return "complete";
+        }
+
+        Check(Probe(null) == "complete", "overlapping clone probes must finish the game");
+        var rng = Probe(g =>
+        {
+            var state = g.Random.CaptureState();
+            g.Random.RestoreState(new RngState(state.State0, state.State1, state.DrawCount + 1));
+        });
+        var deck = Probe(g =>
+        {
+            var state = g.Random.CaptureState();
+            g.Player2.DeckZone.Shuffle();
+            g.Random.RestoreState(state);
+        });
+        var history = Probe(g => g.PowerHistory.Last.Clear());
+        Check(rng == "clone.rng@1" && deck == "clone.deck@1" && history == "clone.history@1",
+            $"first divergent action: rng={rng}, deck={deck}, history={history}");
+    }
+
     internal static void Run()
     {
+        WholeGameProbes();
+        ManaDisplayHistory();
         FinjaRecruitment();
         ExtraHeroAttacks();
         EnchantmentIdentity();

@@ -106,12 +106,15 @@ namespace SabberStoneCore.Model.Snapshots
                 var reveals = game.PowerHistory?.SnapshotHandReveals();
                 bool hasReveals = reveals != null && reveals.Count != 0;
                 bool legacyBoardTransformAge = game.LegacyBoardTransformAgeReplay;
-                // Only legacy replays need v5. Other snapshots keep their layout and schema fingerprint.
-                _writer.Write(legacyBoardTransformAge ? 5 : hasReveals ? 4 : game.EnableCorpses ? 3 : 2);
+                // 克隆从新日志开始，事实仍带原局前缀。仅此类快照需要 v6。
+                long firstFact = game.PowerHistory?.FirstFactSequence ?? 0;
+                int version = firstFact != 0 ? 6 : legacyBoardTransformAge ? 5 : hasReveals ? 4 : game.EnableCorpses ? 3 : 2;
+                _writer.Write(version);
                 _writer.Write(SnapshotSchema.Fingerprint);
                 _writer.Write(typeof(Game).Module.ModuleVersionId.ToString("N"));
-                if (legacyBoardTransformAge)
-                    _writer.Write((byte)((game.EnableCorpses ? 1 : 0) | (hasReveals ? 2 : 0)));
+                if (version >= 5)
+                    _writer.Write((byte)((game.EnableCorpses ? 1 : 0) | (hasReveals ? 2 : 0) |
+                        (version == 6 && legacyBoardTransformAge ? 4 : 0)));
                 else if (hasReveals || game.EnableCorpses)
                     _writer.Write(game.EnableCorpses);
                 var manifest = game.OfflinePools ?? throw new SerializationException("Missing snapshot offline pool manifest.");
@@ -119,6 +122,7 @@ namespace SabberStoneCore.Model.Snapshots
                 _writer.Write(manifest.Hash);
                 Write(game, 0);
                 if (hasReveals) Write(reveals, 0);
+                if (version == 6) _writer.Write(firstFact);
                 if (stream.Length > MaxBytes) throw new NotSupportedException("Snapshot exceeds size limit.");
                 return stream.ToArray();
             }
@@ -137,25 +141,37 @@ namespace SabberStoneCore.Model.Snapshots
                     if (_reader.ReadString() != "SabberStone/decision-snapshot")
                         throw new SerializationException("Unsupported snapshot format.");
                     int version = _reader.ReadInt32();
-                    if (version < 2 || version > 5 || _reader.ReadString() != SnapshotSchema.Fingerprint ||
+                    if (version < 2 || version > 6 || _reader.ReadString() != SnapshotSchema.Fingerprint ||
                         _reader.ReadString() != typeof(Game).Module.ModuleVersionId.ToString("N"))
                         throw new SerializationException("Unsupported snapshot format or engine schema.");
-                    bool legacyBoardTransformAge = version == 5;
                     byte flags = version >= 3 ? _reader.ReadByte() : (byte)0;
-                    if (flags > (legacyBoardTransformAge ? 3 : 1))
+                    if (flags > (version == 6 ? 7 : version == 5 ? 3 : 1))
                         throw new SerializationException("Invalid snapshot configuration flags.");
+                    bool legacyBoardTransformAge = version == 5 || (flags & 4) != 0;
                     string policyVersion = _reader.ReadString();
                     string manifestHash = _reader.ReadString();
                     var manifest = pools ?? restoreRoot?.OfflinePools ?? OfflinePoolManifest.ValidateInstalled(policyVersion, manifestHash);
                     if (manifest.PolicyVersion != policyVersion || manifest.Hash != manifestHash)
                         throw new SerializationException("Snapshot offline pool policy/hash missing or mismatched.");
                     var game = Read(0) as Game ?? throw new SerializationException("Snapshot root must be a game.");
-                    if (version == 4 || legacyBoardTransformAge && (flags & 2) != 0) {
+                    if (version == 4 || (flags & 2) != 0) {
                         var reveals = Read(0) as Dictionary<int, PowerHistoryEntity>
                             ?? throw new SerializationException("Missing public hand observations.");
                         if (_runtimeServices == null) game.PowerHistory.RestoreHandReveals(reveals);
                     }
+                    if (version == 6)
+                    {
+                        long firstFact = _reader.ReadInt64();
+                        if (firstFact <= 0 || game.HistoryFacts == null || firstFact > game.HistoryFacts.Sequence ||
+                            _runtimeServices == null && game.PowerHistory == null)
+                            throw new SerializationException("Invalid snapshot first fact sequence.");
+                        if (_runtimeServices == null) game.PowerHistory.FirstFactSequence = firstFact;
+                    }
                     if (stream.Position != stream.Length) throw new SerializationException("Trailing snapshot data.");
+                    // 在回溯选项处克隆时，原地回退会撤销克隆前的一段事实。
+                    if (_runtimeServices != null && game.PowerHistory?.FirstFactSequence > game.HistoryFacts.Sequence)
+                        game.PowerHistory.FirstFactSequence = game.HistoryFacts.Sequence;
+                    if (_runtimeServices == null) game.PowerHistory?.RestoreOpeningSources(game.Id);
                     game.RestoreSnapshotConfiguration((flags & 1) != 0, legacyBoardTransformAge);
                     game.RestoreOfflinePools(manifest);
                     return game;

@@ -2,7 +2,6 @@
 
 import argparse
 from collections import Counter, defaultdict
-from dataclasses import replace
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -79,14 +78,7 @@ class ValueProbe:
         self.rows = defaultdict(dict)
         self.burn = defaultdict(list)
         self.eots = self.after_burn = 0
-        for net, _, _ in models.values():
-            c = net.config
-            if c.arch_version != 3 or c.history_mode != "none" or auto.eot_mask_settings(c) != (True, 3):
-                raise ValueError("Expected V3 inputs with EOT v3 and no sequence history")
-            if c.use_deck_context and c.public_history != "public_counts":
-                raise ValueError("Expected public_counts for every deck model")
-            net.config = replace(c, mask_hand_age=True)
-            net.to(device).eval()
+        decision_probe.prepare_public_models(models, device)
 
     @torch.inference_mode()
     def add(self, game):
@@ -141,10 +133,9 @@ class ValueProbe:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--offline-dirs", type=Path, nargs="+", required=True)
-    parser.add_argument("--holdout-seeds", type=Path)
+    decision_probe.add_holdout_options(parser)
     parser.add_argument("--per-dir", type=int, help="每目录每切分取前 N 个种子的两座位")
-    if hasattr(decision_probe, "validation_offsets"):
-        parser.add_argument("--data-index", type=Path, help="使用同批索引加速读取")
+    parser.add_argument("--data-index", type=Path, help="使用同批索引加速读取")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--model", action="append", required=True, help="NAME=CHECKPOINT，首个模型为差值参照")
     args = parser.parse_args()

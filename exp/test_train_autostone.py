@@ -140,6 +140,36 @@ class DeltaFineTuningTest(unittest.TestCase):
         loss.backward()
         self.assertTrue(torch.isfinite(student.grad).all())
 
+    def test_delta_deck_and_public_events_follow_each_branch(self):
+        game = dict(self.game(), Seat=2, Primary="other", Opponent="mine")
+        group = game["SiblingGroups"][0]
+        event = game["EventsSeat1"][0]
+        game["EventsSeat1"] = [dict(event, EventType=1)] + [dict(event, EventType=5)] * 260 + [
+            dict(event, EventType=9, Turn=2)]
+        group["RootEventCursor"] = 261
+        for candidate, kind in zip(group["Candidates"], (2, 3, 4)):
+            candidate["DeltaEvents"] = [dict(event, EventType=kind)]
+        game["SiblingGroups"].append(dict(group, Seat=2, RootEventCursor=0))
+        args = SimpleNamespace(delta_teacher="v5_rollout", delta_teacher_lambda=0.0,
+                               decks={"other": ((2, 1, 0, 1),), "mine": ((1, 2, 0, 1),)})
+        config = trainer.AutoConfig(history_mode="none", use_deck_context=True, public_history="recent")
+
+        def pack():
+            return trainer.pack_delta_groups(list(trainer.delta_groups(game, args)), {}, "cpu", config)[0]
+
+        batch = pack()
+        self.assertEqual(batch["start_cards"][batch["start_rows"], 0, 0].tolist(), [1, 2, 1, 1, 1, 2, 2, 2])
+        self.assertEqual([row[:n, 0].tolist() for row, n in zip(batch["ev_meta"], batch["ev_lengths"])],
+                         [[1], [], [1, 2], [1, 3], [1, 4], [2], [3], [4]])
+        self.assertEqual(batch["event_counts"].count_nonzero(dim=1).tolist(), [1, 0, 2, 2, 2, 1, 1, 1])
+        group["RootEventCursor"] += 1
+        with self.assertRaisesRegex(ValueError, "future"):
+            pack()
+        group["RootEventCursor"] -= 1
+        group["Candidates"][1]["DeltaEvents"][0]["Turn"] = 2
+        with self.assertRaisesRegex(ValueError, "future"):
+            pack()
+
     def test_blend_v5_v63_scale_matching(self):
         game = self.game()
         group = game["SiblingGroups"][0]
@@ -163,12 +193,14 @@ class DeltaFineTuningTest(unittest.TestCase):
             with self.subTest(weight=invalid), self.assertRaisesRegex(ValueError, "Invalid GroupWeight"):
                 list(trainer.delta_groups(game, args))
 
-    def run_delta_ft(self, mixed):
+    def run_delta_ft(self, mixed, deck=False):
         config = trainer.AutoConfig(sem_dim=8, emb_dim=8, d_model=16, n_heads=2, ffn_dim=32,
                                     history_layers=1, state_layers=1, policy_hidden=16, value_hidden=16,
-                                    dropout=0, value_dropout=0, use_delta_head=True)
+                                    dropout=0, value_dropout=0, use_delta_head=True, use_deck_context=deck,
+                                    history_mode="none" if deck else "full", public_history="recent" if deck else "counts")
         torch.manual_seed(17)
-        initial = trainer.AutoStoneNet(1, config)
+        vocab = {"test": 1} if deck else {}
+        initial = trainer.AutoStoneNet(len(vocab) + 1, config)
         trajectory_calls = []
         trajectory_losses = trainer.delta_trajectory_losses
         shuffle = trainer.random.Random.shuffle
@@ -191,8 +223,14 @@ class DeltaFineTuningTest(unittest.TestCase):
             ckpt, data, real, out = (root / name for name in ("init.pt", "srb.jsonl", "real", "out"))
             n_train = 32 if mixed else 1
             train_seeds = [seed for seed in range(1, 100) if seed % 10][:n_train]
-            write_games(data, [self.game(seed) for seed in train_seeds + [100]])
-            trainer.save_checkpoint(ckpt, initial, {})
+            games = [self.game(seed) for seed in train_seeds + [100]]
+            if deck:
+                for game in games:
+                    game.update(Seat=2, Primary="other", Opponent="mine")
+                plan = dict(Decks=[dict(Label="mine", Code="AAECAQEBAgAA")])
+                (root / "plan.json").write_text(json.dumps(plan))
+            write_games(data, games)
+            trainer.save_checkpoint(ckpt, initial, vocab)
             argv = ["train_autostone.py", "delta-ft", "--init", str(ckpt), "--out", str(out),
                     "--device", "cpu", "--epochs", "1", "--batch-games", "1", "--batch-groups", "32",
                     "--delta-teacher", "v5_rollout", "--delta-w-vf", "0", "--data", str(data)]
@@ -227,6 +265,10 @@ class DeltaFineTuningTest(unittest.TestCase):
 
     def test_delta_ft_rollout_only(self):
         self.run_delta_ft(mixed=False)
+
+    def test_delta_ft_uses_plan_beside_sibling_file(self):
+        with patch("deck_pool._catalog", return_value=({1: "MAGE"}, {2: "test"}, {})):
+            self.run_delta_ft(mixed=False, deck=True)
 
     def test_delta_ft_rollout_and_aux_trajectory(self):
         self.run_delta_ft(mixed=True)
@@ -676,14 +718,16 @@ class VocabExpansionTest(unittest.TestCase):
         prior = self.model()
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory)
-            init, collector = out / "init.pt", out / "collector.pt"
+            first = out / "first"
+            first.mkdir()
+            init, collector = first / "collector.pt", out / "collector.pt"
             trainer.save_checkpoint(init, model, self.vocab)
             trainer.save_checkpoint(collector, prior, self.vocab)
             embeddings = out / "embeddings.json"
             embeddings.write_text(json.dumps({"embeddings": self.new_embeddings}), encoding="utf-8")
             args = SimpleNamespace(init=init, device="cpu", delta_arch=None, delta_w_adv=0.0, seed=1,
                                    expand_vocab_embeddings=embeddings, dry_run_target_kl=True,
-                                   offline_pairs=[(out, init), (out, collector)])
+                                   offline_pairs=[(first, init), (out, collector)])
             with (patch.object(trainer, "index_offline_games", return_value=([], [object()])),
                   patch.object(trainer, "sample_offline_games", return_value=[]),
                   patch.object(trainer, "dry_run_target_kl", return_value={}) as dry_run):
@@ -699,6 +743,46 @@ class VocabExpansionTest(unittest.TestCase):
                 trainer.save_checkpoint(collector, prior, {"FIRST": 2, "SECOND": 1})
                 with self.assertRaisesRegex(ValueError, "collector checkpoints must share their vocabulary"):
                     trainer.train_exit_offline(args)
+
+    def test_offline_exit_resume_keeps_batches_optimizer_and_validation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            init = root / "init.pt"
+            trainer.save_checkpoint(init, self.model(), self.vocab)
+            games = [DeltaFineTuningTest.game(i, trajectory=True) for i in (1, 2, 3, 4, 5, 10)]
+            for g in games:
+                g["Steps"][0].update(SearchQ=[g["Seed"] / 10, 0.3], SearchVisits=[4, 2], RootValueLogit=0.)
+            write_games(root / "rollout-0.jsonl", games)
+
+            def run(name, *extra):
+                argv = ["train_autostone.py", "exit", "--device", "cpu", "--out", str(root / name),
+                        "--init", str(init), "--offline-dirs", str(root), "--update-epochs", "2",
+                        "--batch-games", "2", "--no-omniscient-critic", *extra]
+                with patch.object(sys, "argv", argv), contextlib.redirect_stdout(io.StringIO()):
+                    trainer.main()
+
+            run("full")
+            update = trainer.online_update
+            batches = []
+
+            def interrupt(*args, **kwargs):
+                batches.append([g["Seed"] for g in args[4]])
+                if len(batches) == 5:
+                    raise InterruptedError
+                return update(*args, **kwargs)
+
+            with patch.object(trainer, "online_update", side_effect=interrupt), self.assertRaises(InterruptedError):
+                run("split", "--save-every", "1")
+            with self.assertRaisesRegex(ValueError, "Resume"):
+                run("split", "--resume", "--lr", "0.01")
+            with patch.object(trainer, "online_update", side_effect=interrupt):
+                run("split", "--resume")
+            self.assertEqual(len(batches), 7)
+            self.assertEqual(batches[4], batches[5])
+            self.assertEqual((root / "full/exit-log.jsonl").read_bytes(), (root / "split/exit-log.jsonl").read_bytes())
+            for name in ("best.pt", "final.pt"):
+                a, b = (trainer.load_checkpoint(root / part / name, "cpu")[0] for part in ("full", "split"))
+                torch.testing.assert_close(a.state_dict(), b.state_dict(), atol=0, rtol=0)
 
     def test_offline_cli_trains_with_older_prefix_collector_and_anchor(self):
         learner, base_vocab = trainer.expand_model_vocab(self.model(), self.vocab, self.new_embeddings)

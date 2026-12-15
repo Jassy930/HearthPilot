@@ -360,6 +360,7 @@ namespace SabberStoneCore.Kettle
 	{
 		private readonly bool _enabled = true;
 		[NonSerialized] private readonly bool _suppressPackets;
+        [NonSerialized] internal long FirstFactSequence;
 		internal bool CapturesPackets => !_suppressPackets;
 		internal static readonly PowerHistory Suppressed = new PowerHistory(false, null, true);
 
@@ -946,6 +947,51 @@ namespace SabberStoneCore.Kettle
         {
             if (!_suppressPackets) _publicHandReveals = reveals;
         }
+
+        // 只还原余牌账本用到的三种开局动作。手动换牌后宿主直接调用 MainBegin，不写 MAIN_BEGIN。
+        internal void RestoreOpeningSources(int gameId)
+        {
+            bool opening = false;
+            PowerHistoryBlockStart block = null;
+            bool transferred = false;
+            Zone zone = Zone.INVALID;
+            foreach (var entry in Full)
+            {
+                if (entry is PowerHistoryTagChange step && step.EntityId == gameId && step.Tag == GameTag.STEP)
+                {
+                    if (step.Value >= (int)Step.MAIN_READY) break;
+                    opening = step.Value == (int)Step.MAIN_BEGIN;
+                }
+                if (entry is PowerHistoryTagChange { Tag: GameTag.MULLIGAN_STATE, Value: (int)Mulligan.DONE }) opening = true;
+                if (!opening) continue;
+                if (entry is PowerHistoryBlockStart start)
+                {
+                    block = start.BlockType == BlockType.TRIGGER && start.Index == -1 && start.EffectIndex == -1
+                        && start.Target == 0 && start.Source != gameId ? start : null;
+                    transferred = false;
+                    zone = Zone.INVALID;
+                }
+                else if (block != null)
+                {
+                    if (entry is PowerHistoryTagChange change && change.EntityId == block.Source)
+                    {
+                        if (change.Tag == GameTag.CONTROLLER) transferred = true;
+                        if (change.Tag == GameTag.ZONE) zone = (Zone)change.Value;
+                    }
+                    else if (entry is PowerHistoryHideEntity hide && hide.EntityID == block.Source)
+                    {
+                        if (transferred && hide.Zone == Zone.DECK) block.OpeningCardId = "TIME_875t";
+                        if (zone == Zone.REMOVEDFROMGAME && hide.Zone == zone) block.OpeningCardId = "CATA_EVENT_110";
+                    }
+                    else if (entry is PowerHistoryBlockEnd)
+                    {
+                        if (zone == Zone.SETASIDE) block.OpeningCardId = "TIME_020";
+                        block = null;
+                    }
+                }
+            }
+        }
+
         private void ObservePublicHand(IPowerHistoryEntry entry)
         {
             if (entry is PowerHistoryTagChange move && move.Tag == GameTag.ZONE && move.Value != (int)Zone.HAND)
@@ -956,7 +1002,7 @@ namespace SabberStoneCore.Kettle
         public bool TryGetPublicHandReveal(int entity, int controller, out string cardId, out int cost)
         {
             cardId = null; cost = 0;
-            if (!PublicHandReveals.TryGetValue(entity, out var snapshot)
+            if (_suppressPackets || !PublicHandReveals.TryGetValue(entity, out var snapshot)
                 || snapshot.Tags[GameTag.CONTROLLER] != controller) return false;
             cardId = snapshot.Name; cost = snapshot.Tags[GameTag.COST]; return true;
         }
@@ -986,9 +1032,11 @@ namespace SabberStoneCore.Kettle
                 || !snapshot.Tags.TryGetValue(GameTag.REVEALED, out int flag) || flag == 0
                 || !snapshot.Tags.TryGetValue(GameTag.CONTROLLER, out int controller)
                 || string.IsNullOrEmpty(snapshot.Name)) return;
-            PublicHandReveals[snapshot.Id] = new PowerHistoryEntity { Id = snapshot.Id, Name = snapshot.Name,
+            string name = Actions.DiscoverRealRules.VisibleCardId(snapshot);
+            if (string.IsNullOrEmpty(name)) { PublicHandReveals.Remove(snapshot.Id); return; }
+            PublicHandReveals[snapshot.Id] = new PowerHistoryEntity { Id = snapshot.Id, Name = name,
                 Tags = new Dictionary<GameTag, int> { [GameTag.CONTROLLER] = controller,
-                    [GameTag.COST] = snapshot.Tags.TryGetValue(GameTag.COST, out int cost) ? cost : Cards.FromId(snapshot.Name).Cost } };
+                    [GameTag.COST] = snapshot.Tags.TryGetValue(GameTag.COST, out int cost) ? cost : Cards.FromId(name).Cost } };
         }
 
 		public PowerHistory() { _publicHandReveals = new Dictionary<int, PowerHistoryEntity>(); }
@@ -1009,7 +1057,8 @@ namespace SabberStoneCore.Kettle
                 var start = frame.Start;
                 var copy = new BlockFrame { HasEffects = frame.HasEffects, Appendages = frame.Appendages, Targeted = frame.Targeted, DamageTargeted = frame.DamageTargeted, Start = new PowerHistoryBlockStart {
                     BlockType = start.BlockType, Index = start.Index, EffectIndex = start.EffectIndex,
-                    TriggerKeyword = start.TriggerKeyword, Source = start.Source, Target = start.Target, EffectCardId = start.EffectCardId
+                    TriggerKeyword = start.TriggerKeyword, Source = start.Source, Target = start.Target, EffectCardId = start.EffectCardId,
+                    OpeningCardId = start.OpeningCardId
                 } };
                 copy.Targets.AddRange(frame.Targets);
                 copy.SelectedTargets.UnionWith(frame.SelectedTargets);
@@ -1104,6 +1153,8 @@ namespace SabberStoneCore.Kettle
 
 		public void Add(IPowerHistoryEntry entry)
 		{
+            // 静态 Suppressed 由搜索分支共享。普通无日志克隆仍需维护各自的手牌观察。
+            if (_suppressPackets) return;
             if (_poisonCapture != null) { _poisonCapture.Add(entry); return; }
             if (_damageWave.HasValue && (_damageReactionDepth > 0 || _damageDepth <= _damageWave.Value.Depth)) FlushPoisonous();
             ObservePublicHand(entry);
@@ -1462,6 +1513,8 @@ namespace SabberStoneCore.Kettle
 		public int Source { get; set; }
 		public int Target { get; set; }
 		public string EffectCardId { get; set; } = "";
+        // 只保存已公开的开局触发来源，之后可能换边、变形或移出牌库。
+        [field: NonSerialized] internal string OpeningCardId { get; set; }
         // History only, never published: the block this block's queued continuations join (itself until one could not;
         // JoinQueuedContinuation).
         internal PowerHistoryBlockStart ContinuationHome;

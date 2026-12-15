@@ -75,10 +75,20 @@ namespace SabberStoneCore.Tasks.SimpleTasks
 		{
 			IList<IPlayable> targets = IncludeTask.GetEntities(in _targetType, in controller, source, target, stack?.Playables);
 
-            if(_task==null && target is Spell && source.Card.Id!="TRL_085")
-                throw new InvalidOperationException("Missing history pending spell-body producer annotation.");
+            if (_task == null && target is Spell spell)
+            {
+                if (source.Card.Id != "TRL_085")
+                    throw new InvalidOperationException("Missing history pending spell-body producer annotation.");
+                if (spell.Power?.PowerTask is DecisionSpellTask)
+                {
+                    RepeatRules.CaptureAdjacent(spell, targets);
+                    return TaskState.COMPLETE;
+                }
+            }
 			if (_task == null)
 			{
+				static QueuedSpellActivation Repeat(IPlayable card) => card is Spell parent
+					? new QueuedSpellActivation(parent, HistoryCastKind.Repeat) : null;
 				ISimpleTask task;
 				if (target.Card.ChooseOne)
 				{
@@ -95,10 +105,12 @@ namespace SabberStoneCore.Tasks.SimpleTasks
 					{
 						foreach (IPlayable p in targets)
 						{
+							// 同一个相邻目标的两个抉择效果只算一次施法。
+							var cast = Repeat(target);
 							game.TaskQueue.EnqueuePendingTask(target.ChooseOnePlayables[0].Card.Power.PowerTask,
-								in controller, target, in p);
+								in controller, target, in p, cast);
 							game.TaskQueue.EnqueuePendingTask(target.ChooseOnePlayables[1].Card.Power.PowerTask,
-								in controller, target, in p);
+								in controller, target, in p, cast);
 						}
 
 						return TaskState.COMPLETE;
@@ -115,7 +127,7 @@ namespace SabberStoneCore.Tasks.SimpleTasks
 				if (target.Card.HasOverload)
 					task = ComplexTask.Create(task, OverloadTask.Task);
 				foreach (IPlayable p in targets)
-					game.TaskQueue.EnqueuePendingTask(in task, in controller, target, in p);
+					game.TaskQueue.EnqueuePendingTask(in task, in controller, target, in p, Repeat(target));
 			}
 			else
 				foreach (IPlayable p in targets)

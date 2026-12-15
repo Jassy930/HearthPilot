@@ -23,9 +23,10 @@ internal static partial class TurnValueExperiment
     internal sealed record AutoState(int Turn, float[] Dense128, CountAtom[] OwnDeck, CountAtom[] OppPlayed,
         AutoToken[] Tokens)
     {
-        // 只给声明 deck_v1 的推理服务。离线训练从排表和事件游标重建，不重复写入轨迹。
+        // 离线训练从排表和事件游标重建，不重复写入轨迹。
         [JsonIgnore] internal int[] StartingCards;
         [JsonIgnore] internal int[] EventCounts;
+        [JsonIgnore] internal int[] PublicEvents;
     }
     internal readonly record struct AutoAction(int ActionType, int SourceTokenIdx, int TargetTokenIdx, string SourceCardId,
         string TargetCardId, int Position, int ChooseOne, bool HasTarget, bool TargetIsOwnHero,
@@ -38,11 +39,20 @@ internal static partial class TurnValueExperiment
 
     private static PlayerTask[] AutoFilterActions(List<PlayerTask> legal, FairFacts facts, bool hasPendingChoice)
     {
-        if (hasPendingChoice) return legal.ToArray();
+        if (hasPendingChoice) return AutoChoiceTasks(legal);
         var result = TurnBeam.FilterLegalTasks(facts, legal);
         if (ObserveEndpointKey != null && !result.AsSpan().SequenceEqual(V7FilterActions(legal, facts, false)))
             throw new InvalidOperationException("Direct action filtering changed the legal task sequence.");
         return result;
+    }
+
+    private static PlayerTask[] AutoChoiceTasks(List<PlayerTask> legal)
+    {
+        // 按同一份可见顺序建立模型动作和目标指针，执行、访问次数与轨迹都沿用原任务对象。
+        if (legal.Count < 2 || legal.Any(t => t is not ChooseTask { Choices.Count: 1 }) ||
+            FairChoiceOrder.For(legal[0].Controller) is not { } order)
+            return legal.ToArray();
+        return legal.OrderBy(task => order.IndexOf(((ChooseTask)task).Choices[0])).ToArray();
     }
 
     private static PlayerTask[] AutoSearchTasks(FairBotState state)
@@ -51,7 +61,8 @@ internal static partial class TurnValueExperiment
         if (!state.CanExpand) return [];
         var player = state.FingerprintGame.CurrentPlayer;
         var legal = player.Options();
-        if (player.Choice != null || legal.Count <= 1) return legal.ToArray();
+        if (player.Choice != null) return AutoChoiceTasks(legal);
+        if (legal.Count <= 1) return legal.ToArray();
         if (legal.Count <= 12 && LegalFamiliesDistinct(legal, player))
         {
             var result = legal.ToArray();
@@ -137,14 +148,12 @@ internal static partial class TurnValueExperiment
         }
     }
 
-    private static string[] AutoPublicPlays(Game game, Controller controller)
-    {
-        var (history, hidden) = ReadableAutoHistory(game, controller);
-        return CollectOpponentPlays(history, controller, hidden);
-    }
-
     private static bool AutoKnown(FairCard card) => card != null && !card.Unknown && !string.IsNullOrEmpty(card.CardId);
-    private static string AutoCardId(IPlayable card) => card is null or Unknown ? "" : card.Card.Id ?? "";
+    // Watfin 以特殊定义和部件字段保存正确答案。只投影卡号，费用、身材、种族仍取可见的变体。
+    private const string WatfinAnswer = DiscoverRealRules.WatfinAnswer;
+
+    private static string AutoCardId(IPlayable card) => card is null or Unknown ? "" : DiscoverRealRules.VisibleBase(card.Card)?.Id ?? "";
+    private static string AutoLabelId(IPlayable card) => card is null or Unknown ? "" : card.Card.Id ?? "";
 
     private static readonly string[] AutoBasicPowers = ["CS2_102", "CS2_049", "CS2_083b", "CS2_101",
         "DS1h_292", "CS2_017", "CS2_056", "CS2_034", "CS1h_001", "HERO_10bp", "HERO_11bp"];
@@ -167,6 +176,19 @@ internal static partial class TurnValueExperiment
         return TryCard(id)?.Type == CardType.HERO || id.Length == baseHero.Length ? baseHero : id;
     }
 
+    private static bool VisibleCreator(Game game, IPlayable creator, int viewer)
+    {
+        if (creator is null or Unknown) return false;
+        if (creator.Game != game) creator = game.IdEntityDic[creator.Id];
+        if (PayloadRules.IsStored(creator)) return PayloadRules.SharedWith(creator, viewer);
+        return creator.Zone?.Type switch
+        {
+            Zone.PLAY or Zone.GRAVEYARD => true,
+            Zone.HAND or Zone.SECRET => creator.Controller.PlayerId == viewer,
+            _ => false
+        };
+    }
+
     private static (string[] CompIds, int[] CompRoles) ExtractComponents(Game game, IPlayable ent,
         FairCard fairCard, bool isOwn, bool includeCreator)
     {
@@ -177,7 +199,7 @@ internal static partial class TurnValueExperiment
         int count = 0;
         if (known)
         {
-            AddPart(CompModular, GameTag.MODULAR_ENTITY_PART_1);
+            if (ent.Card.Id != WatfinAnswer) AddPart(CompModular, GameTag.MODULAR_ENTITY_PART_1);
             AddPart(CompModular, GameTag.MODULAR_ENTITY_PART_2);
             AddPart(CompAssembleHalf, AssembleRules.FirstHalf);
             AddPart(CompAssembleHalf, AssembleRules.SecondHalf);
@@ -189,12 +211,12 @@ internal static partial class TurnValueExperiment
             for (int i = 0; i < catalog.Length; i++)
                 if ((used & (1 << i)) == 0) Add(CompOldGodAbility, catalog[i]);
         }
-        if (isOwn && known && (ent.Card?.Id == "MEND_046t" || (fairCard?.HasStoredSpell ?? true)))
+        if (known && FairCard.HasStoredComponent(ent))
         {
-            int dbf = PayloadRules.WeaponSpellDbfId(ent);
-            if (dbf != 0) Add(CompStoredSpell, Cards.FromAssetId(dbf)?.Id);
-            if (ent.Card?.Id == "MEND_046t")
-                Add(CompStoredSpell, PayloadRules.Entries(ent, 1).FirstOrDefault()?.Card?.Id);
+            var viewer = isOwn ? ent.Controller : ent.Controller.Opponent;
+            var stored = FairCard.SharedComponent(game, ent, viewer.PlayerId);
+            if (stored != null)
+                Add(stored is Minion ? CompHeldMinion : CompStoredSpell, AutoCardId(stored));
         }
         if (fairCard?.Held is { Count: > 0 } held)
             foreach (string id in held) Add(CompHeldMinion, id);
@@ -202,9 +224,10 @@ internal static partial class TurnValueExperiment
         {
             int creatorId = ent[GameTag.DISPLAYED_CREATOR];
             if (creatorId == 0) creatorId = ent[GameTag.CREATOR];
-            if (creatorId > 0 && ReadEntity(game, creatorId) is { } creator && creator is not Unknown
-                && (isOwn || creator.Zone?.Type is not (Zone.HAND or Zone.DECK)) && creator.Card?.Id != ent.Card?.Id)
-                Add(CompCreator, creator.Card?.Id);
+            int viewer = (isOwn ? ent.Controller : ent.Controller.Opponent).PlayerId;
+            if (creatorId > 0 && ReadEntity(game, creatorId) is { } creator && VisibleCreator(game, creator, viewer)
+                && creator.Card?.Id != ent.Card?.Id)
+                Add(CompCreator, AutoCardId(creator));
         }
         if (known && ent.AppliedEnchantments is { Count: > 0 } enchantments)
             foreach (IPlayable enchantment in enchantments)
@@ -251,7 +274,7 @@ internal static partial class TurnValueExperiment
     private static float AutoScriptLog(int value) => (float)Math.Log(1.0 + Math.Clamp(value, 0, 100)) / 4f;
     private static float AutoSignedLog(int value) => (float)(Math.Sign(value) * Math.Log(1.0 + Math.Abs((double)value)));
     private static bool AutoHasParts(Card def) => def != null &&
-        (def[GameTag.MODULAR_ENTITY_PART_1] != 0 || def[GameTag.MODULAR_ENTITY_PART_2] != 0 ||
+        (def.Id != WatfinAnswer && def[GameTag.MODULAR_ENTITY_PART_1] != 0 || def[GameTag.MODULAR_ENTITY_PART_2] != 0 ||
          def[AssembleRules.FirstHalf] != 0 || def[AssembleRules.SecondHalf] != 0);
     private static bool AutoHasParts(int[] roles) => roles != null &&
         Array.Exists(roles, role => role is CompModular or CompAssembleHalf);
@@ -378,7 +401,7 @@ internal static partial class TurnValueExperiment
     private static bool VisiblePoweredUp(IPlayable entity)
     {
         if (entity?.Game == null || entity.Controller == null || entity.Card == null) return false;
-        try { return PoweredUp.IsMet(entity); }
+        try { return PoweredUp.IsMet(entity, visibleOnly: true); }
         // 投影可能缺少这张牌的入手历史。只有能确认满足条件时才点亮特征。
         catch (NotSupportedException e) when (entity.Game.HistoryFacts.IsProjected && HistoryFacts.IsPrivateRefusal(e))
         {
@@ -535,11 +558,12 @@ internal static partial class TurnValueExperiment
                     continue;
                 }
                 var components = ExtractComponents(game, ent, card, true, false);
-                var printed = CanonicalPrinted(card);
+                var printed = card.CardId == WatfinAnswer ? PrintedFor(DiscoverRealRules.VisibleBase(ent?.Card)) : CanonicalPrinted(card);
                 handAttrs.Clear();
                 FillAutoHandAttrs(BuildHandAtom(card, mana, printed), slot, card, ent,
                     AutoHasParts(components.CompRoles), printed?.Definition, handAttrs);
-                token = new AutoToken(card.CardId, 3, slot, Features(handAttrs), components.CompIds, components.CompRoles);
+                string id = card.CardId == WatfinAnswer ? AutoCardId(ent) : card.CardId;
+                token = new AutoToken(id, 3, slot, Features(handAttrs), components.CompIds, components.CompRoles);
                 reusable?.CacheToken(card, ent.Card, token, affordable);
                 AddToken(token, card.EntityId);
             }
@@ -552,7 +576,7 @@ internal static partial class TurnValueExperiment
         if (pending)
         {
             int slot = 0;
-            foreach (int id in controller.Choice.Choices)
+            foreach (int id in FairChoiceOrder.For(controller) ?? controller.Choice.Choices)
             {
                 if (pointers.ContainsKey(id) || ReadEntity(game, id) is not { } ent || ent is Unknown)
                     continue;
@@ -563,9 +587,9 @@ internal static partial class TurnValueExperiment
                 attrs[1] = ent.Cost <= own.Mana ? 1 : 0;
                 attrs[2] = AutoScaled(card.ATK);
                 attrs[3] = AutoScaled(card.Health);
-                attrs[4] = ent is Minion m && m.HasTaunt || card.Taunt ? 1 : 0;
-                attrs[5] = ent is Minion n && n.HasDivineShield || card.DivineShield ? 1 : 0;
-                attrs[6] = ent[GameTag.DEATHRATTLE] != 0 || card.Deathrattle ? 1 : 0;
+                attrs[4] = Keyword(GameTag.TAUNT);
+                attrs[5] = Keyword(GameTag.DIVINE_SHIELD);
+                attrs[6] = Keyword(GameTag.DEATHRATTLE);
                 attrs[7] = card.Type == CardType.SPELL ? 1 : 0;
                 attrs[8] = card.Type == CardType.MINION ? 1 : 0;
                 attrs[9] = card.Type is CardType.WEAPON or CardType.LOCATION ? 1 : 0;
@@ -576,13 +600,13 @@ internal static partial class TurnValueExperiment
                 attrs[14] = Keyword(GameTag.LIFESTEAL);
                 attrs[15] = Keyword(GameTag.POISONOUS);
                 attrs[16] = Keyword(GameTag.REBORN);
-                attrs[17] = card.Windfury || Keyword(GameTag.WINDFURY) != 0 || Keyword(GameTag.MEGA_WINDFURY) != 0 ? 1 : 0;
+                attrs[17] = Keyword(GameTag.WINDFURY);
                 attrs[18] = Keyword(GameTag.BATTLECRY);
                 attrs[19] = SpellSchoolNorm(card);
                 attrs[20] = AutoHasParts(components.CompRoles) || AutoHasParts(card) ? 1 : 0;
-                Add(card.Id, 8, Math.Min(slot++, 7), attrs, id, components);
+                Add(AutoCardId(ent), 8, Math.Min(slot++, 7), attrs, id, components);
 
-                float Keyword(GameTag tag) => ent[tag] != 0 || card[tag] != 0 ? 1 : 0;
+                float Keyword(GameTag tag) => FairChoiceOrder.HasKeyword(ent, tag) ? 1 : 0;
             }
         }
 
@@ -600,8 +624,7 @@ internal static partial class TurnValueExperiment
         bool ReusableToken(FairCard card, IPlayable entity, bool inHand = false) => cache != null &&
             entity is not (null or Unknown) && (entity.AppliedEnchantments?.Count ?? 0) == 0 &&
             (!inHand || entity.Card is { ConsumesHistory: false } definition && !PoweredUp.HasCondition(definition)) &&
-            // ExtractComponents 只为 MEND_046t 读取键 1 的存储项，其他牌无须扫描实体表。
-            !card.HasStoredSpell && entity.Card?.Id != "MEND_046t" && card.Held == null &&
+            !FairCard.HasStoredComponent(entity) && card.Held == null &&
             PrintedFor(entity.Card).OldGodAbilities.Length == 0 &&
             entity[GameTag.MODULAR_ENTITY_PART_1] == 0 && entity[GameTag.MODULAR_ENTITY_PART_2] == 0 &&
             entity[AssembleRules.FirstHalf] == 0 && entity[AssembleRules.SecondHalf] == 0;
@@ -710,7 +733,8 @@ internal static partial class TurnValueExperiment
                     attrs[39] = Math.Clamp((float)card.DeathValue.Other, -10, 10) / 5f;
                     attrs[43] = printed?.Race ?? 0;
                 }
-                token = new AutoToken(atom.Id, zone, tokenSlot, Features(attrs), components.CompIds, components.CompRoles);
+                string id = atom.Id == WatfinAnswer ? AutoCardId(ent) : atom.Id;
+                token = new AutoToken(id, zone, tokenSlot, Features(attrs), components.CompIds, components.CompRoles);
                 reusable?.CacheToken(card, ent.Card, token, false);
                 AddToken(token, card.EntityId);
 
@@ -736,6 +760,9 @@ internal static partial class TurnValueExperiment
                 bool aura = i >= player.PlayerEffects.Count;
                 var card = aura ? player.Auras[i - player.PlayerEffects.Count] : player.PlayerEffects[i];
                 if (!AutoKnown(card)) continue;
+                // 实况仅同步本人的绑定。对手仍可见打出的随从和公开行动。
+                bool handBinding = FairCard.IsHandBinding(card.CardId);
+                if (handBinding && !isOwn) continue;
                 int s1 = card.ScriptData1;
                 int s2 = card.ScriptData2;
                 int s3 = card.Tags.GetValueOrDefault(AutoScriptData3);
@@ -759,6 +786,7 @@ internal static partial class TurnValueExperiment
                 }
                 if (slot == AutoMaxEffects) continue;
                 var entity = Entity(card);
+                if (handBinding) (s1, s2) = card.HandBindingSlots(player.Hand);
                 float val3 = aura ? Math.Clamp(entity is Spell spell ? AuraSpellRules.Remaining(spell) : 0, 0, 10) / 5f
                     : Math.Clamp(AutoSignedLog(s3), -10, 10);
                 Emit(card.CardId, 1, AutoSignedLog(s1), AutoSignedLog(s2), val3, flag11: aura, entityId: card.EntityId,
@@ -957,6 +985,7 @@ internal static partial class TurnValueExperiment
         private int burnedHistoryCursor;
         public int TurnStep { get; private set; }
         public int Count => count;
+        public string[] OpponentPlays { get; private set; } = [];
 
         public AutoEventLog(int seat)
         {
@@ -969,6 +998,7 @@ internal static partial class TurnValueExperiment
             turn = source.turn;
             TurnStep = source.TurnStep;
             burnedHistoryCursor = source.burnedHistoryCursor;
+            OpponentPlays = source.OpponentPlays;
             count = source.count;
             fork = true;
             prefixCount = source.fork ? source.prefixCount : source.count;
@@ -999,6 +1029,24 @@ internal static partial class TurnValueExperiment
         }
         public AutoEvent[] Recent() => Since(Math.Max(0, count - 256));
 
+        internal (int[] Counts, int[] Window) PublicContext()
+        {
+            int[] counts = new int[32], window = new int[Math.Min(count, 256)];
+            int offset = window.Length;
+            void Include(AutoEvent ev)
+            {
+                // 开局触发的真实顺序和可见性尚不可靠，暂不包含类型 12。
+                if (ev.EventType is not (1 or 2 or 3 or 4 or 6 or 7 or 9 or 13)) return;
+                int code = ev.EventType + (ev.IsOwn ? 16 : 0);
+                counts[code]++;
+                if (offset > 0) window[--offset] = (Math.Clamp(ev.Turn, 0, 63) << 5) | code;
+            }
+            // 从分支末尾倒读。不可见事件既不占窗口也不改变公开事件的相对位置。
+            for (var item = tail; item != null; item = item.Previous) Include(item.Value);
+            for (int i = (fork ? prefixCount : count) - 1; i >= 0; --i) Include(events[i]);
+            return (counts, offset == 0 ? window : window[offset..]);
+        }
+
         internal int[] VisibleCounts()
         {
             var counts = new int[32];
@@ -1026,6 +1074,10 @@ internal static partial class TurnValueExperiment
 
         private void Add(AutoEvent item)
         {
+            // 只累加出牌当时看见的牌名。洗回、暂存、变形不能回写先前的公开记录。
+            if (!item.IsOwn && item.EventType == AutoPlay + 1 && !string.IsNullOrEmpty(item.SourceCardId)
+                && item.SourceCardId is not ("UNKNOWN" or "INVALID" or "UNKNOWN_SECRET" or WatfinAnswer))
+                OpponentPlays = [.. OpponentPlays, item.SourceCardId];
             if (fork)
             {
                 tail = new EventTail(item, tail);
@@ -1045,15 +1097,17 @@ internal static partial class TurnValueExperiment
         public void SeedHistory(IEnumerable<AutoEvent> history, int currentTurn)
         {
             if (history == null) return;
-            if (shared) events = [];
+            if (shared || fork) events = [];
             else Array.Clear(events, 0, count);
             shared = false;
             count = 0;
+            OpponentPlays = [];
             fork = false;
             tail = null;
-            foreach (var ev in history.TakeLast(256))
+            // Recent 和 PublicContext 各自截取窗口，不能让私有事件挤掉公开历史。
+            foreach (var ev in history.Where(e => e != null && e.Turn <= currentTurn &&
+                e.EventType is >= 1 and <= AutoCardBurnedEventType))
             {
-                if (ev == null || ev.EventType is < 1 or > AutoCardBurnedEventType) continue;
                 var delta = new float[6];
                 for (int i = 0; i < Math.Min(delta.Length, ev.Delta6?.Length ?? 0); i++)
                     if (float.IsFinite(ev.Delta6[i])) delta[i] = Math.Clamp(ev.Delta6[i], -50, 50);
@@ -1062,6 +1116,7 @@ internal static partial class TurnValueExperiment
                 int side = Math.Clamp(ev.TargetSide, 0, 6);
                 if (!ev.IsOwn)
                 {
+                    if (side == 5) target = "";
                     if (ev.EventType is AutoChoose + 1 or AutoTrade + 1 or AutoPrepare + 1)
                         (source, target, side) = ("", "", 0);
                     else if (ev.EventType == AutoPlay + 1 && TryCard(source)?.IsSecret == true)
@@ -1096,7 +1151,8 @@ internal static partial class TurnValueExperiment
                     : hide ? 0 : ev.TargetSide switch { 1 => 2, 2 => 1, 3 => 4, 4 => 3, _ => ev.TargetSide };
                 result[i] = ev with
                 {
-                    IsOwn = !ev.IsOwn, SourceCardId = source, TargetCardId = publicBurn || !hide ? ev.TargetCardId : "", TargetSide = side,
+                    IsOwn = !ev.IsOwn, SourceCardId = source, TargetSide = side,
+                    TargetCardId = hide || ev.IsOwn && side == 5 ? "" : ev.TargetCardId,
                     Delta6 = [0, ev.Delta6[2], ev.Delta6[1], ev.Delta6[4], ev.Delta6[3], 0]
                 };
             }
@@ -1145,6 +1201,12 @@ internal static partial class TurnValueExperiment
         {
             if (game.Step == Step.BEGIN_MULLIGAN || game.State == State.COMPLETE || turn == game.Turn) return;
             SyncBurned(game, turn);
+            // 尤格的自主回合没有外部决策，爆牌仍按各自的回合计步。
+            for (int skipped = turn + 1; skipped < game.Turn; skipped++)
+            {
+                TurnStep = 0;
+                SyncBurned(game, skipped);
+            }
             turn = game.Turn;
             TurnStep = 0;
             SyncBurned(game, turn);
@@ -1189,6 +1251,9 @@ internal static partial class TurnValueExperiment
         {
             if (action is { EventType: not 0 } pending)
             {
+                // 已看到的事件仍然有效，重来后只从还原点扫描这次新产生的公开爆牌。
+                if (pending.EventType == AutoChoose + 1 && game.ReplayedFromHistoryCount is int start)
+                    burnedHistoryCursor = Math.Min(burnedHistoryCursor, start);
                 var before = pending.Before;
                 var after = AutoStats.Read(Seat(game, seat));
                 Add(new AutoEvent(pending.Turn, pending.Step, pending.EventType, pending.IsOwn,
@@ -1219,12 +1284,11 @@ internal static partial class TurnValueExperiment
                 if (fact is not CardBurnedFact burn) continue;
                 IPlayable card = ReadEntity(game, burn.CardId);
                 string burnedCard = AutoCardId(card);
-                if (!string.IsNullOrEmpty(burnedCard))
+                // 公平搜索只知道爆牌发生。保留双方可见的事件，未知牌名仍为空。
+                if (card is Unknown || !string.IsNullOrEmpty(burnedCard))
                 {
                     IPlayable cause = burn.SourceId > 0 ? ReadEntity(game, burn.SourceId) : null;
-                    string causeCard = cause is not null and not Unknown &&
-                        (cause.Controller?.PlayerId == seat || cause.Zone?.Type is Zone.PLAY or Zone.GRAVEYARD or Zone.SETASIDE)
-                        ? AutoCardId(cause) : "";
+                    string causeCard = VisibleCreator(game, cause, seat) ? AutoCardId(cause) : "";
                     bool isOwn = burn.ControllerId == ownControllerId;
                     int side = isOwn ? 1 : 2;
                     TurnStep = Math.Min(15, TurnStep + 1);
@@ -1318,6 +1382,7 @@ internal static partial class TurnValueExperiment
         public IReadOnlyList<AutoSiblingGroup> SiblingGroups => siblingGroups is null ? Array.Empty<AutoSiblingGroup>() : siblingGroups;
         public int TurnsSeat1 { get; private set; }
         public int TurnsSeat2 { get; private set; }
+        public int FirstSeat { get; private set; }
         public int MissedFreeDamageSeat1 { get; private set; }
         public int MissedFreeDamageSeat2 { get; private set; }
         public void AddSiblingGroup(AutoSiblingGroup group) => (siblingGroups ??= []).Add(group);
@@ -1363,7 +1428,11 @@ internal static partial class TurnValueExperiment
             };
             trace.logs[ownSeat] = ownLog.Clone();
             if (oppLog != null) trace.logs[3 - ownSeat] = oppLog.Clone();
-            else trace.logs[3 - ownSeat].SeedHistory(ownLog.FromOtherSeat(), branch.Turn);
+            else
+            {
+                trace.logs[3 - ownSeat].SeedHistory(ownLog.FromOtherSeat(), branch.Turn);
+                trace.logs[3 - ownSeat].MarkHistorySynchronized(branch);
+            }
             return trace;
         }
 
@@ -1371,7 +1440,8 @@ internal static partial class TurnValueExperiment
         {
             var copy = new AutoMatchTrace(seed, decks[1], decks[2], brain, false, false)
             {
-                opened = opened, capturedStartOfGame = capturedStartOfGame, startOfGameTriggers = startOfGameTriggers
+                opened = opened, capturedStartOfGame = capturedStartOfGame, startOfGameTriggers = startOfGameTriggers,
+                FirstSeat = FirstSeat
             };
             for (int seat = 1; seat <= 2; seat++) copy.logs[seat] = logs[seat].Clone();
             ledgers.CopyTo(copy.ledgers, 0);
@@ -1383,15 +1453,14 @@ internal static partial class TurnValueExperiment
 
         public void BeforeDecision(Game game)
         {
+            if (FirstSeat == 0) FirstSeat = game.FirstPlayer.PlayerId;
             if (game.Step == Step.BEGIN_MULLIGAN)
             {
                 if (!capturedStartOfGame)
                 {
                     capturedStartOfGame = true;
-                    startOfGameTriggers = game.IdEntityDic.Values
-                        .Where(e => e is not Unknown && e[StartOfGameRules.Pending] == 1 &&
-                            !string.IsNullOrEmpty(e.Card?.Id))
-                        .OrderBy(e => e.Controller == game.FirstPlayer ? 0 : 1).ThenBy(e => e.Id)
+                    startOfGameTriggers = StartOfGameRules.PendingSources(game)
+                        .Where(e => e is not Unknown && !string.IsNullOrEmpty(e.Card?.Id))
                         .Select(e => (e.Controller.PlayerId, e.Card.Id)).ToArray();
                 }
                 return;
@@ -1428,7 +1497,7 @@ internal static partial class TurnValueExperiment
             var ctrl = Seat(game, seat);
             var enemy = ctrl.Opponent;
             var hand = ctrl.HandZone.Where(c => c is not Unknown).Select(c => (c.Card.Id, c.Cost)).ToArray();
-            var deck = ledgers[seat].Sample(game, ctrl, Salt(seed, seat, 0));
+            var deck = ledgers[seat].Known(game, ctrl);
             var sample = MetaSearchEnsemble.BuildTurn0MetaSample(seat, decks[seat].Label, decks[3 - seat].Label,
                 game.FirstPlayer != ctrl, ctrl.BaseClass, enemy.BaseClass, hand, deck, enemy.HandZone.Count, enemy.DeckZone.Count);
             return new AutoOpening(seat, AutoTurn0State(sample, ctrl.BaseClass, enemy.BaseClass, ctrl.Hero.Card.Id, enemy.Hero.Card.Id));
@@ -1438,7 +1507,7 @@ internal static partial class TurnValueExperiment
         {
             int seat = ctrl.PlayerId;
             return new FairFacts(game, ctrl, ctrl.Opponent.SecretZone.Count(c => c.IsSecret),
-                ledgers[seat].Sample(game, ctrl, Salt(seed, seat, game.Turn)), hideOpponentHand: true);
+                ledgers[seat].Known(game, ctrl), hideOpponentHand: true);
         }
 
         public double[] TemporalBase(Game game, Controller ctrl, string[] played)
@@ -1496,15 +1565,15 @@ internal static partial class TurnValueExperiment
                         options = [.. options, task];
                     }
                 }
-                var played = AutoPublicPlays(game, ctrl);
+                var played = logs[actor].OpponentPlays;
                 var state = EncodeAutoState(game, ctrl, facts, played, Temporal(game, ctrl, facts, played),
                     logs[actor].TurnStep, out var pointers);
                 var actions = Array.ConvertAll(options, t => DescribeAutoAction(t, pointers));
                 var stats = AutoStats.Read(ctrl);
                 var soft = AutoSoftProbs(options, candidates, chosen);
                 Steps.Add(new AutoStep(actor, game.Turn, logs[actor].Count, state, actions, chosen, soft, AutoJsonHp(stats.OwnHp),
-                    AutoJsonHp(stats.EnemyHp), privileged ? ctrl.Opponent.HandZone.Select(AutoCardId).ToArray() : null,
-                    privileged ? AutoCounts(ctrl.Opponent.DeckZone.Select(AutoCardId)) : null,
+                    AutoJsonHp(stats.EnemyHp), privileged ? ctrl.Opponent.HandZone.Select(AutoLabelId).ToArray() : null,
+                    privileged ? AutoCounts(ctrl.Opponent.DeckZone.Select(AutoLabelId)) : null,
                     policyStats?.LogProb, policyStats?.ValueProb, SearchQ: policyStats?.Search?.Q,
                     SearchVisits: policyStats?.Search?.Visits, RootValueLogit: policyStats?.Search?.RootValue));
                 if (task.PlayerTaskType == PlayerTaskType.END_TURN)
@@ -1526,7 +1595,7 @@ internal static partial class TurnValueExperiment
                 {
                     var ending = Seat(game, seat);
                     var eotFacts = Facts(game, ending);
-                    var played = AutoPublicPlays(game, ending);
+                    var played = logs[seat].OpponentPlays;
                     var state = EncodeAutoState(game, ending, eotFacts, played, Temporal(game, ending, eotFacts, played),
                         logs[seat].TurnStep, out _);
                     var stats = AutoStats.Read(ending);
@@ -1540,7 +1609,7 @@ internal static partial class TurnValueExperiment
             var ctrl = Seat(game, step.Seat);
             var facts = Facts(game, ctrl);
             double value = pbrs.FastPredict(facts.Own, facts.Opponent, facts.Turn, facts.OwnDeckKnowledge, facts.Own.Hand,
-                AutoPublicPlays(game, ctrl));
+                logs[ctrl.PlayerId].OpponentPlays);
             Steps[pbrsIndex] = step with { PbrsEotValue = value };
             pbrsIndex = -1;
         }
@@ -1645,11 +1714,16 @@ internal static partial class TurnValueExperiment
         private readonly Random random = new(Salt(seed, actor, unchecked(707 + group * 1009)));
         private readonly int[] startingCards = (model as AutoStoneGpuClient)?.StartingCards(
             liveOppPlayed == null && explicitOwnDeck == null ? deck : null);
+        private readonly bool publicHistory = model is AutoStoneGpuClient { UsesPublicHistory: true };
         private readonly GoldenPilot v63Pilot = v63 != null && deck != null ? BuildCleanGolden(deck, v63.Brain, v63.Budget) : null;
         public long DecisionTicks { get; private set; }
         public long MaxDecisionTicks { get; private set; }
         public long MaxTurnTicks { get; private set; }
         public int TimedTurns { get; private set; }
+        public int DuelTurnMs { get; init; }
+        public AutoStoneGpuClient MulliganModel { get; init; }
+        public AutoMulliganTrial MulliganTrial { get; private set; }
+        public bool StoppedForTime { get; private set; }
         private int timedTurn = -1;
         private long turnTicks;
         public int DecisionCount { get; private set; }
@@ -1660,10 +1734,11 @@ internal static partial class TurnValueExperiment
             Action<AutoTurnCandidate> collect = null, Action<double, int> observeSelection = null)
         {
             LastRerank = null;
+            StoppedForTime = false;
             var ctrl = legal[0].Controller;
             if (game.Step == Step.BEGIN_MULLIGAN)
             {
-                if (legal.Count == 1) return legal[0];
+                if (legal.Count == 1 && MulliganModel == null) return legal[0];
                 var offered = ctrl.Choice.Choices.Select(id =>
                 {
                     var card = game.IdEntityDic[id].Card;
@@ -1671,11 +1746,19 @@ internal static partial class TurnValueExperiment
                 }).ToArray();
                 var ids = deck.Main.Select(c => c.Id).ToArray();
                 int drawSeed = unchecked(seed * 131 + actor);
-                var keep = (startingCards == null
-                    ? model.ChooseMulligan(offered, game.FirstPlayer != ctrl, ids, ctrl.BaseClass, ctrl.Opponent.BaseClass,
+                var opening = MulliganModel ?? model;
+                var cards = MulliganModel == null ? startingCards : MulliganModel.StartingCards(deck);
+                var keep = legal.Count == 1 ? ((ChooseTask)legal[0]).Choices.ToArray() : (cards == null
+                    ? opening.ChooseMulligan(offered, game.FirstPlayer != ctrl, ids, ctrl.BaseClass, ctrl.Opponent.BaseClass,
                         drawSeed, mullDraws)
-                    : ((AutoStoneGpuClient)model).ChooseMulligan(offered, game.FirstPlayer != ctrl, ids, ctrl.BaseClass,
-                        ctrl.Opponent.BaseClass, drawSeed, mullDraws, startingCards)).Order().ToArray();
+                    : ((AutoStoneGpuClient)opening).ChooseMulligan(offered, game.FirstPlayer != ctrl, ids, ctrl.BaseClass,
+                        ctrl.Opponent.BaseClass, drawSeed, mullDraws, cards)).Order().ToArray();
+                if (MulliganModel != null)
+                {
+                    var hand = offered.Where(c => c.CardId != "GAME_005").ToArray();
+                    MulliganTrial = new(actor, hand.Select(c => c.CardId).ToArray(),
+                        hand.Select(c => keep.Contains(c.EntityId)).ToArray());
+                }
                 return legal.OfType<ChooseTask>().Single(task => task.Choices.SequenceEqual(keep));
             }
 
@@ -1715,8 +1798,10 @@ internal static partial class TurnValueExperiment
                     }
                     else if (search.SearchMode == "gumbel")
                     {
+                        long deadline = DuelTurnMs == 0 ? 0 : started + DuelTurnMs * Stopwatch.Frequency / 1000
+                            - (timedTurn == game.Turn ? turnTicks : 0);
                         searchResult = ChooseGumbelSearch(game, tasks, value, logits, lethalPlausible, recordPolicy,
-                            collect: collect, rootSample: rootSample);
+                            collect: collect, rootSample: rootSample, deadline: deadline);
                         chosen = searchResult.Chosen;
                     }
                     else chosen = ChooseSearch(game, tasks, logits, out _, value,
@@ -1799,7 +1884,8 @@ internal static partial class TurnValueExperiment
             {
                 if (!own) throw new InvalidOperationException("Cannot use a hidden opponent deck for reply search.");
                 state.StartingCards = startingCards;
-                state.EventCounts = log.VisibleCounts();
+                if (publicHistory) (state.EventCounts, state.PublicEvents) = log.PublicContext();
+                else state.EventCounts = log.VisibleCounts();
             }
             return state;
         }
@@ -1808,7 +1894,7 @@ internal static partial class TurnValueExperiment
             PlayerTask[] tasks, out AutoState state)
         {
             var (history, hidden) = ReadableAutoHistory(game, ctrl);
-            var played = WithLivePlays(CollectOpponentPlays(history, ctrl, hidden), ctrl.PlayerId == actor ? liveOppPlayed : null);
+            var played = PolicyPublicPlays(trace.Log(ctrl.PlayerId), ctrl);
             (AutoHistoryProgress Own, AutoHistoryProgress Enemy) progress = default;
             ReadHistoryProgress(history, ctrl, hidden, 0, ref progress.Own, ref progress.Enemy);
             var log = trace.Log(actor);
@@ -1943,10 +2029,12 @@ internal static partial class TurnValueExperiment
             }
         }
 
-        private string[] PolicyPublicPlays(Game game, Controller ctrl)
+        private string[] PolicyPublicPlays(AutoEventLog log, Controller ctrl)
         {
-            var simulated = AutoPublicPlays(game, ctrl);
-            return WithLivePlays(simulated, ctrl.PlayerId == actor ? liveOppPlayed : null);
+            if (liveOppPlayed == null || ctrl.PlayerId != actor) return log.OpponentPlays;
+            // 实况事件窗口可能只有最近 256 项。完整计数只追加窗口之后模拟出的新行动。
+            int prefix = trace.Log(actor).OpponentPlays.Length;
+            return log.OpponentPlays.Length <= prefix ? liveOppPlayed : [.. liveOppPlayed, .. log.OpponentPlays.Skip(prefix)];
         }
 
         private AutoState SimulationSample(FairBotState state, AutoEventLog log, out Dictionary<int, int> pointers,
@@ -1956,17 +2044,15 @@ internal static partial class TurnValueExperiment
             var game = state.FingerprintGame;
             var facts = state.Facts;
             var ctrl = Seat(game, facts.Own.PlayerId);
-            string[] played = null;
+            var played = PolicyPublicPlays(log, ctrl);
             CountAtom[] playedAtoms = null;
             AutoTemporalHistory? temporalHistory = null;
             (AutoHistoryProgress Own, AutoHistoryProgress Enemy) progress = default;
-            if (turnEvalCache == null || !turnEvalCache.TryRead(game, ctrl, out played, out playedAtoms, out temporalHistory, out progress))
+            if (turnEvalCache == null || !turnEvalCache.TryRead(game, ctrl, played, out playedAtoms, out temporalHistory, out progress))
             {
                 var (history, hidden) = ReadableAutoHistory(game, ctrl);
-                played = WithLivePlays(CollectOpponentPlays(history, ctrl, hidden), ctrl.PlayerId == actor ? liveOppPlayed : null);
                 ReadHistoryProgress(history, ctrl, hidden, 0, ref progress.Own, ref progress.Enemy);
             }
-            else played ??= PolicyPublicPlays(game, ctrl);
             var deckCounts = reply ? AutoCounts(ctrl.DeckZone.Select(AutoCardId))
                 : turnEvalCache?.OwnDeckAtoms(facts.OwnDeckKnowledge, state.OwnDeckKnowledgeIsSorted) ??
                   EncodeOwnDeck(facts.OwnDeckKnowledge, state.OwnDeckKnowledgeIsSorted);
@@ -2693,9 +2779,10 @@ internal static partial class TurnValueExperiment
             bool ours = legal[0].Controller.PlayerId == seat;
             bool capture = record && (ours || recordOther);
             long start = times == null ? 0 : Stopwatch.GetTimestamp();
-            var task = (ours ? learner : other).Choose(live, legal, capture);
+            var policy = ours ? learner : other;
+            var task = policy.Choose(live, legal, capture);
             times?.Add(new AutoDecisionTime(ours ? seat : 3 - seat, live.Step == Step.BEGIN_MULLIGAN ? 0 : live.Turn,
-                1000.0 * (Stopwatch.GetTimestamp() - start) / Stopwatch.Frequency));
+                1000.0 * (Stopwatch.GetTimestamp() - start) / Stopwatch.Frequency, policy.StoppedForTime));
             trace.BeforeEndTurn(live, legal, task);
             trace.BeforeTask(live, legal, task, capture);
             autopsy?.ObserveDecision(live, legal, task);
@@ -2711,6 +2798,8 @@ internal static partial class TurnValueExperiment
     public static int AutoStoneRollout(string[] args)
     {
         var options = V7Options(args);
+        if (options.ContainsKey("duel_turn_ms"))
+            throw new ArgumentException("duel_turn_ms is only valid for duels.");
         int groups = V7Int(options, "group_k", 1), lethalMs = V7Int(options, "lethal_ms", 0);
         int mullDraws = V7Int(options, "mull_draws", 4);
         double temp = V7Double(options, "temp", 1);
@@ -2780,14 +2869,18 @@ internal static partial class TurnValueExperiment
         return options.ContainsKey("matchups") ? (errors == 0 ? 0 : 1) : (games > 0 ? 0 : 1);
     }
 
-    private readonly record struct AutoDecisionTime(int Seat, int Turn, double Ms);
+    private readonly record struct AutoDecisionTime(int Seat, int Turn, double Ms,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool StoppedForTime);
+    private sealed record AutoMulliganTrial(int Seat, string[] Cards, bool[] Kept);
     private sealed record AutoDuelGame(int Seed, int Seat, string Primary, string Opponent, int Winner, int Turns,
         int Steps, double? AvgDecisionMs, int LethalHits, int PlanReuseHits, int PlanReuseMisses, int LethalBoostHits,
         [property: JsonIgnore] long DecisionTicks, double? MaxDecisionMs = null, double? MaxTurnMs = null,
         double? AvgTurnMs = null, int? TimedTurns = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string Error = null,
-        int TurnsSeat1 = 0, int TurnsSeat2 = 0, int MissedFreeDamageSeat1 = 0, int MissedFreeDamageSeat2 = 0,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<AutoDecisionTime> DecisionTimes = null);
+        int TurnsSeat1 = 0, int TurnsSeat2 = 0, int MissedFreeDamageSeat1 = 0, int MissedFreeDamageSeat2 = 0, int FirstSeat = 0,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<AutoDecisionTime> DecisionTimes = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int ScheduledTurnMs = 0,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AutoMulliganTrial MulliganTrial = null);
 
     public static int AutoStoneDuel(string[] args) => AutoStoneDuelCore(args, mineHpProbe: false);
 
@@ -2828,6 +2921,18 @@ internal static partial class TurnValueExperiment
         search.RequireClockHead(model);
         string opponentSpec = options.GetValueOrDefault("opp_model", "v5");
         bool heuristicOpponent = opponentSpec.Equals("v5", StringComparison.OrdinalIgnoreCase);
+        int duelTurnMs = V7Int(options, "duel_turn_ms", 0);
+        if (duelTurnMs < 0 || (duelTurnMs > 0 && (mineHpProbe || heuristicOpponent ||
+            search.SearchMode != "gumbel" || search.RolloutK < 2 || lethalMs != 0)))
+            throw new ArgumentException("duel_turn_ms requires a two-model Gumbel duel with lethal_ms=0.");
+        if (duelTurnMs > 0) Console.Error.WriteLine($"AutoStone scheduled turn budget: {duelTurnMs} ms");
+        string trial = options.GetValueOrDefault("mulligan_only");
+        if (trial != null)
+        {
+            if (trial is not ("primary" or "opponent") || mineHpProbe || heuristicOpponent || duelTurnMs != 0)
+                throw new ArgumentException("mulligan_only requires primary or opponent in a fixed-search two-model duel.");
+            Console.Error.WriteLine($"AutoStone mulligan only: {trial}");
+        }
         using var opponentModel = heuristicOpponent ? null : new AutoStoneGpuClient(opponentSpec);
         var settings = heuristicOpponent ? AutoOpponentSettings(options, run.Brain, v5: true) : null;
         var opponentSearch = search with
@@ -2847,20 +2952,27 @@ internal static partial class TurnValueExperiment
         {
             var (deck1, deck2) = seat == 1 ? (primary, opponent) : (opponent, primary);
             var trace = new AutoMatchTrace(seed, deck1, deck2, run.Brain, captureOpening: false, privileged: false);
-            var learner = new AutoStoneSeatPolicy(model, seed, seat, primary, 0, lethalMs, search, trace, group: 0, mullDraws,
-                v63, truncOpp: truncOpp);
+            // 换牌专项中，候选只负责一方起手。此后的双方都按基线决策。
+            var learner = new AutoStoneSeatPolicy(trial == "primary" ? opponentModel : model, seed, seat, primary, 0,
+                lethalMs, search, trace, group: 0, mullDraws, v63, truncOpp: truncOpp)
+                { DuelTurnMs = duelTurnMs, MulliganModel = trial == "primary" ? model : null };
             var autopsy = turnOutput == null ? null : new AutoAutopsyTracker(seed, seat, primary.Label, opponent.Label,
                 trace, learner, lethalCap, defenseCap);
             List<AutoDecisionTime> times = opponentModel == null || mineHpProbe ? null : [];
+            AutoMulliganTrial opening = null;
             int winner = -1, turns = 0;
             string errorMessage = null;
             try
             {
                 var adversary = opponentModel == null ? null : new AutoStoneSeatPolicy(
-                    opponentModel, seed, 3 - seat, opponent, 0, lethalMs, opponentSearch, trace,
-                    group: 0, mullDraws, v63, truncOpp: truncOpp);
+                    trial == "opponent" ? model : opponentModel, seed, 3 - seat, opponent, 0, lethalMs, opponentSearch,
+                    trace, group: 0, mullDraws, v63, truncOpp: truncOpp)
+                    { DuelTurnMs = duelTurnMs, MulliganModel = trial == "opponent" ? opponentModel : null };
                 (winner, turns) = AutoPlayMatch(run, seed, seat, primary, opponent, trace, learner, adversary, settings,
                     record: false, autopsy: autopsy, stopBeforeDecision: mineHpProbe ? CaptureProbe : null, times: times);
+                if (trial != null)
+                    opening = (trial == "primary" ? learner : adversary).MulliganTrial
+                        ?? throw new InvalidDataException("Mulligan decision was not recorded.");
             }
             catch (Exception error) when (error is not OutOfMemoryException)
             {
@@ -2873,9 +2985,10 @@ internal static partial class TurnValueExperiment
                 AutoLatency(learner.MaxDecisionTicks, learner.DecisionCount > 0 ? 1 : 0),
                 AutoLatency(learner.MaxTurnTicks, learner.TimedTurns > 0 ? 1 : 0),
                 AutoLatency(learner.DecisionTicks, learner.TimedTurns), learner.TimedTurns, errorMessage,
-                trace.TurnsSeat1, trace.TurnsSeat2, trace.MissedFreeDamageSeat1, trace.MissedFreeDamageSeat2);
+                trace.TurnsSeat1, trace.TurnsSeat2, trace.MissedFreeDamageSeat1, trace.MissedFreeDamageSeat2, trace.FirstSeat);
             results[index] = result;
-            if (!mineHpProbe) AutoWrite(output, result with { DecisionTimes = times });
+            if (!mineHpProbe) AutoWrite(output, result with
+                { DecisionTimes = times, ScheduledTurnMs = duelTurnMs, MulliganTrial = opening });
             if (winner >= 0 && autopsy != null)
                 foreach (var turnRecord in autopsy.OnGameFinished(winner, turns))
                     AutoWrite(turnOutput, turnRecord);

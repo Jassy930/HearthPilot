@@ -8,7 +8,7 @@ import numpy as np
 import torch
 
 from action_heads import action_groups, group_counts
-from autostone_fast_inference import _serving_model, prepare_policy_rows
+from autostone_fast_inference import _serving_model, prepare_policy_rows, strict_value_history
 from autostone_gpu_server import prev_turns_prefix_length
 from check_matchups import read_shard
 from distill_aux import TASKS
@@ -112,7 +112,8 @@ def export(checkpoint, rollout, out, *, device="cuda", expect_student=None, mask
     model, vocab = load_checkpoint(checkpoint, device, mask_hand_age=mask_hand_age)
     model.eval().requires_grad_(False)
     cfg = model.config
-    prepared = prepared and cfg.use_deck_context and cfg.action_head == "flat" and model.unknown_card_id_start is None
+    prepared = (prepared and cfg.use_deck_context and cfg.action_head in ("flat", "query")
+                and model.unknown_card_id_start is None)
     if expect_card_init is not None and (cfg.card_init or "none") != expect_card_init:
         raise ValueError(f"Expected card initialization {expect_card_init}, got {cfg.card_init}")
     if expect_action_head is not None and cfg.action_head != expect_action_head:
@@ -267,6 +268,8 @@ def export(checkpoint, rollout, out, *, device="cuda", expect_student=None, mask
     info.update(cfg.variants())
     version = cfg.eot_mask_version if cfg.mask_eot_dead_features else 0
     mode = "deck_v1" if cfg.use_deck_context else cfg.history_mode
+    if not cfg.use_deck_context and strict_value_history(cfg):
+        mode = "none_v2"
     if cfg.public_history != "counts":
         mode = "deck_v2"
         info["history_mode"] = "public"  # 禁用只按当前状态缓存、会略过历史的旧客户端路径。

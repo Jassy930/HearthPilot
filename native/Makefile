@@ -13,7 +13,15 @@ build/check_matchups build/check_matchups_zstd: check_matchups.cpp rollout_zstd.
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) $< -o $@ $(LDFLAGS) -lsimdjson $(LDLIBS)
 
-build/policy_server: policy_server.cpp inference.h wire.h
+build/slot_probe.so: slot_probe.cpp
+	mkdir -p build
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -fPIC -shared -Wl,-z,defs $< -o $@ $(LDFLAGS) -lgc -ldl
+
+build/test_slot_probe: test_slot_probe.cpp
+	mkdir -p build
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -UNDEBUG $< -o $@ $(LDFLAGS) -lgc
+
+build/policy_server: policy_server.cpp inference.h deck_inputs.h wire.h
 build/policy_bench: policy_bench.cpp
 build/policy_server build/policy_bench:
 	test -d "$(LIBTORCH)/include/torch"

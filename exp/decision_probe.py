@@ -2,6 +2,8 @@
 
 import argparse
 from collections import Counter, defaultdict
+from dataclasses import replace
+from functools import cache
 import json
 import math
 from pathlib import Path
@@ -11,11 +13,67 @@ import torch
 
 from check_matchups import offline_rollout_shards, read_shard
 from deck_pool import read_holdout, read_plan
-from multideck import add_context, deck_tokens
+from distill_data import data_files
+from multideck import add_context, deck_tokens, public_kind
 import train_autostone as auto
 
 
-SEGMENTS = ("face_attack", "observed_finish", "search_cap", "pass_with_mana", "coin", "search_gap")
+SEGMENTS = ("face_attack", "observed_finish", "search_cap", "pass_with_mana", "coin", "search_gap",
+            "observed_clear", "observed_win_chain", "observed_combo_setup", "observed_three_cards",
+            "played_next_turn")
+
+
+@cache
+def combo_cards():
+    from card_semantics import CATALOG
+
+    data = json.loads(CATALOG.read_text(encoding="utf-8"))
+    return {c["id"] for c in data["cards"] + data["overlay"]["cards"]
+            if not c.get("snapshot") and dict(c["tags"]).get(220)}  # GameTag.COMBO
+
+
+def sequence_sets(game):
+    """事后定位决策，绝不向 public_batch 加入后续状态。标签只描述轨迹，不推断唯一正解。"""
+    steps = game["Steps"]
+    turns = defaultdict(list)
+    for i, s in enumerate(steps):
+        if type(s["ChosenIdx"]) is not int or not 0 <= s["ChosenIdx"] < len(s["Actions"]):
+            raise ValueError("Invalid chosen action")
+        turns[s["Seat"], s["Turn"]].append(i)
+
+    labels, following = defaultdict(dict), {}
+    for (seat, turn), indices in reversed(turns.items()):
+        played = []
+        empty = False
+        for i in reversed(indices):
+            s = steps[i]
+            chosen = s["ChosenIdx"]
+            action = s["Actions"][chosen]
+            if action["ActionType"] == 0 and action.get("SourceCardId"):
+                played.append((i, action["SourceCardId"]))
+            enemy = sum(t["Zone"] == 5 and not t["Attrs"][6] for t in s["State"]["Tokens"])
+            if enemy >= 3 and empty and len(s["Actions"]) >= 8:
+                labels[i]["observed_clear"] = {chosen}
+            empty |= enemy == 0
+            if seat == game["Winner"] and turn == game["Turns"] and i != indices[-1]:
+                labels[i]["observed_win_chain"] = {chosen}
+        cards = {card for _, card in played}
+        if len(cards) >= 3:
+            i = played[-1][0]
+            labels[i]["observed_three_cards"] = {steps[i]["ChosenIdx"]}
+        if len(played) >= 2 and any(card in combo_cards() for _, card in played[:-1]):
+            i = played[-1][0]
+            labels[i]["observed_combo_setup"] = {steps[i]["ChosenIdx"]}
+
+        # 只比较牌名。同名副本、抽到或重新生成的牌可能无法区分。
+        i = indices[-1]
+        actions = steps[i]["Actions"]
+        if actions[steps[i]["ChosenIdx"]]["ActionType"] == 5:
+            later = following.get(seat, set()) - cards
+            labels[i]["played_next_turn"] = {j for j, a in enumerate(actions)
+                                            if a["ActionType"] == 0 and a.get("SourceCardId") in later}
+        following[seat] = cards
+    return labels
 
 
 def public_sets(step):
@@ -55,8 +113,9 @@ def search_scores(step):
     return {i: 1 / (1 + math.exp(-v)) for i, v in enumerate(q) if visits[i]}
 
 
-def select(game, coverage):
+def select(game, coverage, *, sequences=False):
     seen = set()
+    labels = sequence_sets(game) if sequences else {}
     for i, step in enumerate(game["Steps"]):
         actions, chosen = step["Actions"], step["ChosenIdx"]
         if type(chosen) is not int or not 0 <= chosen < len(actions):
@@ -66,6 +125,7 @@ def select(game, coverage):
             continue
         coverage["multi"] += 1
         sets = public_sets(step)
+        sets.update(labels.get(i, {}))
         scores = search_scores(step)
         if scores is None:
             coverage["no_search"] += 1
@@ -107,19 +167,47 @@ def public_batch(game, samples, config, vocab, decks):
             events = game[f"EventsSeat{seat}"]
             if type(cursor) is not int or not 0 <= cursor <= len(events):
                 raise ValueError("Invalid event cursor")
-            prefix = [(e["EventType"], int(e["IsOwn"])) for e in events[:cursor]]
-            histories.append(torch.tensor(prefix, dtype=torch.long).reshape(-1, 2))
+            prefix = events[:cursor]
+            if config.public_history != "counts" and any(
+                    public_kind(e["EventType"]) and e["Turn"] > sample["State"]["Turn"] for e in prefix):
+                raise ValueError("Future public event before cursor")
+            meta = [(e["EventType"], int(e["IsOwn"]), 0, 0, max(0, min(63, e["Turn"]))) for e in prefix]
+            histories.append(torch.tensor(meta, dtype=torch.long).reshape(-1, 5))
         rows.append(row)
     batch = auto.pack_states(rows, "cpu", config=config)
     if histories:
         history = dict(ev_meta=torch.nn.utils.rnn.pad_sequence(histories, batch_first=True))
-        add_context((batch, history, torch.arange(len(rows)), torch.tensor(list(map(len, histories)))), rows)
+        add_context((batch, history, torch.arange(len(rows)), torch.tensor(list(map(len, histories)))), rows,
+                    public_history=config.public_history)
     return batch
 
 
+def model_inputs(batch, device):
+    return {k: v.to(device) for k, v in batch.items()} if device != "cpu" else batch
+
+
+def prepare_public_models(models, device):
+    for net, _, _ in models.values():
+        c = net.config
+        if c.arch_version != 3 or c.history_mode != "none" or auto.eot_mask_settings(c) != (True, 3):
+            raise ValueError("Expected V3 inputs with EOT v3 and no sequence history")
+        if c.use_deck_context and c.public_history not in ("public_counts", "recent", "turns", "decay"):
+            raise ValueError("Expected deck_v2 history: public_counts, recent, turns or decay")
+        net.config = replace(c, mask_hand_age=True)
+        net.to(device).eval()
+
+
+def predict(model, inputs):
+    out = model(inputs)
+    return {k: out[k].cpu() for k in ("policy_logits", "value_logit")}
+
+
 class Probe:
-    def __init__(self, models):
+    def __init__(self, models, device="cpu"):
         self.models = models
+        self.device = device
+        for model, _, _ in models.values():
+            model.to(device)
         self.seeds = set()
         self.coverage = Counter(games=0, forced=0, multi=0, no_search=0, zero_visits=0, one_visited=0,
                                 two_or_more_visited=0, post_mulligan=0, opening_draw=0, missing_openings=0)
@@ -131,7 +219,7 @@ class Probe:
     def add(self, game):
         self.seeds.add(game["Seed"])
         self.coverage["games"] += 1
-        picks = list(select(game, self.coverage))
+        picks = list(select(game, self.coverage, sequences=True))
         openings = game.get("Turn0Samples") or []
         if len({s["Seat"] for s in openings} & {1, 2}) != len(openings):
             raise ValueError("Invalid opening seats")
@@ -142,7 +230,7 @@ class Probe:
         outputs = {}
         for name, (model, vocab, decks) in self.models.items():
             inputs = public_batch(game, samples, model.config, vocab, decks)
-            outputs[name] = model(inputs)
+            outputs[name] = predict(model, model_inputs(inputs, self.device))
         for i, opening in enumerate(openings, len(picks)):
             self.coverage["post_mulligan"] += 1
             if game["Winner"] == 0:
@@ -207,14 +295,37 @@ def load_models(specs, decks):
     return models
 
 
-def read_selected(directory, plan, selected, *, partial=False):
+def validation_offsets(path, directories, held):
+    # 只取物理偏移。切分由排表重算，模型输入不复用索引内的训练统计。
+    data = torch.load(path, map_location="cpu", weights_only=True)
+    shards, files = data_files(directories)
+    if data["source"]["files"] != files or data["source"]["held"] != sorted(held):
+        raise ValueError("Shards, plans or holdout changed; use a fresh data index")
+    offsets = defaultdict(list)
+    for split in data["splits"][1:]:
+        for i, offset, seed in split:
+            offsets[shards[i]].append((offset, seed))
+    return offsets
+
+
+def read_selected(directory, plan, selected, *, partial=False, offsets=None):
     """只读已校验分片。抽样可在目标对局全部读完后跳过余下分片。"""
+    def games(path):
+        if offsets is None:
+            yield from map(json.loads, read_shard(path))
+            return
+        for offset, seed in sorted(offsets[path.resolve()]):
+            if seed in selected:
+                game, = auto.load_indexed_games([auto.OfflineGame(path, offset, seed, None)])
+                if game["Seed"] != seed:
+                    raise ValueError(f"Unexpected indexed seed at {path}:{offset}")
+                yield game
+
     seen = set()
     for path in offline_rollout_shards(directory):
         if not path.name.startswith("rollout-"):
             continue
-        for line in read_shard(path):
-            game = json.loads(line)
+        for game in games(path):
             s, seat = game["Seed"], game["Seat"]
             if s not in selected:
                 continue
@@ -230,10 +341,20 @@ def read_selected(directory, plan, selected, *, partial=False):
         raise ValueError(f"Missing games in {directory}")
 
 
+def add_holdout_options(parser):
+    parser.add_argument("--holdout-seeds", type=Path, help="额外报告留出种子，并将它们排除出常规验证")
+    parser.add_argument("--defer-holdout", action="store_true", help="选模时排除留出种子，只计算普通验证")
+
+
 def run(args, probe_type=None):
     held = read_holdout(args.holdout_seeds)
+    defer = getattr(args, "defer_holdout", False)
+    if defer and not held:
+        raise ValueError("--defer-holdout requires --holdout-seeds")
     decks, plans, seeds = {}, {}, set()
     for path in args.offline_dirs:
+        if getattr(args, "collector", None) is not None:
+            auto.check_collector(path, args.collector)
         plan = read_plan(path / "plan.json", decks)
         if seeds.intersection(plan):
             raise ValueError("Overlapping seed ranges")
@@ -241,19 +362,20 @@ def run(args, probe_type=None):
         plans[path] = plan
     if held - seeds:
         raise ValueError("Missing held-out seeds")
+    offsets = validation_offsets(args.data_index, args.offline_dirs, held) if getattr(args, "data_index", None) else None
     models = load_models(args.model, decks)
     def create():
-        return Probe(models) if probe_type is None else probe_type(models, decks)
+        return Probe(models, getattr(args, "device", "cpu")) if probe_type is None else probe_type(models, decks)
 
     probes = dict(validation=create())
-    if held:
+    if held and not defer:
         probes["holdout"] = create()
     for directory, plan in plans.items():
         selected = {}
         for name in probes:
             split = (held.intersection(plan) if name == "holdout" else {s for s in plan if s not in held and not s % 10})
             selected.update(dict.fromkeys(sorted(split)[:args.per_dir], name))
-        for game in read_selected(directory, plan, selected, partial=args.per_dir is not None):
+        for game in read_selected(directory, plan, selected, partial=args.per_dir is not None, offsets=offsets):
             probes[selected[game["Seed"]]].add(game)
     if any(not probe.seeds for probe in probes.values()):
         raise ValueError("Empty split")
@@ -262,8 +384,10 @@ def run(args, probe_type=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu", help="模型前向设备，分组统计使用 CPU")
     parser.add_argument("--offline-dirs", type=Path, nargs="+", required=True)
-    parser.add_argument("--holdout-seeds", type=Path, help="额外报告留出种子，并将它们排除出常规验证")
+    parser.add_argument("--data-index", type=Path, help="复用同批训练索引，按偏移只解压所选对局")
+    add_holdout_options(parser)
     parser.add_argument("--per-dir", type=int, help="已校验分片，每目录每个集合取前 N 个种子的两座位")
     parser.add_argument("--model", action="append", default=[], help="NAME=CHECKPOINT，可重复。省略时只统计轨迹")
     args = parser.parse_args()

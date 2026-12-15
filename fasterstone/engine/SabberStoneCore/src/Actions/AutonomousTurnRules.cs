@@ -70,6 +70,9 @@ namespace SabberStoneCore.Actions
                     continue;
                 }
                 var tasks = owner.Options();
+                // 自主回合在一次外部动作内继续选牌，匿名抽牌不会经过搜索的下一次展开检查。
+                if (game.HistoryFacts.IsProjected)
+                    tasks.RemoveAll(t => t is PlayCardTask && t.Source is Unknown);
                 var task = owner[Actions] >= ActionLimit ? tasks.OfType<EndTurnTask>().Single() : PickAction(tasks);
                 owner[Actions]++;
                 if (!game.ProcessAutonomous(task)) throw new InvalidOperationException("Autonomous legal action rejected.");

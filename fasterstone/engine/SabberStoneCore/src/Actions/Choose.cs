@@ -305,6 +305,13 @@ namespace SabberStoneCore.Actions
 				return true;
 			};
 
+		internal static bool ValidMulliganKeep(Choice offer, List<int> keep)
+		{
+			for (int i = 0; i < keep.Count; i++)
+				if (!offer.Choices.Contains(keep[i]) || keep.IndexOf(keep[i]) != i) return false;
+			return true;
+		}
+
 		public static Func<Controller, List<int>, bool> ChoiceMulligan
 			=> delegate (Controller c, List<int> choices)
 			{
@@ -314,9 +321,9 @@ namespace SabberStoneCore.Actions
 					return false;
 				}
 
-				if (!choices.TrueForAll(p => c.Choice.Choices.Contains(p)))
+				if (!ValidMulliganKeep(c.Choice, choices))
 				{
-					c.Game.Log(LogLevel.WARNING, BlockType.ACTION, "ChoiceMulligan", !c.Game.Logging? "":$"Choice failed, trying to mulligan a card that doesn't exist in this choice!");
+					c.Game.Log(LogLevel.WARNING, BlockType.ACTION, "ChoiceMulligan", !c.Game.Logging? "":"Choice failed, unoffered or repeated mulligan card!");
 					return false;
 				}
 
@@ -330,23 +337,26 @@ namespace SabberStoneCore.Actions
 							c.Game.PowerHistory.Add(PowerHistoryBuilder.BlockStart(BlockType.TRIGGER, c.Id, "", 6, 0, effectIndex: -1));
 
 						var mulliganList = c.HandZone.Where(p => !choices.Contains(p.Id) && !p.Card.Id.Equals("GAME_005")).ToList();
-						mulliganList.ForEach(p =>
+						// 旧回放逐张洗回。现行规则先换完，避免本轮再次发出刚退回的同一实体。
+						bool sequential = c.Game.LegacyPoolReplay || c.Game.OfflinePools?.Replay370 == true;
+						int exchanged = 0;
+						foreach (var p in mulliganList)
 						{
-							// only excluded Start of Game sources left: nothing to deal, the card stays
-							if (StartOfGameRules.OpeningBlocked(c)) return;
+							if (c.DeckZone.Count == 0 || StartOfGameRules.OpeningBlocked(c)) break;
 
-							// drawing a new one
-							IPlayable playable = c.DeckZone.Remove(StartOfGameRules.OpeningPick(c) ?? c.DeckZone.TopCard);
+							var pick = StartOfGameRules.OpeningPick(c);
+							var playable = sequential ? c.DeckZone.Remove(pick ?? c.DeckZone.TopCard) : c.DeckZone.Draw(pick);
 
 							if (AddHandPhase.Invoke(c, playable))
 							{
 								c.HandZone.Swap(p, playable);
 							}
 
-							// removing old one
 							RemoveFromZone(c, p);
-							ShuffleIntoDeck(c, null, p);
-						});
+							if (sequential) ShuffleIntoDeck(c, null, p);
+							else exchanged++;
+						}
+						for (int i = 0; i < exchanged; i++) ShuffleIntoDeck(c, null, mulliganList[i]);
 
 						if (c.Game.History)
 							c.Game.PowerHistory.Add(PowerHistoryBuilder.BlockEnd());

@@ -133,9 +133,10 @@ namespace SabberStoneCore.Actions
 				if (c.HandZone.IsFull)
 				{
 					c.Game.Log(LogLevel.INFO, BlockType.PLAY, "AddHandPhase", !c.Game.Logging ? "" : $"Hand ist full. Card {playable} drawn is burnt to graveyard.");
-					c.Game.Facts.CardBurned(playable);
+					bool overdraw = entryKind == HistoryHandEntryKind.Draw || entryKind == HistoryHandEntryKind.TurnStartDraw;
+					if (overdraw) c.Game.Facts.CardBurned(playable);
 					c.GraveyardZone.Add(playable);
-					if (c.Game.History && (entryKind == HistoryHandEntryKind.Draw || entryKind == HistoryHandEntryKind.TurnStartDraw))
+					if (c.Game.History && overdraw)
 						c.Game.PowerHistory.BurnedCard(playable.Id);
 					return false;
 				}
@@ -275,7 +276,12 @@ namespace SabberStoneCore.Actions
 				c.Game.PowerHistory.Add(PowerHistoryBuilder.TagChange(minion.Id, GameTag.ZONE_POSITION, 0));
 				c.Game.PowerHistory.Add(PowerHistoryBuilder.HideEntity(minion.Id, Zone.DECK));
 			}
-			return ShuffleIntoDeck(c, sender, minion, alreadyHidden: true);
+			var history = c.Game.HistoryFacts;
+			long cursor = history.RecordCount;
+			string card = DiscoverRealRules.VisibleBase(minion.Card)?.Id;
+			if (!ShuffleIntoDeck(c, sender, minion, alreadyHidden: true)) return false;
+			if (card != null) history.RememberBoardReturn(cursor, c.Id, minion.Id, card);
+			return true;
 		}
 
 		/// <summary>

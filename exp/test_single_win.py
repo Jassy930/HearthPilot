@@ -91,6 +91,8 @@ def test_single_win_resume_metrics_and_native_export(tmp_path, monkeypatch):
             distill.main()
 
     option = ("--single-win-odds", "2")
+    with pytest.raises(SystemExit, match="2"):
+        fit("combined", *option, "--search-change-weight", "3")
     fit("control")
     fit("full", *option)
     fit("part", *option, "--max-updates", "1")

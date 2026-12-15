@@ -112,7 +112,7 @@ namespace SabberStoneCore.Actions
                 target = controller.Game.IdEntityDic[targetId.Value];
             }
             if (!power.IsValidPlayTarget(target as ICharacter)) return TaskState.STOP;
-            var history = controller.Game.History ? controller.Game.PowerHistory : null;
+            var history = controller.Game.EmitPowerHistory ? controller.Game.PowerHistory : null;
             int previous = history?.DelegatedPowerSource ?? 0;
             if (history != null) history.DelegatedPowerSource = power.Id;
             try

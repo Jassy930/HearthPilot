@@ -26,6 +26,36 @@ def tiny(size, seed, multideck=False, **variants):
 
 
 class ResumeTests(unittest.TestCase):
+    def test_public_v4_cold_start_does_not_load_a_teacher_or_text_vectors(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            plan = root / "plan.json"
+            plan.write_text("{}")
+            out = root / "first"
+            argv = ["random_selfplay.py", "--plan", str(plan), "--out", str(out), "--v4-s",
+                    "--multideck-example", "own-round.jsonl", "--native-server", "policy_server"]
+            with (patch.object(sys, "argv", argv), patch.object(random_selfplay, "public_vocab", return_value=VOCAB),
+                  patch.object(random_selfplay, "random_model", tiny),
+                  patch("torch.load", side_effect=AssertionError("unexpected checkpoint")),
+                  patch("build_v82_embeddings.urlopen", side_effect=AssertionError("unexpected text embeddings")),
+                  patch("export_native_policy.export") as trace, patch("subprocess.Popen") as launcher,
+                  patch("autostone_gpu_server.control_rpc", return_value=dict(vocab=VOCAB, use_deck_context=True))):
+                launcher.return_value.__enter__.return_value.stdout.readline.return_value = "READY 1002"
+                with self.assertRaisesRegex(ValueError, "configuration"):
+                    random_selfplay.main()
+            trace.assert_called_once_with(out / "collector.pt", Path("own-round.jsonl"), out, expect_student="multideck")
+            model, vocab = auto.load_checkpoint(out / "collector.pt", "cpu")
+            self.assertEqual(vocab, VOCAB)
+            self.assertTrue(model.config.mask_hand_age)
+            self.assertEqual(model.config.variants(), dict(token_init="both", action_head="flat", public_history="public_counts"))
+            original = tiny(5, 42, True, action_head="flat", public_history="public_counts")
+            state = original.state_dict()
+            state["zone_attr_proj.weight"] *= 4
+            state["slot_emb.weight"] *= .25
+            torch.testing.assert_close(model.state_dict(), state, atol=0, rtol=0)
+            with patch.object(sys, "argv", argv + ["--init", "teacher.pt"]), self.assertRaises(SystemExit):
+                random_selfplay.main()
+
     def test_multideck_self_update_starts_at_the_exact_collector(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
@@ -119,6 +149,8 @@ class ResumeTests(unittest.TestCase):
                 self.assertFalse((root / "part/final.pt").exists())
                 with self.assertRaisesRegex(ValueError, "Resume requires"):
                     fit("part", "base", "--resume")
+                with self.assertRaisesRegex(ValueError, "Resume requires"):
+                    fit("part", "multideck", "--resume", "--search-change-weight", "3")
                 fit("part", "multideck", "--resume")
             expected, _ = auto.load_checkpoint(root / "full/final.pt", "cpu")
             resumed, _ = auto.load_checkpoint(root / "part/final.pt", "cpu")

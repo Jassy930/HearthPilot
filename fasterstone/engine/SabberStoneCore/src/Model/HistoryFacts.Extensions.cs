@@ -263,10 +263,9 @@ namespace SabberStoneCore.Model
     {
         internal void Discarded(IPlayable e)
         {
-            if (Store.IsProjected && e is Unknown)
-                throw new NotSupportedException("Private historical card definition is unavailable in a fair view.");
+            bool hidden=Store.IsProjected && e is Unknown;
             Store.Append(new CardDiscardedFact(Seq,Turn,e.Controller.Id,Active,
-                e.Id,Store.Definition(e.Card),e.Card,Original(e)));
+                e.Id,hidden?null:Store.Definition(e.Card),hidden?null:e.Card,hidden?null:Original(e)));
         }
         private Minion _rebornSource,_rebornEntity;
         internal IDisposable Rebirth(Minion source,Minion returned)
@@ -332,7 +331,6 @@ namespace SabberStoneCore.Model
         }
         internal void CardBurned(IPlayable card)
         {
-            if(_handEntity!=card.Id || _handKind!=HistoryHandEntryKind.Draw && _handKind!=HistoryHandEntryKind.TurnStartDraw) return;
             var source=_executingSource;Store.Append(new CardBurnedFact(Seq,Turn,card.Controller.Id,Active,card.Id,source?.Id??0,source?.Controller?.Id??0,
                 CastId(source as IPlayable),_game.Resolution.Current.SequenceId,HistoryBurnReason.FullHand));
         }
@@ -480,7 +478,10 @@ namespace SabberStoneCore.Model
         private void RecordTransfer(IPlayable card)
         {
             var scope=_transfer;if(scope==null || scope.Card.Id!=card.Id || scope.FromController==card.Controller.Id) return;
-            Store.Append(new CardTransferredFact(Seq,Turn,card.Controller.Id,Active,card.Id,Store.Definition(card.Card),card.Card,Original(card),
+            // 匿名实体仍须与刚记录的入手事实配对，不能从真实手牌或牌库恢复身份。
+            bool hidden=Store.IsProjected && card is Unknown;
+            Store.Append(new CardTransferredFact(Seq,Turn,card.Controller.Id,Active,card.Id,
+                hidden?null:Store.Definition(card.Card),hidden?null:card.Card,hidden?null:Original(card),
                 Store.NextOperation++,scope.FromController,scope.FromZone,scope.Source?.Id??0,scope.Source?.Controller?.Id??0,
                 CastId(scope.Source as IPlayable),_game.Resolution.Current.SequenceId));
         }

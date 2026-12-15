@@ -1059,9 +1059,8 @@ namespace SabberStoneCore.CardSets
 			{
 				PowerTask = ComplexTask.DestroyRandomTargets(1, EntityType.OP_MINIONS),
 				ComboTask = ComplexTask.Create(
-					new RandomTask(1, EntityType.OP_MINIONS),
-					new IncludeTask(EntityType.OP_WEAPON, null, true),
-					new DestroyTask(EntityType.STACK))
+					ComplexTask.DestroyRandomTargets(1, EntityType.OP_MINIONS),
+					new DestroyTask(EntityType.OP_WEAPON))
 			}));
 
 			// ----------------------------------------- WEAPON - ROGUE
@@ -1188,18 +1187,15 @@ namespace SabberStoneCore.CardSets
 			// --------------------------------------------------------
 			// Text: Put a random minion from each player's hand into the battlefield.
 			// --------------------------------------------------------
+			// 一方没有随从或场位时，只结束该方的选取与召唤。
+			static ISimpleTask FromHand(EntityType hand) => ComplexTask.Create(
+				new IncludeTask(hand),
+				new FilterStackTask(SelfCondition.IsMinion),
+				new RandomTask(1, EntityType.STACK),
+				new SummonStackTask(true));
 			cards.Add("GVG_029", new CardDef(new Power
 			{
-				// TODO Test: Ancestor's Call_GVG_029
-				PowerTask = ComplexTask.Create(
-					new IncludeTask(EntityType.HAND),
-					new FilterStackTask(SelfCondition.IsMinion),
-					new RandomTask(1, EntityType.STACK),
-					new SummonStackTask(true),
-					new IncludeTask(EntityType.OP_HAND),
-					new FilterStackTask(SelfCondition.IsMinion),
-					new RandomTask(1, EntityType.STACK),
-					new SummonStackTask(true))
+				PowerTask = ComplexTask.Create(FromHand(EntityType.HAND), FromHand(EntityType.OP_HAND))
 			}));
 
 			// ----------------------------------------- SPELL - SHAMAN

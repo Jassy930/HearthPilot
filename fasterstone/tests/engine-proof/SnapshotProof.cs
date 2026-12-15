@@ -269,6 +269,8 @@ internal static class SnapshotProof
             byte[] data = File.ReadAllBytes(file);
             var game = Game.LoadSnapshot(data);
             Check(data.SequenceEqual(game.SaveSnapshot()), "fresh process byte stability: " + file);
+            if (Path.GetFileName(file) == "observed.snapshot")
+                Check(KnownDecks(game) == File.ReadAllText(file + ".known"), "fresh process deck observations: " + file);
             Check(ContinueHash(game) == File.ReadAllText(file + ".hash"), "fresh process future parity: " + file);
         }
         Console.WriteLine("PASS snapshot fresh-process load/continue");
@@ -278,6 +280,28 @@ internal static class SnapshotProof
     {
         File.WriteAllBytes(file, game.SaveSnapshot());
         File.WriteAllText(file + ".hash", ContinueHash(Game.LoadSnapshot(File.ReadAllBytes(file))));
+    }
+
+    private static string KnownDecks(Game game) => string.Join("\n", new[] { game.Player1, game.Player2 }.Select(p =>
+        string.Join(",", OwnDeckLedger.Observe(game, p, null).Known(game, p)
+            .OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => pair.Key + "=" + pair.Value))));
+
+    private static void WriteObservedCase(string directory)
+    {
+        var game = B15GameSetupProof.Kept(
+            ["TIME_875t", "TIME_020", "CATA_EVENT_110", .. Enumerable.Repeat("CS2_182", 12)],
+            ["JAIL_384", .. Enumerable.Repeat("CS2_182", 12)], seed: 37);
+        var other = Core2026Proof.Summon(game.Player2, "BE_349t");
+        SabberStoneCore.Actions.Generic.ChangeEntityBlock(game.Player2, other, Cards.FromId("EDR_844"), true);
+        Core2026Proof.Summon(game.Player1, "CS2_231");
+        game.SetRandomSeed(11);
+        Core2026Proof.Play(game, game.Player1, "EDR_232");
+        Core2026Proof.Play(game, game.Player1, "TIME_001");
+        Check(game.HistoryFacts.BoardReturns?.Count == 2 && game.Rewind != null, "observed return and pending Rewind");
+        // 原续打摘要从读档后开始，无法发现写出时已丢失的观察信息。
+        string file = Path.Combine(directory, "observed.snapshot");
+        File.WriteAllText(file + ".known", KnownDecks(game));
+        WriteCase(game, file);
     }
 
     private static void WriteChoices(string directory)
@@ -304,6 +328,7 @@ internal static class SnapshotProof
         Check(!Directory.Exists(directory), "export requires a new directory");
         Directory.CreateDirectory(directory);
         WriteChoices(directory);
+        WriteObservedCase(directory);
         foreach (string suite in new[] { "death-knight-v1", "offline-standard-pools-v1" })
         {
             string[] decks = Simulation.DeckIds(suite);

@@ -172,16 +172,10 @@ public static class FastFinish
     private static readonly GameTag[] CarriedCardTags = { GameTag.TAG_SCRIPT_DATA_NUM_1, GameTag.TAG_SCRIPT_DATA_NUM_2, (GameTag)2921 }; // 2921 = TAG_SCRIPT_DATA_NUM_6 (absent from the vendor engine DLL)
     internal static bool CarriesCard(FairCard card) =>
 #if ENGINE_SOURCE
-        // Entity-reference hosts (Treant, Pupil, Hammer, Egg) carry an entity id in tag 2, which no dbfId test can recognise.
-        IsReferenceHost(card) ||
+        card.HasEntityReference ||
 #endif
         CarriedCardTags.Any(tag => card.Tags.TryGetValue(tag, out int dbf) && dbf >= 1000
         && SabberStoneCore.Model.Cards.FromAssetId(dbf) != null);
-#if ENGINE_SOURCE
-    private static bool IsReferenceHost(FairCard card) =>
-        card.CardId != null && SabberStoneCore.Actions.PayloadRules.ReferencesEntity(SabberStoneCore.Model.Cards.FromId(card.CardId), GameTag.TAG_SCRIPT_DATA_NUM_1)
-        && card.Tags.TryGetValue(GameTag.TAG_SCRIPT_DATA_NUM_1, out int reference) && reference != 0;
-#endif
     // Own hand card's printed definition (public to its owner): Choose One or Discover needs a choice; a carried card
     // (e.g. a carved Treant's spell) is an effect this heuristic does not judge.
     private static bool NeedsChoice(FairCard card)

@@ -26,15 +26,25 @@ namespace SabberStoneCore.Actions
         public const GameTag CompletionEvent = (GameTag)32414;
         public static bool IsInternalTag(GameTag tag) => (int)tag >= 32400 && (int)tag <= 32414;
 
+        public const string WatfinAnswer = "JAIL_EVENT_100t";
+
+        // 仅带特殊 dbf 的历史事实无法恢复原定义。保留未知，不能从后来的隐藏实体反查。
+        public static Card VisibleBase(Card card) => card?.Id != WatfinAnswer ? card :
+            card[GameTag.MODULAR_ENTITY_PART_1] != 0 ? Cards.FromAssetId(card[GameTag.MODULAR_ENTITY_PART_1]) : null;
+
+        public static string VisibleCardId(Kettle.PowerHistoryEntity snapshot) => snapshot.Name != WatfinAnswer ?
+            snapshot.Name : snapshot.Tags.TryGetValue(GameTag.MODULAR_ENTITY_PART_1, out int dbf) && dbf != 0 ?
+                Cards.FromAssetId(dbf)?.Id : null;
+
         public static void RedactSuspiciousOffers(Game game)
         {
             if (!game.HasWatfinRule) return;
-            // Runs on every search clone: walk the id slots instead of copying Values (the list itself is not changed).
+            // 规则标记在变形后仍可能保留，先只读扫描，避免物化无关的借用实体。
             var entities = game.IdEntityDic;
             bool hasWatfin = false;
             for (int id = 0, n = entities.Capacity; id < n; id++)
             {
-                string definition = entities.At(id)?.Card.Id;
+                string definition = entities.RawAt(id)?.Card.Id;
                 if (definition == "JAIL_EVENT_100" || definition == "JAIL_EVENT_100t")
                 {
                     hasWatfin = true;
@@ -44,8 +54,15 @@ namespace SabberStoneCore.Actions
             if (!hasWatfin) return;
             for (int id = 0, n = entities.Capacity; id < n; id++)
             {
-                var actor = entities.At(id);
-                if (actor != null) CardSets.Client.Sets.Watfin.RedactForFairView(actor);
+                var actor = entities.RawAt(id);
+                if (actor == null) continue;
+                if (actor.Card.Id != "JAIL_EVENT_100t")
+                {
+                    // 借用实体可能来自父局，创建者的当前定义必须从本分支读取。
+                    int creator = actor[GameTag.CREATOR];
+                    if ((uint)creator >= (uint)n || entities.RawAt(creator)?.Card.Id != "JAIL_EVENT_100") continue;
+                }
+                CardSets.Client.Sets.Watfin.RedactForFairView(entities.At(id));
             }
         }
 

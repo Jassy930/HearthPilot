@@ -1443,20 +1443,10 @@ namespace SabberStoneCore.CardSets.Standard
 			// --------------------------------------------------------
 			cards.Add("TRL_124", new CardDef(new Power
 			{
-				PowerTask = ComplexTask.Create(
-					new IncludeTask(EntityType.DECK),
-					new FilterStackTask(SelfCondition.IsRace(Race.PIRATE)),
-					new RandomTask(2, EntityType.STACK),
-					new DrawStackTask()),
+				PowerTask = ComplexTask.DrawFromDeck(2, SelfCondition.IsRace(Race.PIRATE)),
 				ComboTask = ComplexTask.Create(
-					new IncludeTask(EntityType.DECK),
-					new FilterStackTask(SelfCondition.IsRace(Race.PIRATE)),
-					new RandomTask(2, EntityType.STACK),
-					new DrawStackTask(),
-					new IncludeTask(EntityType.DECK),
-					new FilterStackTask(SelfCondition.IsWeapon),
-					new RandomTask(1, EntityType.STACK),
-					new DrawStackTask())
+					ComplexTask.DrawFromDeck(2, SelfCondition.IsRace(Race.PIRATE)),
+					ComplexTask.DrawFromDeck(1, SelfCondition.IsWeapon))
 			}));
 
 			// ------------------------------------------ SPELL - ROGUE

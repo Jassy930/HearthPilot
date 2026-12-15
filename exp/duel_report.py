@@ -71,10 +71,14 @@ def timed_result(record, candidate, budget, turns, decisions):
                 or not math.isfinite(ms) or ms < 0):
             raise ValueError("Invalid decision time")
         previous = turn
+        stopped = sample.get("StoppedForTime", False)
+        if type(stopped) is not bool or (stopped and (not turn or not record.get("ScheduledTurnMs"))):
+            raise ValueError("Invalid search time stop")
         steps += seat == record["Seat"] and turn > 0
         if turn > 0:
             cost = decisions["candidate" if seat == candidate else "baseline"]
             cost["count"] += 1
+            cost["stopped"] += stopped
             cost["ms"] += ms
         elapsed[seat, turn] += ms
         if not timeout and elapsed[seat, turn] > budget:
@@ -86,7 +90,22 @@ def timed_result(record, candidate, budget, turns, decisions):
     return timeout
 
 
-def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None):
+def paired_rates(current, reference):
+    """两次完整四局配对在同一批种子上的胜率差，和局均不记胜。"""
+    if not current or current.keys() != reference.keys():
+        raise ValueError("Different evaluation seeds")
+    diff = [(wins - reference[seed]) / 4 for seed, wins in current.items()]
+    n = len(diff)
+    mean = sum(diff) / n
+    ci = None
+    if n > 1:
+        ss = sum((d - mean) ** 2 for d in diff)
+        half = NormalDist().inv_cdf(.975) * math.sqrt(ss / (n - 1) / n)
+        ci = [max(-1., mean - half), min(1., mean + half)]
+    return dict(seeds=n, reference_winrate=sum(reference.values()) / (4 * n), delta=mean, ci95=ci)
+
+
+def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_seed=None, openings=None):
     if turn_budget_ms is not None and (turn_budget_ms <= 0 or not math.isfinite(turn_budget_ms)):
         raise ValueError("Expected a positive turn budget")
     groups = similar_groups(decks)
@@ -104,11 +123,22 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None):
         counts[name] = dict(training_decks=len(known[name]), training_pairs=pairs, pool=len(set(keys.values())))
 
     total, cells, costs = Cell(), defaultdict(Cell), {}
+    hands, first_seats = {}, {}
+    has_first = None
+    scheduled = None
     timed, timeouts, turns, decisions = Cell(), Counter(), defaultdict(list), defaultdict(Counter)
+    timed_cells = defaultdict(Cell)
     for swapped, (role, rows) in enumerate((("candidate", primary), ("baseline", opponent))):
         seen = set()
         ms = steps = 0
         for record in rows:
+            limit = record.get("ScheduledTurnMs", 0)
+            if (type(limit) is not int or limit < 0 or (scheduled is not None and scheduled != limit)
+                    or (limit and turn_budget_ms is not None and limit != turn_budget_ms)):
+                raise ValueError("Mixed or mismatched scheduled turn budgets")
+            scheduled = limit
+            if limit:
+                turn_budget_ms = limit
             seed, seat, winner = record["Seed"], record["Seat"], record["Winner"]
             if (any(type(i) is not int for i in (seed, seat, winner))
                     or seed not in plan or seat not in (1, 2) or (seed, seat) in seen
@@ -116,6 +146,14 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None):
                     or (record["Primary"], record["Opponent"]) != plan[seed]):
                 raise ValueError(f"Invalid or duplicate duel {role} {seed}/{seat}")
             seen.add((seed, seat))
+            if has_first is None:
+                has_first = "FirstSeat" in record
+            if has_first != ("FirstSeat" in record):
+                raise ValueError("Incomplete first-player records")
+            if has_first:
+                first = record["FirstSeat"]
+                if type(first) is not int or first not in (1, 2) or first_seats.setdefault((seed, seat), first) != first:
+                    raise ValueError("Inconsistent first player after swapping models")
             # 原始日志仅记录第一副牌持有者的决策时间。换牌后它对应基线。
             n, avg = record["Steps"], record["AvgDecisionMs"]
             if type(n) is not int or n < 0 or (n and (avg is None or avg < 0 or not math.isfinite(avg))):
@@ -127,18 +165,36 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None):
             candidate = seat
             if swapped:
                 a, b, candidate = b, a, 3 - seat
+            if "MulliganTrial" in record:
+                trial = record["MulliganTrial"]
+                cards, kept = trial["Cards"], trial["Kept"]
+                if (limit or type(trial["Seat"]) is not int or trial["Seat"] != candidate
+                        or not isinstance(cards, list) or not cards or not isinstance(kept, list)
+                        or not all(isinstance(c, str) and c and c != "GAME_005" for c in cards)
+                        or len(kept) != len(cards) or not all(type(k) is bool for k in kept)):
+                    raise ValueError("Invalid mulligan trial")
+                hands[seed, seat, swapped] = (cards, kept)
             result = seed, winner, candidate
             total.add(*result)
             if turn_budget_ms is not None:
                 late = timed_result(record, candidate, turn_budget_ms, turns, decisions)
                 if late:
                     timeouts["candidate" if late == candidate else "baseline"] += 1
-                timed.add(seed, 3 - late if late else winner, candidate)
-            cells["seat", str(candidate)].add(*result)
-            cells["round", role].add(*result)
+                scored = seed, 3 - late if late else winner, candidate
+                timed.add(*scored)
+            buckets = [("seat", str(candidate)), ("round", role)]
+            if has_first:
+                buckets.append(("initiative", "first" if first == candidate else "second"))
+                # 只有一方携带艾雅时，该牌组按规则固定后手，交换座位也不改变。
+                forced = ("JAIL_504" in decks[a].main) != ("JAIL_504" in decks[b].main)
+                if forced and (first == candidate) == ("JAIL_504" in decks[a].main):
+                    raise ValueError("Unexpected starting player with Aya")
+                if not forced and first_seats.get((seed, 3 - seat), first) != first:
+                    raise ValueError(f"Ordinary decks must alternate initiative after swapping seats at seed {seed}")
+                buckets.append(("order_rule", "aya" if forced else "ordinary"))
             for name, classify in novelty.items():
                 kind = classify(a, b)
-                cells[name, kind].add(*result)
+                buckets.append((name, kind))
                 if kind == "unseen_deck":
                     keys = definitions[name]
                     if keys[a] in known[name]:
@@ -147,29 +203,50 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None):
                         side = "candidate"
                     else:
                         side = "both"
-                    cells[name + "_unseen_side", side].add(*result)
-            for name, keys in matrices.items():
-                cells[name, keys[a], keys[b]].add(*result)
+                    buckets.append((name + "_unseen_side", side))
+            buckets.extend((name, keys[a], keys[b]) for name, keys in matrices.items())
+            for key in buckets:
+                cells[key].add(*result)
+                if turn_budget_ms is not None:
+                    timed_cells[key].add(*scored)
         if len(seen) != 2 * len(plan):
             raise ValueError(f"Missing duels for {role}: {len(seen)} of {2 * len(plan)}")
         costs[role] = dict(decisions=steps, avg_decision_ms=ms / steps if steps else None)
 
     tables = {}
-    for (name, key, *other), cell in sorted(cells.items()):
-        table = tables.setdefault(name, {})
-        if other:
-            table.setdefault(key, {})[other[0]] = cell.report()
-        else:
-            table[key] = cell.report()
+    if hands:
+        if len(hands) != total.games:
+            raise ValueError("Mixed full and mulligan-only duels")
+        tables["mulligan_only"] = dict(games=len(hands), offered=sum(len(c) for c, _ in hands.values()),
+                                       kept=sum(sum(k) for _, k in hands.values()))
+        if openings is not None:
+            openings.update(hands)
+
+    def breakdown(data):
+        output = {}
+        for (name, key, *other), cell in sorted(data.items()):
+            table = output.setdefault(name, {})
+            if other:
+                table.setdefault(key, {})[other[0]] = cell.report()
+            else:
+                table[key] = cell.report()
+        return output
+
+    tables.update(breakdown(cells))
     if turn_budget_ms is not None:
-        tables["turn_budget"] = dict(ms=turn_budget_ms, total=timed.report())
+        tables["turn_budget"] = dict(ms=turn_budget_ms, mode="scheduled" if scheduled else "posthoc",
+                                     total=timed.report(), **breakdown(timed_cells))
         for role, times in turns.items():
             times.sort()
             n = decisions[role]["count"]
             tables["turn_budget"][role] = dict(
-                first_timeouts=timeouts[role], turns=len(times),
+                first_timeouts=timeouts[role], turns=len(times), search_stops=decisions[role]["stopped"],
                 decisions=n, avg_decision_ms=decisions[role]["ms"] / n if n else None,
                 **{f"p{p}_ms": times[math.ceil(len(times) * p / 100) - 1] for p in (50, 95, 99)})
+    if by_seed is not None:
+        by_seed["total"] = total.seeds
+        if turn_budget_ms is not None:
+            by_seed["turn_budget"] = timed.seeds
     return dict(total=total.report(), errors=0, error_rate=0., training_seeds=len(train),
                 exposure=counts, timing=costs, **tables)
 
@@ -181,12 +258,33 @@ def records(paths):
                 yield json.loads(line)
 
 
+def compare_run(directory, plan, train, decks, current, budget, *, mode=None, openings=None):
+    if read_plan(directory / "plan.json", decks.copy()) != plan:
+        raise ValueError("Different evaluation pairs")
+    reference, hands = {}, {}
+    report = analyze(plan, train, decks, records(directory.glob("primary-*.jsonl")),
+                     records(directory.glob("opponent-*.jsonl")), budget, by_seed=reference, openings=hands)
+    if mode is None and budget is not None:
+        mode = "posthoc"
+    if mode != report.get("turn_budget", {}).get("mode"):
+        raise ValueError("Different search time controls")
+    if hands.keys() != (openings or {}).keys():
+        raise ValueError("Cannot compare full and mulligan-only duels")
+    paired = {key: paired_rates(wins, reference[key]) for key, wins in current.items()}
+    if hands:
+        if any(cards != openings[key][0] for key, (cards, _) in hands.items()):
+            raise ValueError("Different mulligan offers")
+        paired["changed_hands"] = sum(kept != openings[key][1] for key, (_, kept) in hands.items())
+    return paired
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("plan", type=Path)
     parser.add_argument("--training", type=Path, nargs="+", required=True, help="完整采样排表，排除 Seed %% 10 == 0")
     parser.add_argument("--holdout-seeds", type=Path, help="须与训练时的留出种子文件相同")
     parser.add_argument("--turn-budget-ms", type=float, help="另报双方每回合相同毫秒预算下先超时者判负的结果")
+    parser.add_argument("--compare-run", type=Path, help="相同对手、搜索参数及排表的另一候选对战目录，另报配对胜率差")
     parser.add_argument("--primary", type=Path, nargs="+", required=True)
     parser.add_argument("--opponent", type=Path, nargs="+", required=True)
     args = parser.parse_args()
@@ -196,7 +294,14 @@ def main():
     decks = {}
     plan = read_plan(args.plan, decks)
     train = training_pairs(args.training, decks, plan, read_holdout(args.holdout_seeds))
-    report = analyze(plan, train, decks, records(args.primary), records(args.opponent), args.turn_budget_ms)
+    current, openings = {}, {}
+    report = analyze(plan, train, decks, records(args.primary), records(args.opponent), args.turn_budget_ms,
+                     by_seed=current, openings=openings)
+    if args.compare_run:
+        report["paired_vs"] = args.compare_run.name
+        clock = report.get("turn_budget", {})
+        report["paired"] = compare_run(args.compare_run, plan, train, decks, current, clock.get("ms"),
+                                       mode=clock.get("mode"), openings=openings)
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
 
