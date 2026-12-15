@@ -17,6 +17,23 @@ internal static partial class TurnValueExperiment
             Require(baseline.SequenceEqual(Search(seat, swap: true)), "Hidden slot changed a Gumbel input.");
             Require(!baseline.SequenceEqual(Search(seat, armor: true)), "Public armor change went undetected.");
             Console.WriteLine($"PASS Gumbel seat {seat}: {baseline.Count} input and search records");
+            var donors = Assemble(seat, false);
+            Require(donors.SequenceEqual(Assemble(seat, true)), "Hidden assembly body changed a Gumbel input or result.");
+            Console.WriteLine($"PASS Gumbel Assemble seat {seat}: {donors.Count} input and search records");
+        }
+        static List<string> Assemble(int seat, bool change)
+        {
+            var game = FairFixture(CardClass.DRUID, seed: 41);
+            var trace = FairTrace(game);
+            if (seat == 2) FairMove(game, trace, t => t is EndTurnTask);
+            var player = game.CurrentPlayer;
+            player.BaseMana = 10;
+            var source = Add(player, "BE_851", Zone.HAND);
+            FairMove(game, trace, t => t.Source == source);
+            var body = game.IdEntityDic[game.Resolution.SuspendedEffect.Restore(game).Number];
+            Require(player.Choice.Choices.Count == 2 && body.Zone == player.SetasideZone, "Expected two donors for an unseen body.");
+            if (change) body.Card = game.IdEntityDic[player.Choice.Choices[0]].Card;
+            return Evaluate(game, trace, seat);
         }
         static List<string> Search(int seat, bool discount = false, bool swap = false, bool armor = false)
         {
@@ -41,6 +58,10 @@ internal static partial class TurnValueExperiment
             Add(own, "CS2_231", Zone.HAND);
             Add(own, "EDR_519", Zone.HAND);
             trace.BeforeDecision(game);
+            return Evaluate(game, trace, seat);
+        }
+        static List<string> Evaluate(Game game, AutoMatchTrace trace, int seat)
+        {
             var rows = new List<string>();
             var evaluator = new BeamVerifyEvaluator
             {
@@ -71,8 +92,11 @@ internal static partial class TurnValueExperiment
                 Require(events.Take(prefix.Length).SequenceEqual(prefix) && events.Length == prefix.Length + lane.Path.Count,
                     "A sibling changed this branch's history.");
                 var (counts, recent) = lane.Log.PublicContext();
-                var codes = events.Select(e => (e.Turn << 5) | (e.IsOwn ? 16 : 0) | e.EventType).ToArray();
-                Require(recent.SequenceEqual(codes) && counts.Sum() == codes.Length, "Wrong public branch history.");
+                var codes = events.Where(e => e.EventType is 1 or 2 or 3 or 4 or 6 or 7 or 9 or 13)
+                    .Select(e => (Math.Clamp(e.Turn, 0, 63) << 5) | (e.IsOwn ? 16 : 0) | e.EventType).ToArray();
+                Require(recent.SequenceEqual(codes.TakeLast(256)) && counts.Length == 32
+                    && counts.Select((n, i) => n == codes.Count(code => (code & 31) == i)).All(ok => ok),
+                    "Wrong public branch history.");
             }
             trace.BeforeTask(game, legal, task, true);
             rows.Add(JsonSerializer.Serialize(trace.Steps[^1], AutoJson));
