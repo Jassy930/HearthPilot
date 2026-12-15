@@ -1,3 +1,4 @@
+from collections import Counter
 from itertools import chain
 import json
 import os
@@ -42,6 +43,36 @@ class CheckMatchups(unittest.TestCase):
                      Steps=[dict(step, **turn, OldLogProb=-1, OldValueProb=.5, OppHandIds=[], OppDeckCounts=[],
                                  Actions=[action, dict(action, ActionType=3)]) for step in game["Steps"]])
                 for game in self.games[::2]]
+
+    def test_training_history_rejects_future_or_hidden_inputs(self):
+        games = self.training_games()
+        for game in games:
+            for seat in (1, 2):
+                events = game[f"EventsSeat{seat}"]
+                events.append(dict(events[0], Turn=1, EventType=6))
+            game["EotSamples"][0]["EventCursor"] = 2
+
+        def verify():
+            audit = Counter()
+            check(self.plan, map(json.dumps, games), 1, audit=audit)
+            return audit
+
+        self.assertEqual(verify()["privileged_both"], 8)
+        history = games[0]["EventsSeat1"]
+        for patch, message in ((dict(Turn=2), "order"), (dict(EventType=8, IsOwn=False, SourceCardId="A"), "action"),
+                               (dict(EventType=9, IsOwn=False, TargetCardId="A", TargetSide=5), "hand target")):
+            first = history[0]
+            history[0] = dict(first, **patch)
+            with self.assertRaisesRegex(ValueError, message):
+                verify()
+            history[0] = first
+        games[0]["EotSamples"][0]["Turn"] = 0
+        with self.assertRaisesRegex(ValueError, "future"):
+            verify()
+        games[0]["EotSamples"][0]["Turn"] = 1
+        games[0]["Steps"][0]["EventCursor"] = 2
+        with self.assertRaisesRegex(ValueError, "cursor"):
+            verify()
 
     def test_native_training(self):
         binary = Path(__file__).resolve().parents[1] / "native/build/check_matchups"

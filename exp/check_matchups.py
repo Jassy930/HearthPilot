@@ -7,7 +7,45 @@ import math
 from pathlib import Path
 
 
-def check(plan, lines, groups):
+def _training_history(game, stats):
+    for seat in (1, 2):
+        history = game[f"EventsSeat{seat}"]
+        stats["events"] += len(history)
+        previous = 0
+        for i, event in enumerate(history):
+            turn, kind = event["Turn"], event["EventType"]
+            where = (game["Seed"], game["Seat"], seat, i)
+            if not previous <= turn <= game["Turns"] or not 1 <= kind <= 13:
+                raise ValueError(f"Invalid history order or type at {where}")
+            previous = turn
+            if not event["IsOwn"]:
+                if kind in (5, 8, 10) and (event["SourceCardId"] or event["TargetCardId"] or event["TargetSide"]):
+                    raise ValueError(f"Private opponent action at {where}")
+                if event["TargetSide"] == 5 and event["TargetCardId"]:
+                    raise ValueError(f"Private hand target at {where}")
+
+    for field in ("Turn0Samples", "EotSamples", "Steps"):
+        for sample in game[field]:
+            seat = sample["Seat"]
+            if sample["State"]["Dense128"][84:89] != [0] * 5:
+                raise ValueError(f"Unmasked hand age in {field} for seed {game['Seed']}")
+            if field == "Turn0Samples":
+                continue
+            history = game[f"EventsSeat{seat}"]
+            i = sample["EventCursor"]
+            if not 0 <= i <= len(history) or (i and history[i-1]["Turn"] > sample["Turn"]):
+                raise ValueError(f"Invalid or future history prefix for seed {game['Seed']}")
+            if field == "Steps":
+                # 第 i 条是接下来执行的动作，推理最多只能取 [0, i)。
+                if (i == len(history) or not history[i]["IsOwn"] or history[i]["Turn"] != sample["Turn"]
+                        or history[i]["EventType"] != sample["Actions"][sample["ChosenIdx"]]["ActionType"] + 1):
+                    raise ValueError(f"Decision cursor does not precede the chosen action for seed {game['Seed']}")
+                if not isinstance(sample.get("OppHandIds"), list) or not isinstance(sample.get("OppDeckCounts"), list):
+                    raise ValueError(f"Missing training labels for seed {game['Seed']}")
+                stats["privileged_both"] += 1
+
+
+def check(plan, lines, groups, *, audit=None):
     labels = [d["Label"] for d in plan["Decks"]]
     first = plan["First"]
     pairs = plan["Pairs"]
@@ -49,6 +87,9 @@ def check(plan, lines, groups):
                 raise ValueError(f"Invalid search in {key}")
             count = sum(visits)
             stats["search_visits"] += count
+            if audit is not None:
+                audit["over16"] += count > 16
+                audit["at64"] += count == 64
             if count:
                 searched.add(step["Seat"])
                 stats["search_steps"] += 1
@@ -56,6 +97,10 @@ def check(plan, lines, groups):
                 stats["zero_visit_steps"] += 1
         if searched != {1, 2}:
             raise ValueError(f"Missing two-sided search in {key}")
+        if audit is not None:
+            _training_history(game, audit)
+            audit["draws"] += game["Winner"] == 0
+            audit["raw_utf8"] += len(line.encode())
     expected = 2 * groups * len(pairs)
     if len(seen) != expected:
         raise ValueError(f"Expected {expected} games, got {len(seen)}")
@@ -126,6 +171,16 @@ if __name__ == "__main__":
     parser.add_argument("plan", type=Path)
     parser.add_argument("rollout", type=Path, nargs="+")
     parser.add_argument("--group-k", type=int, default=1)
+    parser.add_argument("--verify-training", type=Path, metavar="CHECKED_JSON",
+                        help="额外检查完整训练轨迹的公开前缀与标签，并比对原生校验结果")
     args = parser.parse_args()
     lines = chain.from_iterable(map(read_shard, args.rollout))
-    print(json.dumps(check(json.loads(args.plan.read_text(encoding="utf-8")), lines, args.group_k)))
+    audit = Counter() if args.verify_training else None
+    summary = check(json.loads(args.plan.read_text(encoding="utf-8")), lines, args.group_k, audit=audit)
+    if args.verify_training:
+        if summary != json.loads(args.verify_training.read_text(encoding="utf-8")):
+            raise ValueError("Training summary differs from native validation")
+        if all(path.suffix == ".zst" for path in args.rollout):
+            audit["zstd"] = sum(path.stat().st_size for path in args.rollout)
+        summary = dict(summary=summary, other=audit)
+    print(json.dumps(summary))
