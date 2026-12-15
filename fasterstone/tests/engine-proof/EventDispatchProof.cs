@@ -66,6 +66,49 @@ internal static class EventDispatchProof
         }
     }
 
+    private static void EnumRoutes()
+    {
+        var failures = new List<string>();
+        foreach (TriggerType type in Enum.GetValues<TriggerType>())
+        {
+            if (type is TriggerType.NONE or TriggerType.MULTITRIGGER or TriggerType.PREDAMAGE) continue;
+            var game = Create();
+            var manager = game.TriggerManager;
+            var owner = Entity.FromCard(game.Player1, Cards.FromId("CS2_231"));
+            var reference = new Trigger(type).Activate(owner);
+            string channel = manager.Events.Subscriptions.Single(pair =>
+                pair.Value.Any(entry => ReferenceEquals(entry.Owner, reference))).Key;
+            TriggerManager.TriggerHandler handler = _ => { };
+            try
+            {
+                manager.AddTrigger(type, handler);
+                var entries = manager.Events.GetSubscriptions(channel);
+                if (entries.Count != 2 || !ReferenceEquals(entries[0].Owner, reference) || entries[1].Handler != handler)
+                    failures.Add($"{type} registration differs from {channel}");
+                manager.RemoveTrigger(type, handler);
+                entries = manager.Events.GetSubscriptions(channel);
+                if (entries.Count != 1 || !ReferenceEquals(entries[0].Owner, reference))
+                    failures.Add($"{type} removal changed {channel}");
+            }
+            catch (NotImplementedException) { failures.Add($"{type} missing {channel}"); }
+            reference.Remove();
+        }
+        var g = HeraldProof.New(CardClass.MAGE);
+        var cards = new List<string>();
+        var minions = new List<string>();
+        TriggerManager.TriggerHandler card = entity => cards.Add(entity.Card.Id), minion = entity => minions.Add(entity.Card.Id);
+        g.TriggerManager.AddTrigger(TriggerType.AFTER_PLAY_CARD, card);
+        g.TriggerManager.AddTrigger(TriggerType.AFTER_PLAY_MINION, minion);
+        Core2026Proof.Play(g, g.Player1, "GAME_005");
+        Core2026Proof.Play(g, g.Player1, "CS2_182");
+        g.TriggerManager.RemoveTrigger(TriggerType.AFTER_PLAY_CARD, card);
+        Core2026Proof.Play(g, g.Player1, "CS2_231");
+        g.TriggerManager.RemoveTrigger(TriggerType.AFTER_PLAY_MINION, minion);
+        if (!cards.SequenceEqual(new[] { "GAME_005", "CS2_182" }) || !minions.SequenceEqual(new[] { "CS2_182", "CS2_231" }))
+            failures.Add($"after play cards={string.Join(',', cards)} minions={string.Join(',', minions)}");
+        Check(failures.Count == 0, string.Join("\n", failures));
+    }
+
     private static void NestedSnapshot(bool trace)
     {
         var manager = new TriggerManager();
@@ -293,6 +336,7 @@ internal static class EventDispatchProof
     {
         EventOrdinalProof.Run();
         AllChannels();
+        EnumRoutes();
         AfterAttackRoutes();
         TriggerQuirks();
         foreach (bool trace in new[] { false, true })
