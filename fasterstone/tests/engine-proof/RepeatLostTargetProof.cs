@@ -18,6 +18,33 @@ internal static class RepeatLostTargetProof
             catch (Exception error) { failures.Add(id + ": " + error.Message); }
         }
         Core2026Proof.Check(failures.Count == 0, string.Join("; ", failures));
+        ShootingStar();
+        Console.WriteLine("PASS repeated Shooting Star with and without its original target");
+    }
+
+    private static void ShootingStar()
+    {
+        foreach (bool survives in new[] { true, false })
+        {
+            var game = HistoryFactsProof.Fixture();
+            var p = game.Player1;
+            var left = Summon(p.Opponent, "CS2_200");
+            var target = Summon(p.Opponent, "CS2_120");
+            var right = Summon(p.Opponent, "CS2_200");
+            if (!survives) target.BaseHealth = 1;
+            var spell = Add(p, "BOT_453");
+            spell[RepeatRules.Remaining] = 1;
+            foreach (var next in new[] { game, game.CloneExact(history: true), Game.LoadSnapshot(game.SaveSnapshot()) })
+            {
+                var victim = (Minion)next.IdEntityDic[target.Id];
+                PlayEntity(next, next.Player1, next.IdEntityDic[spell.Id], victim);
+                Core2026Proof.Check(survives ? victim.Damage == 2 : victim.Zone.Type == Zone.GRAVEYARD,
+                    "Shooting Star retains only its original target");
+                foreach (int id in new[] { left.Id, right.Id })
+                    Core2026Proof.Check(((Minion)next.IdEntityDic[id]).Damage == (survives ? 2 : 1),
+                        "lost centre must not redirect the repeated splash");
+            }
+        }
     }
 
     private static void LostTarget(string id)
