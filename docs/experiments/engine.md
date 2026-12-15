@@ -57,3 +57,60 @@ bash native/il2cxx/check_clones.sh native/build/cpp
 ```
 
 脚本固定使用普通版生成的临时记录做双方回放，保留合法动作、决策和终局摘要。完整历史摘要留在各版原始 JSONL 中逐字节比较，回放输入按 `goldens check` 的 schema 3 约定去掉该字段。未写入或更新历史夹具。用这轮保存的两版输出检查脚本时，生成的回放输入与各自实测输入逐字节一致。仅在原生标准错误注入 `no methods:` 后，脚本从通过变为退出 1。
+
+### 修复版普通引擎与原生基线交叉验证
+
+12:21:42–12:22:45 在 dt 使用 `4757dad` 的脚本直接跑上述两组对照。把普通版 `69465e8` 的 HsSim.dll 与 `3f81493` 修复后的 SabberStoneCore.dll 放入独立目录，原生程序仍用 `69465e8`。同一组种子、牌组和随机策略，52 局、6,798 步、364 个克隆点、227,960 个历史条目全部通过，未报元数据缺失。这些对局未发现可见差异。队列丢失由上文独立构造的结算前状态触发。
+
+## 2026-12-15 · 生成输入和原生静态库
+
+**结论。** 先从 HsSim 和 Experiment 的链接参数中移除未使用的压缩库和 `-lz`。EngineProof 保留两项，整包继续带上五个静态库和原有许可。C# 仍是生成输入。采样程序的执行环境不增加 CLR、Python 或 jq。
+
+### 替换 C# 的工作量
+
+在 dt 读取 `69465e8` 构建留下的 `sources/expected` 与四份实际编译清单，按源码路径取交集。3,604 份受跟踪的 C# 中，3,533 份只属于一个项目，67 份属于两个，4 份属于三个。生成量按独立包内各目标的全部 `.cc` 统计，排除 build 目录。程序间有重复实现。
+
+| 项目 | 编译的 C# | 仅本项目使用 | 生成的 .cc | 公共头 declarations.h（字节） |
+| --- | ---: | ---: | ---: | ---: |
+| SabberStoneCore | 1,877 | 1,877 | 随各程序转译 | 随各程序转译 |
+| HsSim | 10 | 3 | 4,034 | 454,633,035 |
+| Experiment | 121 | 53 | 5,063 | 1,133,872,672 |
+| EngineProof | 1,671 | 1,600 | 6,634 | 854,580,651 |
+
+HsSim 独有的三份文件是命令入口、历史结构检查和自检。改写它们仍需连接共享的对局、卡组、回放和引擎对象。直接维护转译结果还会遇到本次实测的字符串编号变化和大头文件重编问题。建议保留全库转译和普通版对照。若要继续减少 C# 输入，可先独立迁移 HsSim 的历史结构检查，复用历史破坏性自检。迁移规则时再逐步核对 RNG、合法动作、历史、克隆和快照编号。没有整库手写迁移的工期实测。
+
+### 链接依赖实测
+
+12:08–12:09 对独立包的 Clang 18 Unity 目标文件执行 `nm -u`，筛选对应符号并按名称去重，核对五个归档的定义。表中列出每个程序的直接引用数及三个程序的并集。单局实际调用频率未测。
+
+| 静态库 | HsSim | Experiment | EngineProof | 三者去重 | 替换需覆盖的行为 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| libSystem.Native.a | 70 | 126 | 137 | 148 | 文件、套接字、线程、进程与平台错误映射 |
+| libSystem.Globalization.Native.a | 31 | 31 | 31 | 31 | ICU 加载、排序、大小写、规范化和时区 |
+| libSystem.Security.Cryptography.Native.OpenSsl.a | 22 | 22 | 22 | 22 | OpenSSL 初始化、摘要、随机字节与错误处理 |
+| libSystem.IO.Compression.Native.a | 0 | 0 | 7 | 7 | Deflate、Inflate 的初始化、流式处理、重置和释放 |
+| libaotminipal.a | 0 | 0 | 0 | 0 | 上游系统库间接引用，不能直接删除 |
+
+五个归档合计 2,617,542 字节。用 gold 的 `--trace-symbol` 核实，HsSim 和 Experiment 中，`libSystem.Native.a` 的 `pal_random.c.o` 和 `pal_time.c.o` 实际需要 minipal 的安全随机字节、非安全随机字节和两种精度的时钟。即使改用系统接口，也仍需验证返回值、错误路径、时间单位和随机源语义。优先保留这层实现。压缩的七个入口只由 EngineProof 使用，其中 [ClientExport.cs](../../fasterstone/tests/engine-proof/ClientExport.cs) 通过 GZipStream 读客户端导出。未读取私有数据。
+
+### 缩小采样和模拟的链接依赖
+
+12:22–12:26 在同一台 dt 上用低优先级单核进行。对固定 IL2CXX `26198063207b7120dd8822bbba22fc87bfe2195b` 和锁定的 Recyclone `0a70e7f5a5186fffee694b904d91ded7820a9b51` 应用更新的补丁。首次只导出主项目时缺少子模块的 `slot.h`，补齐固定子模块后补丁检查和应用通过。使用 .NET 10.0.402 离线编译转译器，0 错误、4 个原有 API 警告。
+
+用最小入口按三个程序名生成 CMake 规则。将新规则中的 Unix 链接段用于原生基线完整的 288 份 HsSim、361 份 Experiment 目标文件，使用 Clang 18.1.3 和 gold 重新链接，未重编这两套业务源码。两个 ELF 文件的直接依赖均只减少了 `libz.so.1`，文件长度不变。其他系统库仍可能间接加载 zlib，未测性能收益。
+
+清空进程环境后，对原版与重链接版分别执行 `client-wire-verify`、`autostone-beam-ev-verify` 和 `HsSim replay --dump`。使用回环协议夹具、内置搜索检查和上文死亡骑士彩虹镜像的种子 9151202，不加载模型。协议检查、36 项搜索检查通过，回放的 377,300 字节历史与终局记录完全一致。原生标准错误无缺失元数据提示。
+
+在本次动态链接 zlib 的 Linux 环境下，从新生成的独立包根目录复核直接依赖。完整构建仍需 zlib 开发包。
+
+```bash
+set -eu
+for name in HsSim Experiment EngineProof; do
+    deps=$(LC_ALL=C readelf -d "bin/$name")
+    if [[ $name == EngineProof ]]; then
+        grep -F 'Shared library: [libz.so.1]' <<< "$deps"
+    elif grep -F 'Shared library: [libz.so.1]' <<< "$deps"; then
+        exit 1
+    fi
+done
+```
