@@ -560,6 +560,7 @@ class AutoStoneNet(nn.Module):
 
     def encode_starting_decks(self, cards):
         ids, counts, owners, roles = cards.unbind(-1)
+        ids, owners = self._map_unknown_card_ids(ids), self._map_unknown_card_ids(owners)
         features = (self.embed_card(ids) + self.deck_role(roles) + self.deck_count(counts.float().unsqueeze(-1))
                     + self.comp_proj(self.embed_card(owners)) * owners.ne(0).unsqueeze(-1))
         x = self.hist_proj(features)

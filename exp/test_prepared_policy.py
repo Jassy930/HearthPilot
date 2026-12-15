@@ -95,6 +95,20 @@ def test_ineligible_or_legacy_export_has_no_prepared_contract(tmp_path, case):
     assert not hasattr(net, "prepared_policy") and not hasattr(net, "prepared_values")
 
 
+@torch.no_grad()
+def test_frozen_deck_reference_treats_new_cards_and_owners_as_padding(tmp_path):
+    model = tiny(5, 42, True, action_head="query", public_history="recent").eval()
+    model.unknown_card_id_start = 3
+    net, _ = package(tmp_path, model)
+    cards = torch.tensor([[[1, 2, 0, 1], [2, 1, 3, 2], [4, 1, 1, 3]]])
+    padded = torch.tensor([[[1, 2, 0, 1], [2, 1, 0, 2], [0, 0, 0, 0]]])
+    for encode in (model.encode_starting_decks, net.encode_decks):
+        memory, mask = encode(cards)
+        expected, valid = encode(padded)
+        assert torch.equal(mask, valid)
+        torch.testing.assert_close(memory[mask], expected[valid], rtol=0, atol=0)
+
+
 def test_export_rejects_wrong_preparation_before_saving(tmp_path, monkeypatch):
     original = exporter.prepared_inputs
 
