@@ -2737,6 +2737,9 @@ def validate_value_ft(model, init_policy, val_index, vocab, args):
 
 def train_value_ft(args):
     train_index, val_index = index_value_games(args.data_dirs, args.val_mod, val_paths=args.val_dirs)
+    train_index, val_index, holdout = split_holdout(train_index, val_index, read_holdout(args.holdout_seeds))
+    if not train_index or not val_index:
+        raise ValueError("Need value-ft validation and training games after holdout")
     eot_mask_version = getattr(args, "eot_mask_version", None)
     mask_override = True if eot_mask_version in (2, 3) or getattr(args, "mask_eot_dead_features", False) else None
     model, vocab = load_checkpoint(args.init, args.device,
@@ -2825,6 +2828,8 @@ def train_value_ft(args):
             post = validate_value_ft(model, init_policy, val_index, vocab, args)
             metrics = {key: total / updates for key, total in sums.items()}
             metrics.update(epoch=epoch, lr=lr, train_games=len(train_index), val_games=len(val_index))
+            if holdout:
+                metrics["holdout_games"] = len(holdout)
             metrics.update({f"{phase}_{key}": value for phase, data in (("pre", pre), ("post", post))
                             for key, value in data.items()})
             line = json.dumps(metrics, allow_nan=False)
@@ -3638,6 +3643,7 @@ def main():
                           help="Directories of JSONL shards or individual JSONL files.")
     value_ft.add_argument("--val-dirs", type=Path, nargs="+", default=None,
                           help="Validation JSONL shards or directories, filtered by Seed %% val_mod == 0.")
+    value_ft.add_argument("--holdout-seeds", type=Path, help="留出种子 JSON 数组，两座位均排除在价值微调和验证之外")
     value_ft.add_argument("--epochs", type=int, default=6)
     value_ft.add_argument("--lr", type=float, default=1e-4)
     value_ft.add_argument("--lr-min-frac", type=float, default=0.1)
