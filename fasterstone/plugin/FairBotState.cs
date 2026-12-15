@@ -1392,13 +1392,19 @@ public sealed class FairBotState
             {
                 var offer = copy.IdEntityDic[id];
                 int bound = offer[DiscoverRealRules.BoundEntity];
-                if (bound == 0 || !copy.IdEntityDic.TryGetValue(bound, out var target)) continue;
-                if (target.Zone == copyChooser.Opponent.HandZone && offered.Remove(bound))
-                    (handOffers ??= new List<IPlayable>()).Add(offer);
-                else if (target.Zone == copyChooser.Opponent.DeckZone && offered.Remove(bound))
-                    (enemyDeckOffers ??= new List<int>()).Add(id);
-                else continue;
-                offer.NativeTags.Remove(DiscoverRealRules.BoundEntity);
+                if (bound != 0)
+                {
+                    if (!copy.IdEntityDic.TryGetValue(bound, out var target)) continue;
+                    if (target.Zone == copyChooser.Opponent.HandZone && offered.Remove(bound))
+                        (handOffers ??= new List<IPlayable>()).Add(offer);
+                    else if (target.Zone == copyChooser.Opponent.DeckZone && offered.Remove(bound))
+                        (enemyDeckOffers ??= new List<int>()).Add(id);
+                    else continue;
+                    offer.NativeTags.Remove(DiscoverRealRules.BoundEntity);
+                }
+                // 这两种手牌展示通过暂存副本结算，没有 BoundEntity。直接按定义发现的费用本身可见。
+                else if (copy.Resolution.SuspendedEffect is not { RecipeKey: RoyalInformantRecipe or DejaVuRecipe } preview ||
+                    preview.ControllerId != copyChooser.Id) continue;
                 // 对手代理已记录展示费用。复制后洗回只按公开卡表重置，不能借此辨认 Watfin 减费。
                 if (offer.Card.Id == DiscoverRealRules.WatfinAnswer && DiscoverRealRules.VisibleBase(offer.Card) is { } printed)
                 {
@@ -2122,13 +2128,16 @@ public sealed class FairBotState
         }
     }
 
+    private const string RoyalInformantRecipe = "b14-h2/royal-informant/v1";
+    private const string DejaVuRecipe = "b14-h2/deja-vu/v1";
+
     private static void RestoreHandPreviews(EngineController chooser)
     {
         var game = chooser.Game;
         var frame = game.Resolution.SuspendedEffect;
         if (frame == null || frame.ControllerId != chooser.Id) return;
         var enemy = chooser.Opponent;
-        if (frame.RecipeKey == "b14-h2/royal-informant/v1")
+        if (frame.RecipeKey == RoyalInformantRecipe)
         {
             // 密探只展示最右一张，第二项是加费。只绑定已遮罩、重新编号的模拟手牌。
             var offer = game.IdEntityDic[chooser.Choice.Choices[0]];
@@ -2145,7 +2154,7 @@ public sealed class FairBotState
             }
             PayloadRules.Store(game.IdEntityDic[frame.SourceId], 1, original)[PayloadRules.Link] = original.Id;
         }
-        else if (frame.RecipeKey == "b14-h2/deja-vu/v1")
+        else if (frame.RecipeKey == DejaVuRecipe)
         {
             // 没有展示槽位。只用展示内容重建对手控制的暂存副本。
             foreach (int id in chooser.Choice.Choices)

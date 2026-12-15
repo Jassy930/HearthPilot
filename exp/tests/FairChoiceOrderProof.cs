@@ -236,24 +236,29 @@ internal static partial class TurnValueExperiment
         const string card = "CORE_CFM_670";
         var pools = ExperimentMeta.Load("black-empire").Manifest;
         foreach (int seat in new[] { 1, 2 })
+        foreach (string source in new[] { "TIME_432", "TIME_036", "TIME_039", "EDR_528" })
         {
-            // 恶魔猎手把减费原版和同费的 Watfin 变体洗回，牧师只看见两个相同的 8 费选项。
-            var priest = new List<string> { "TIME_432", "CATA_721", "CORE_EX1_010", "CORE_EX1_010", "CORE_CS2_189",
+            // 减费原版与 Watfin 变体同为 8 费。查看手牌前让对方自然抽走顶牌。
+            bool fromHand = source is "TIME_036" or "TIME_039";
+            var viewer = source == "TIME_432" ? CardClass.PRIEST : CardClass.ROGUE;
+            var player = new List<string> { source, "CATA_721", "CORE_EX1_010", "CORE_EX1_010", "CORE_CS2_189",
                 "CORE_CS2_189", "CORE_EX1_509", "CORE_EX1_509", "CORE_EX1_011", "CORE_GVG_114" };
             var hunter = new List<string> { "JAIL_EVENT_100", "BE_566", "CATA_721", card, "CORE_CS2_189", "CORE_CS2_189",
                 "CORE_EX1_010", "CORE_EX1_010" };
             if (seat == 1) hunter.Add("CORE_EX1_011");
             hunter.Add("CORE_EX1_509");
             var game = new Game(new GameConfig {
-                Player1HeroClass = seat == 1 ? CardClass.PRIEST : (CardClass)14,
-                Player2HeroClass = seat == 2 ? CardClass.PRIEST : (CardClass)14,
-                Player1Deck = (seat == 1 ? priest : hunter).Select(Cards.FromId).ToList(),
-                Player2Deck = (seat == 2 ? priest : hunter).Select(Cards.FromId).ToList(),
+                Player1HeroClass = seat == 1 ? viewer : (CardClass)14,
+                Player2HeroClass = seat == 2 ? viewer : (CardClass)14,
+                Player1Deck = (seat == 1 ? player : hunter).Select(Cards.FromId).ToList(),
+                Player2Deck = (seat == 2 ? player : hunter).Select(Cards.FromId).ToList(),
                 ReplayPools = pools, FormatType = FormatType.FT_STANDARD, RandomSeed = 41, StartPlayer = 1,
                 Shuffle = false, DrawWithRandom = false, SkipMulligan = true, History = true, Logging = false
             });
             game.StartGame();
-            var trace = FairTrace(game);
+            // 搜索只接收当前座位的观察记录，不给轨迹额外提供任一方的导入牌表。
+            var trace = new AutoMatchTrace(37, null, null, new BrainOptions(), false, false);
+            trace.BeforeDecision(game);
             void Play(string id) => FairMove(game, trace, t => t is PlayCardTask && t.Source.Card.Id == id);
             void Pick(int id) => FairMove(game, trace, t => t is ChooseTask c && c.Choices.Contains(id));
             void End() => FairMove(game, trace, t => t is EndTurnTask);
@@ -275,7 +280,7 @@ internal static partial class TurnValueExperiment
             Play("CATA_721");
             var start = game;
             var prefix = trace;
-            Require(Run(3).SequenceEqual(Run(5)), $"TIME_432/{seat}: hidden reset cost changed search inputs.");
+            Require(Run(3).SequenceEqual(Run(5)), $"{source}/{seat}: hidden reset cost changed search inputs.");
 
             List<string> Run(int shuffle)
             {
@@ -286,26 +291,59 @@ internal static partial class TurnValueExperiment
                 var deck = game.CurrentPlayer.DeckZone;
                 Require(deck.Count == 2 && deck[0].Id == (shuffle == 3 ? original : variant) &&
                     deck.All(c => c.Cost == 8 && AutoCardId(c) == card), "Expected opposite orders of two 8-cost copies.");
-                End(); Play("TIME_432");
-                Pick(game.CurrentPlayer.Choice.Choices.Single());
+                End();
+                if (fromHand)
+                {
+                    End(); End();
+                    game.SetRandomSeed(21);
+                }
+                Play(source);
+                if (source == "TIME_432") Pick(game.CurrentPlayer.Choice.Choices.Single());
                 var (state, history) = SrbEncode(game, trace, seat);
                 var tokens = state.Tokens.Where(t => t.Zone == 8).ToArray();
-                Require(tokens.Length == 2 && tokens.All(t => t.CardId == card && t.CompIds == null) &&
+                if (source == "EDR_528")
+                    Require(tokens.Length == 2 && tokens.All(t => t.CardId == card) &&
+                        tokens[0].Attrs[0] == AutoScaled(8) && tokens[1].Attrs[0] == AutoScaled(9),
+                        "Discovering definitions should show both printed costs.");
+                else if (fromHand)
+                    Require(tokens.Length == (source == "TIME_036" ? 2 : 3) &&
+                        tokens.Single(t => t.CardId == card).Attrs[0] == AutoScaled(8), "Missing 8-cost hand preview.");
+                else Require(tokens.Length == 2 && tokens.All(t => t.CardId == card && t.CompIds == null && t.Attrs[0] == AutoScaled(8)) &&
                     tokens[0].Attrs.SequenceEqual(tokens[1].Attrs), "The enemy copies must look identical.");
                 var rows = new List<string> { JsonSerializer.Serialize(state, AutoJson), JsonSerializer.Serialize(history, AutoJson) };
                 var legal = Legal(game, trace.Steps.Count);
                 RecordChoiceSearch(game, trace.ForkReplay(), legal, rows, prefer: "CATA_721", preferTarget: card);
-                int id = AutoChoiceTasks(legal).Cast<ChooseTask>().First().Choices.Single();
                 var root = FairChoiceTemplate(Game.LoadSnapshotWithPools(game.SaveSnapshot(), pools), seat, trace).Instantiate(1);
-                Require(root.FingerprintGame.CurrentPlayer.Choice.Choices.All(i => root.FingerprintGame.IdEntityDic[i].Cost == 8),
+                Require(root.FingerprintGame.CurrentPlayer.Choice.Choices.All(i =>
+                    root.FingerprintGame.IdEntityDic[i].Cost == game.IdEntityDic[i].Cost),
                     "Projecting the opponent's offers changed the displayed price.");
+                if (source == "EDR_528")
+                {
+                    foreach (int i in game.CurrentPlayer.Choice.Choices)
+                    {
+                        var picked = root.ApplyLegal(BotAction.From(ChooseTask.Pick(game.CurrentPlayer, i)));
+                        Require(picked.FingerprintGame.CurrentPlayer.HandZone.Last().Card.Cost == game.IdEntityDic[i].Cost,
+                            "A publicly shown printed cost was masked.");
+                    }
+                    return rows;
+                }
+                int id = AutoChoiceTasks(legal).Cast<ChooseTask>().Select(t => t.Choices.Single())
+                    .First(i => AutoCardId(game.IdEntityDic[i]) == card);
+                if (fromHand)
+                {
+                    var enemy = root.FingerprintGame.CurrentPlayer.Opponent;
+                    Require(game.IdEntityDic[id][DiscoverRealRules.BoundEntity] == 0 &&
+                        enemy.DeckZone.Count == 1 && enemy.DeckZone.All(c => c is Unknown) &&
+                        enemy.DeckCards.All(c => c == Unknown.UnknownCard), "A hand preview retained an opponent deck identity.");
+                }
                 var copied = root.ApplyLegal(BotAction.From(ChooseTask.Pick(game.CurrentPlayer, id)));
                 var held = copied.FingerprintGame.CurrentPlayer.HandZone.Last();
                 var play = AutoSearchTasks(copied).First(t => t.Source?.Card.Id == "CATA_721");
                 var pending = copied.ApplyLegal(BotAction.From(play));
                 var pick = AutoSearchTasks(pending).Cast<ChooseTask>().Single(t => t.Choices.Contains(held.Id));
                 var drawn = pending.ApplyLegal(BotAction.From(pick)).FingerprintGame.CurrentPlayer.HandZone.Last();
-                Require(held.Cost == 8 && drawn.Card.Id == card && drawn.Cost == 9, "The simulated copy inherited a hidden base cost.");
+                Require(held.Cost == 8 && drawn.Card.Id == card && drawn.Cost == 9,
+                    $"{source}/{seat}: the simulated copy inherited a hidden base cost.");
 
                 Pick(id);
                 var real = game.CurrentPlayer.HandZone.Last();
@@ -314,7 +352,8 @@ internal static partial class TurnValueExperiment
                 game.SetRandomSeed(1);
                 Pick(real.Id);
                 var result = game.CurrentPlayer.HandZone.Last();
-                Require(AutoCardId(result) == card && result.Cost == (shuffle == 3 ? 9 : 8), "Projection changed the real reset cost.");
+                int expected = (fromHand ? shuffle == 5 : shuffle == 3) ? 9 : 8;
+                Require(AutoCardId(result) == card && result.Cost == expected, "Projection changed the real reset cost.");
                 return rows;
             }
         }
