@@ -24,6 +24,7 @@ internal static partial class TurnValueExperiment
         FairKnownResources();
         FairAzshara();
         FairBoardReturns();
+        FairRewind();
         FairDeckChanges();
         FairCopySpells();
         FairNabSource();
@@ -597,6 +598,52 @@ internal static partial class TurnValueExperiment
             foreach (var view in new[] { branch, consumed })
                 Require(EncodeOwnDeck(view.Facts.OwnDeckKnowledge).SequenceEqual(expected), "Azshara search deck.");
             Require(root.Facts.OwnDeckKnowledge.ContainsKey(keep), "Azshara mutated the search root.");
+        }
+    }
+
+    private static void FairRewind()
+    {
+        foreach (var card in new[] { "TIME_001", "TIME_038" })
+        foreach (bool both in new[] { false, true })
+        {
+            var game = FairFixture(CardClass.ROGUE, seed: 1);
+            var p = game.CurrentPlayer;
+            p.BaseMana = 10;
+            if (both) QuestRules.AddPlayerEffect(p, p.Hero, "END_036e");
+            var source = Add(p, card, Zone.HAND);
+            var trace = FairTrace(game);
+            FairMove(game, trace, task => task.Source == source);
+            var offer = game.Rewind;
+            Require(offer != null && offer.KeepBoth == both, "Missing rewind choice.");
+            var state = FairBotState.CreateTemplate(game, 1, DeckStyle.Control, new FairOptions {
+                TrackOwnDeck = true, Observations = trace.Ledger(1), RemoveOpponentSecrets = true,
+                MaterializeOwnDeckTriggers = true, ShowOwnCarriedCards = true, ShowPublicCaptures = true
+            }).Instantiate(113);
+            var retry = BotAction.From(ChooseTask.Pick(p, offer.RewindEntityId));
+            var keep = BotAction.From(ChooseTask.Pick(p, offer.KeepEntityId));
+            Require(state.Actions.Length == 2 && state.Actions.Contains(retry) && state.Actions.Contains(keep),
+                "Fair search lost a legal rewind action.");
+            var rng = game.Random.CaptureState();
+            var restored = state.Apply(retry).FingerprintGame;
+            var sibling = state.ApplyConsumable(keep).FingerprintGame;
+            var repeated = state.ForkForSearch(null).ApplyLegal(retry).FingerprintGame;
+            Require(restored.Rewind == null && restored.RewindDisabled && restored.Player1.Choice == null &&
+                restored.Player1.RemainingMana == p.RemainingMana && sibling.Player1.RemainingMana == p.RemainingMana,
+                "A fair rewind must resolve once without replaying a private transaction or paying twice.");
+            Require(restored.Random.CaptureState().Equals(repeated.Random.CaptureState()) &&
+                game.Random.CaptureState().Equals(rng) && game.Rewind == offer && p.Choice != null,
+                "A rewind branch changed the parent or a sibling RNG.");
+            Require(restored.Player2.HandZone.All(c => c is Unknown) && restored.Player2.DeckZone.All(c => c is Unknown),
+                "Rewind reused live hidden cards.");
+            Require(!state.WithArtificialSeed(2).Apply(retry).FingerprintGame.Random.CaptureState().Equals(restored.Random.CaptureState()),
+                "Rewind ignored the artificial random seed.");
+            if (card == "TIME_001")
+                Require(restored.Player2.Hero.Damage == (both ? 12 : 6) && sibling.Player2.Hero.Damage == 6,
+                    "Rewind and KeepBoth must account for different spell effects.");
+            else
+                Require(restored.Player1.BoardZone.Count == (both ? 5 : 3) && sibling.Player1.BoardZone.Count == 3 &&
+                    restored.IdEntityDic[source.Id].Card.Id == (both ? card : "TIME_038t1"),
+                    "Rewind must advance Clocksworth only on an actual retry.");
         }
     }
 

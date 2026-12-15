@@ -149,7 +149,6 @@ namespace SabberStoneCore.Model.Rewind
             }
 
             game.RestoreRewindBaseline(transaction.Baseline, baseline);
-            controller = game.ControllerById(transaction.ControllerId);
             var source = game.IdEntityDic[transaction.SourceId];
             if (game.History)
             {
@@ -159,6 +158,14 @@ namespace SabberStoneCore.Model.Rewind
                     game.PowerHistory.Add(PowerHistoryBuilder.FullEntity(entity, reset: true));
                 game.PowerHistory.Add(PowerHistoryBuilder.BlockEnd());
             }
+            ReplayAttempt(game, transaction);
+            return true;
+        }
+
+        internal static void ReplayAttempt(Game game, RewindTransaction transaction)
+        {
+            var controller = game.ControllerById(transaction.ControllerId);
+            var source = game.IdEntityDic[transaction.SourceId];
             transaction.Used++;
             if (!transaction.IsHeroPowerActivation && transaction.SourceCardId == "TIME_EVENT_999")
             {
@@ -179,15 +186,18 @@ namespace SabberStoneCore.Model.Rewind
             transaction.Stage = RewindStage.Attempt;
             transaction.OfferChoiceId = 0; transaction.RewindEntityId = 0; transaction.KeepEntityId = 0;
             transaction.KeepBoth = false;
-            transaction.Baseline = game.SaveSnapshot();
-            game.Rewind = transaction;
+            // 公平分支只执行这一次已知重试，不能携带实局事务或重新捕获私有快照。
+            if (!game.RewindDisabled)
+            {
+                transaction.Baseline = game.SaveSnapshot();
+                game.Rewind = transaction;
+            }
             var target = transaction.TargetId == 0 ? null : game.IdEntityDic[transaction.TargetId];
             PlayerTask replay = transaction.IsHeroPowerActivation
                 ? HeroPowerTask.Any(controller, target as ICharacter, transaction.ChooseOne, heroPowerId: source == controller.Hero.HeroPower ? 0 : source.Id)
                 : new PlayCardTask(controller, source, target, transaction.ZonePosition, transaction.ChooseOne);
             if ((!transaction.IsHeroPowerActivation && source.Zone != controller.HandZone) || !game.ReplayRewind(replay))
                 throw new InvalidOperationException("Restored Rewind action could not be replayed.");
-            return true;
         }
 
         /// <summary>Effect-only repeat: no payment, source movement, hand-play facts or after-play tail.</summary>

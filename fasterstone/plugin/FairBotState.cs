@@ -20,6 +20,7 @@ using SabberStoneCore.Tasks.PlayerTasks;
 #if ENGINE_SOURCE
 using PayloadRules = SabberStoneCore.Actions.PayloadRules;
 using PayloadPolicy = SabberStoneCore.Actions.PayloadPolicy;
+using SabberStoneCore.Model.Rewind;
 #endif
 
 public sealed class FairOptions
@@ -32,6 +33,14 @@ public sealed class FairOptions
 #if ENGINE_SOURCE
     public IReadOnlyDictionary<string, int> ExplicitOwnDeck;
     internal OwnDeckLedger Observations;
+    internal FairOptions BeforeRewind()
+    {
+        var copy = (FairOptions)MemberwiseClone();
+        // 本次尝试可能已抽到新牌。不能把尝试后的余牌数量当作行动前的数量。
+        copy.ExplicitOwnDeck = null;
+        copy.Observations = null;
+        return copy;
+    }
 #endif
     // Reply views only: the simulated replier's opponent is the bot, whose Secrets the bot itself placed and knows.
     internal bool KeepOpponentSecrets;
@@ -1023,6 +1032,13 @@ public sealed class FairBotState
         state.discards = discards;
         state.fallbackEvaluator = fallbackEvaluator;
         state.deckRoots = deckRoots;
+#if ENGINE_SOURCE
+        if (retry != null && state.RewindKeep != null)
+        {
+            var prior = retry.Before?.ForkForSearch(FaultReporter);
+            state.retry = new Retry { Action = retry.Action, Attempt = retry.Attempt, Before = prior };
+        }
+#endif
         if (opaqueQuestRewards.Count != 0)
             state.opaqueQuestRewards = opaqueQuestRewards.Where(p => state.game.IdEntityDic.TryGetValue(p.Key, out var card)
                 && card.Zone?.Type == EngineZone.HAND).ToDictionary(p => p.Key, p => p.Value);
@@ -1157,6 +1173,15 @@ public sealed class FairBotState
     }
     private readonly bool materializeOwnDeckTriggers;
     internal BotAction RewindKeep { get; }
+#if ENGINE_SOURCE
+    private sealed class Retry
+    {
+        internal BotAction Action;
+        internal RewindTransaction Attempt;
+        internal FairBotState Before;
+    }
+    private Retry retry;
+#endif
     private EngineController Bot => game.Player1.PlayerId == owner ? game.Player1 : game.Player2;
     private FairBotState(EngineGame game, int owner, DeckStyle style, BotAction rewindKeep = null,
         int opponentSecretCount = 0, IReadOnlyDictionary<string, int> ownDeckKnowledge = null, bool materializeOwnDeckTriggers = false,
@@ -1169,7 +1194,27 @@ public sealed class FairBotState
         this.ownDeckKnowledge = ownDeckKnowledge ?? new ReadOnlyDictionary<string, int>(new Dictionary<string, int>(StringComparer.Ordinal));
     }
     public static FairBotState Create(EngineGame source, int owner, int artificialSeed, DeckStyle style, FairOptions options = null)
-        => CreateCore(source, owner, artificialSeed, style, options, false);
+    {
+        var state = CreateCore(source, owner, artificialSeed, style, options, false);
+#if ENGINE_SOURCE
+        if (state.RewindKeep != null)
+        {
+            var offer = source.Rewind;
+            var answer = ChooseTask.Pick(source.ControllerById(offer.ControllerId), offer.RewindEntityId);
+            var attempt = offer.Clone();
+            attempt.Baseline = null;
+            // 两个分支各用自己的公开状态。搜索树不能保留实局、快照字节或实局随机数。
+            FairBotState before = null;
+            if (!attempt.KeepBoth)
+            {
+                var baseline = EngineGame.LoadRewindBaseline(offer.Baseline, source.OfflinePools, strictEvidence: false);
+                before = CreateCore(baseline, owner, artificialSeed, style, options?.BeforeRewind(), false);
+            }
+            state.retry = new Retry { Action = BotAction.From(answer), Attempt = attempt, Before = before };
+        }
+#endif
+        return state;
+    }
     // The caller has already projected and sampled this game. Keep that hypothesis fixed for lethal search.
     internal static FairBotState FromSampledWorld(EngineGame game, int owner, DeckStyle style) =>
         new FairBotState(game, owner, style);
@@ -2664,8 +2709,15 @@ public sealed class FairBotState
     internal bool HasLocationHand => Bot.HandZone.Any(card => card is BoardObject);
     internal bool IsLocation(int id) => game.IdEntityDic.TryGetValue(id, out var entity) && entity is BoardObject;
 #endif
-    public BotAction[] Actions => RewindKeep != null ? new[] { RewindKeep } : CanExpand ? Bot.Options().Select(BotAction.From).ToArray() : Array.Empty<BotAction>();
-    public BotAction[] OrderedActions => RewindKeep != null ? new[] { RewindKeep } : CanExpand ? Bot.Options().OrderByDescending(LocalBot.Score)
+    private BotAction[] RewindActions()
+    {
+#if ENGINE_SOURCE
+        if (retry != null) return new[] { retry.Action, RewindKeep };
+#endif
+        return new[] { RewindKeep };
+    }
+    public BotAction[] Actions => RewindKeep != null ? RewindActions() : CanExpand ? Bot.Options().Select(BotAction.From).ToArray() : Array.Empty<BotAction>();
+    public BotAction[] OrderedActions => RewindKeep != null ? RewindActions() : CanExpand ? Bot.Options().OrderByDescending(LocalBot.Score)
         .ThenBy(t => BotAction.From(t).ToString(), StringComparer.Ordinal).Select(BotAction.From).ToArray() : new BotAction[0];
     public FairBotState Apply(BotAction action) => ApplyCore(action, legal: false, consume: false);
     internal FairBotState ApplyLegal(BotAction action) => ApplyCore(action, legal: true, consume: false);
@@ -2721,6 +2773,26 @@ public sealed class FairBotState
 #if ENGINE_SOURCE
         // CloneForSimulation already retained the candidate and removed its transaction/offer.
         if (RewindKeep != null && RewindKeep.Equals(action)) return WithDeckKnowledge(game.CloneExact(), null);
+        if (RewindKeep != null)
+        {
+            if (retry == null || !retry.Action.Equals(action))
+                throw new InvalidOperationException("Expected a legal rewind choice.");
+            var start = retry.Before ?? this;
+            var branch = start.game.CloneExact();
+            var attempt = retry.Attempt.Clone();
+            if (attempt.KeepBoth) RewindRules.RunKeepBoth(branch, attempt);
+            else
+            {
+                // 与实局回溯一致，重置场面但沿用当前模拟世界的随机数进度。
+                branch.Random = game.Random.Clone();
+                RewindRules.ReplayAttempt(branch, attempt);
+            }
+            var remaining = start.AfterDepartures(branch);
+            if (start.deckRoots != null && branch.HistoryFacts.BoardReturns != start.game.HistoryFacts.BoardReturns)
+                remaining = start.AfterReturns(branch.ControllerById(attempt.ControllerId),
+                    start.game.HistoryFacts.RecordCount, null, 0, remaining);
+            return start.WithDeckKnowledge(branch, remaining);
+        }
         int dbf = deckRoots != null && action.Type == PlayerTaskType.PLAY_CARD &&
             game.IdEntityDic.TryGetValue(action.Source, out var played) ? played.Card.AssetId : 0;
         int nab = dbf == 125571 ? action.Source : 0;
