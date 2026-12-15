@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 import torch
 
+from distill_curve import curves, read_run
 from export_native_policy import export
 from test_distill_resume import tiny
 from test_train_distill import VOCAB
@@ -104,6 +105,8 @@ def test_single_win_resume_metrics_and_native_export(tmp_path, monkeypatch):
     assert full["history"][-1]["search_policy_steps"] == 8
     assert not torch.equal(full["state_dict"]["pol_head2.weight"], control["state_dict"]["pol_head2.weight"])
     torch.testing.assert_close(full["state_dict"], part["state_dict"], atol=0, rtol=0)
+    runs = {name: read_run(tmp_path / name, final_key="single_win_odds") for name in ("control", "part")}
+    assert curves(runs, only_change="single_win_odds")["points"][-1]["step"] == 2
     path = tmp_path / "part/final.pt"
     saved = torch.load(path, weights_only=True)
     assert saved["single_win_odds"] == 2 and "single_win_odds" not in saved["config"]
