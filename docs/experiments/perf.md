@@ -2413,3 +2413,54 @@ C 命中 65.64% 的合格页申请，但缓存的 2,661,740 页次中，724,093 
 若覆盖表中六段，分派及实体需净省 48.63% / 54.25%。再扩到 GC、分配和集合，合计覆盖 6,890 / 1,330 点，仍需省 25.29% / 29.90%。同时见于规则、首次合法、直接复制和首次策略的原生栈顶方法名仅 19 / 10 种，在六段合计占对局 9.62% / 7.06%。名称归一化和内联会影响归属，不能按名字数认定可消除的成本。
 
 按映射内偏移加文件偏移合并同版程序的代码地址。六段中主程序栈顶 8,501 / 1,684 点，分布在 1,025 / 478 个 4 KiB 文件页、65 / 61 个 2 MiB 文件区间。B 只按前 8 局取最热 128 页，覆盖留出 12 局的 3,308 / 5,234 点。全对局的主程序栈顶占 74.06% / 73.32%，若收益只来自这些点，需净省其中 12.27% / 12.40%。文件页分布不能证明指令地址转换有瓶颈，后续须核实实际页映射和同版逐帧 CPU 对照。
+
+## 2026-12-16 · 无牌组扁平动作头的原生核验
+
+**服务和基准可沿用，须先由训练端放行无牌组的 `flat`。** 北京时间 06:10 静态核对主线 `38ed1d9`。当时 `AutoConfig` 仍拒绝这一组合，`transfer_v4.initialize` 也只为牌组模型跳过和清零新增的动作投影。以下是配套版本的核验方法，尚无该头的 GPU 实测。
+
+导出器在无牌组、无历史、屏蔽手牌年龄、启用第三版回合末掩码时写入 `3 none_v2`。词表仍为 `history_mode=none`、静态权重。服务按 `preprocess` 和方法选路，头名只标注导出配置。模型自带交互投影和重复动作分组。即使投影权重为零，减去同组合法动作数的对数仍会改变重复叶子的分数。
+
+- 走 slot 0、普通 128/44/6 输入，不加起始牌表及前缀计数。单行策略、估值、批量策略分别为 0x01、0x02、0x03。策略按原动作顺序返回全部分数。客户端在 `AUTOSTONE_BENCH_CLIENT_CACHE=1`、静态权重且无历史时可对批量策略省略历史，以状态和全动作字节判等。估值仍发最近 256 条事件，回合末判定跳过结尾连续爆牌。无 delta 和 clock 头的学生不能请求 0x04、0x05。
+- [原生推理](../../native/inference.h)自动使用无历史 CUDA 图。每批最多 256 行，图行数向上取 4、16、32、64、128，剩余牌库和对手已出牌宽度各至多 32，实体及非空动作各补到 32 或 64，行数乘最大宽度不超过 4,096。纯估值还排除 128 行及 4 行宽 64。超界按原尺寸前向。图内近分按原规则重算争议行，分数和动作的 5 个整数、2 个卡号、4 个标志全部相同的并列项可豁免。普通模型不走 `HEARTHPILOT_DECK_GRAPHS` 或 `HEARTHPILOT_DECK_PREP`，重复计数仍需策略端排序、分组和归约。
+- 各批量的 `measured` 内，`fallback` 是未走图的行数，`ties` 是已走图又重算的行数。图直接返回的行数为 `rows - fallback - ties`。`graphs` 记录图数量，计时差值只反映新增的图。单行、32 行和 256 行的差异会混合填充、近分重算和原尺寸成本。混合请求还可能让估值行参与策略前向。
+
+在已授权且已检查余量的 GPU 时段，用同版严格检查点、同一已校验分片及其 `plan.json`。以下变量依次指定环境内 Python、服务、固定输入基准、扁平检查点、分片、空导出目录和已核对的同版 t-base 包。检查点本身须已屏蔽年龄，`test_native_server.py` 直接加载原始配置。仅在导出时追加屏蔽会让 Python 对照与原生包的输入条件不同。
+
+```bash
+set -euo pipefail
+export PYTHONOPTIMIZE=0
+: "${PY:?}" "${svc:?}" "${bench:?}" "${ckpt:?}" "${shard:?}" "${out:?}" "${base:?}"
+"$PY" exp/export_native_policy.py "$ckpt" "$shard" "$out" --device cuda --mask-hand-age \
+    --expect-student base --expect-action-head flat --expect-resource-encoder mean \
+    --expect-public-history counts --no-expect-combat-bias --no-expect-bound-attacks
+flat="$out/policy.pt"
+"$PY" - "$base" "$flat" <<'PY'
+import json, sys, zipfile
+for path, head in zip(sys.argv[1:], ("v3", "flat"), strict=True):
+    with zipfile.ZipFile(path) as z:
+        name, = [p for p in z.namelist() if p.endswith("/extra/vocab.json")]
+        info = json.loads(z.read(name))
+        tags = z.read(name.removesuffix("vocab.json") + "preprocess").split()
+        assert tags[:4] == [b"3", b"none_v2", str(len(info["vocab"])).encode(), b"16"]
+        assert name.removesuffix("vocab.json") + "prepared" not in z.namelist()
+        assert info["mask_hand_age"] and info["history_mode"] == "none" and info["static_weights"]
+        assert not info.get("use_deck_context") and info.get("action_head", "v3") == head
+        assert not info["has_delta_head"] and not info["has_clock_head"]
+        if head == "v3":
+            vocab, masks = info["vocab"], tags
+        else:
+            assert info["vocab"] == vocab and tags == masks
+PY
+"$bench" "$flat" "$out"/batch-*.pt
+PYTHONPATH=exp "$PY" - "$shard" <<'PY' | "$PY" exp/test_native_server.py "$svc" "$flat" "$ckpt" /dev/stdin
+from itertools import islice
+from pathlib import Path
+import sys
+from check_matchups import read_shard
+sys.stdout.writelines(islice(read_shard(Path(sys.argv[1])), 12))
+PY
+"$PY" native/bench_policy_service.py "$svc" "$shard" "t-base=$base" "t-flat=$flat" \
+    --warmup 6 --repeat 100 --batch-drift > "$out/service.jsonl"
+```
+
+`policy_bench` 对照导出时保留的 BF16 结果。`test_native_server.py` 逐字节核对 Python 快速推理路径，另有混合批、并发及坏帧检查。末项分别核验各模型的重复回包和跨批变化，不要求不同权重分数相同。若改服务实现，另加 `--reference "$old_svc"` 逐帧比同一包的两版服务。以上均不替代完整对战或搜索采样。
