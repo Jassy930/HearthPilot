@@ -49,16 +49,20 @@ def matrix(reports, kind, budget=False):
             yield row
 
 
-def groups(name, report):
-    run = summary(name, report)
-    for kind in ("exact", "similar", "archetype", "initiative", "order_rule"):
+def groups(name, report, budget=False):
+    run = summary(name, report, budget)
+    data = report["turn_budget"] if budget else report
+    for kind in ("exact", "similar", "archetype", "initiative", "order_rule",
+                 "exact_unseen_side", "similar_unseen_side", "archetype_unseen_side"):
         if kind not in report:
             continue
-        cells = report[kind]
-        if sum(c["games"] for c in cells.values()) != run["games"]:
+        cells = data.get(kind, {})
+        base = kind.removesuffix("_unseen_side")
+        total = run if base == kind else data[base]["unseen_deck"]
+        if any(sum(c[k] for c in cells.values()) != total[k] for k in ("games", "wins", "draws", "losses")):
             raise ValueError(f"{name}: incomplete {kind} breakdown")
         for label, cell in cells.items():
-            row = dict(run=name, group=kind, label=label)
+            row = dict(run=name, search=run["search"], scoring=run["scoring"], group=kind, label=label)
             row.update({k: v for k, v in cell.items() if k != "ci95"})
             row["ci95_low"], row["ci95_high"] = cell["ci95"] or (None, None)
             yield row
@@ -76,9 +80,7 @@ if __name__ == "__main__":
     if len(reports) != len(args.runs):
         parser.error("Duplicate run name")
     if args.groups:
-        if args.budget:
-            parser.error("Exposure groups are only recorded for full game outcomes")
-        rows = [row for name, report in reports.items() for row in groups(name, report)]
+        rows = [row for name, report in reports.items() for row in groups(name, report, args.budget)]
     elif args.matrix:
         rows = list(matrix(reports, args.matrix, args.budget))
     else:

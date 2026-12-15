@@ -222,6 +222,8 @@ class DuelReportTests(unittest.TestCase):
         self.assertEqual(clocks["total"]["wins"], 4)
         self.assertEqual(clocks["total"]["draws"], 0)
         self.assertEqual(clocks["total"]["seeds"], 2)
+        self.assertEqual(clocks["exact"]["seen_pair"], clocks["total"])
+        self.assertEqual(next(groups("fixed", report, budget=True))["scoring"], "posthoc")
         self.assertNotIn("turn_budget", self.run_report())
         for row in self.primary + self.swapped:
             row["ScheduledTurnMs"] = 10
@@ -240,6 +242,13 @@ class DuelReportTests(unittest.TestCase):
         self.assertEqual(summary("timed", timed)["draws"], 1)
         self.assertEqual(summary("timed", timed, budget=True)["search"], "scheduled")
         self.assertEqual(list(matrix({"timed": timed}, "archetype", budget=True))[1]["A"], "3/4")
+        unseen = analyze(self.plan, {5: ("B #2", "B #2")}, self.decks, self.primary, self.swapped)
+        sides = {r["label"]: r for r in groups("timed", unseen, budget=True) if r["group"] == "similar_unseen_side"}
+        self.assertEqual((sides["candidate"]["wins"], sides["opponent"]["wins"]), (1, 3))
+        self.assertEqual(sides["candidate"]["scoring"], "scheduled")
+        del unseen["turn_budget"]["similar_unseen_side"]["candidate"]
+        with self.assertRaisesRegex(ValueError, "incomplete similar_unseen_side"):
+            list(groups("timed", unseen, budget=True))
         with tempfile.TemporaryDirectory() as tmp, patch("duel_report.read_plan", return_value=self.plan):
             path = Path(tmp)
             for name, rows in (("primary", self.primary), ("opponent", self.swapped)):

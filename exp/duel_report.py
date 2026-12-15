@@ -182,18 +182,17 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_se
                     timeouts["candidate" if late == candidate else "baseline"] += 1
                 scored = seed, 3 - late if late else winner, candidate
                 timed.add(*scored)
-            cells["seat", str(candidate)].add(*result)
+            buckets = [("seat", str(candidate)), ("round", role)]
             if has_first:
-                cells["initiative", "first" if first == candidate else "second"].add(*result)
+                buckets.append(("initiative", "first" if first == candidate else "second"))
                 # 只有一方携带艾雅时，该牌组按规则固定后手，交换座位也不改变。
                 forced = ("JAIL_504" in decks[a].main) != ("JAIL_504" in decks[b].main)
                 if forced and (first == candidate) == ("JAIL_504" in decks[a].main):
                     raise ValueError("Unexpected starting player with Aya")
-                cells["order_rule", "aya" if forced else "ordinary"].add(*result)
-            cells["round", role].add(*result)
+                buckets.append(("order_rule", "aya" if forced else "ordinary"))
             for name, classify in novelty.items():
                 kind = classify(a, b)
-                cells[name, kind].add(*result)
+                buckets.append((name, kind))
                 if kind == "unseen_deck":
                     keys = definitions[name]
                     if keys[a] in known[name]:
@@ -202,11 +201,12 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_se
                         side = "candidate"
                     else:
                         side = "both"
-                    cells[name + "_unseen_side", side].add(*result)
-            for name, keys in matrices.items():
-                cells[name, keys[a], keys[b]].add(*result)
+                    buckets.append((name + "_unseen_side", side))
+            buckets.extend((name, keys[a], keys[b]) for name, keys in matrices.items())
+            for key in buckets:
+                cells[key].add(*result)
                 if turn_budget_ms is not None:
-                    timed_cells[name, keys[a], keys[b]].add(*scored)
+                    timed_cells[key].add(*scored)
         if len(seen) != 2 * len(plan):
             raise ValueError(f"Missing duels for {role}: {len(seen)} of {2 * len(plan)}")
         costs[role] = dict(decisions=steps, avg_decision_ms=ms / steps if steps else None)
@@ -219,16 +219,21 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_se
                                        kept=sum(sum(k) for _, k in hands.values()))
         if openings is not None:
             openings.update(hands)
-    for (name, key, *other), cell in sorted(cells.items()):
-        table = tables.setdefault(name, {})
-        if other:
-            table.setdefault(key, {})[other[0]] = cell.report()
-        else:
-            table[key] = cell.report()
+
+    def breakdown(data):
+        output = {}
+        for (name, key, *other), cell in sorted(data.items()):
+            table = output.setdefault(name, {})
+            if other:
+                table.setdefault(key, {})[other[0]] = cell.report()
+            else:
+                table[key] = cell.report()
+        return output
+
+    tables.update(breakdown(cells))
     if turn_budget_ms is not None:
-        tables["turn_budget"] = dict(ms=turn_budget_ms, mode="scheduled" if scheduled else "posthoc", total=timed.report())
-        for (name, a, b), cell in sorted(timed_cells.items()):
-            tables["turn_budget"].setdefault(name, {}).setdefault(a, {})[b] = cell.report()
+        tables["turn_budget"] = dict(ms=turn_budget_ms, mode="scheduled" if scheduled else "posthoc",
+                                     total=timed.report(), **breakdown(timed_cells))
         for role, times in turns.items():
             times.sort()
             n = decisions[role]["count"]
