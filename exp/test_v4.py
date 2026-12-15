@@ -14,7 +14,8 @@ import train_autostone as auto
 import train_distill as distill
 
 
-VARIANTS = [dict(action_head="flat"), dict(action_head="hierarchical"), dict(resource_encoder="set")]
+VARIANTS = [dict(action_head="flat"), dict(action_head="hierarchical"),
+            dict(resource_encoder="set"), dict(resource_encoder="cross")]
 DECKS = {"mine": ((1, 1, 0, 1), (2, 2, 0, 1))}
 
 
@@ -123,7 +124,7 @@ def test_actions_are_ordered_masked_and_duplicates_share_mass(head):
         torch.testing.assert_close(logits[0, 1], only[0, 1])
 
 
-@pytest.mark.parametrize("mode", ["set"])
+@pytest.mark.parametrize("mode", ["set", "cross"])
 def test_dynamic_resources_are_an_unordered_visible_multiset(mode):
     model = tiny(5, 42, True, resource_encoder=mode).eval()
     batch = inputs_for(game(), model.config)[0]
@@ -146,6 +147,29 @@ def test_dynamic_resources_are_an_unordered_visible_multiset(mode):
     initial["policy_logits"][0, 0].backward()
     for param in model.resources.parameters():
         assert param.grad is not None and torch.isfinite(param.grad).all() and param.grad.abs().sum() > 0
+
+
+@torch.no_grad()
+def test_cross_only_adds_reads_of_the_masked_starting_deck():
+    base = tiny(5, 42, True, resource_encoder="set").eval()
+    cross = tiny(5, 42, True, resource_encoder="cross").eval()
+    for k, v in base.state_dict().items():
+        assert torch.equal(v, cross.state_dict()[k]), k
+    assert all(k.startswith("resources.cross") for k in cross.state_dict().keys() - base.state_dict().keys())
+    batch = inputs_for(game(), cross.config)[0]
+    memory, mask = cross.encode_starting_decks(batch["start_cards"])
+    cards, counts = cross.embed_card(batch["deck"]), batch["deck_counts"]
+    memory, mask = memory[batch["start_rows"]], mask[batch["start_rows"]]
+    dynamic = cross.resources(cards, counts, memory, mask)
+    assert not torch.equal(dynamic, cross.resources(cards, counts, memory * 0, mask))
+    torch.testing.assert_close(dynamic, cross.resources(cards, counts, memory.flip(1), mask.flip(1)))
+    mask[:, 1] = False
+    masked = cross.resources(cards, counts, memory, mask)
+    memory[:, 1] = 100
+    torch.testing.assert_close(masked, cross.resources(cards, counts, memory, mask), rtol=0, atol=0)
+    cross.resources.cross.out.weight.zero_()
+    cross.resources.cross.out.bias.zero_()
+    torch.testing.assert_close(cross(batch), base(batch), rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("variant", VARIANTS)

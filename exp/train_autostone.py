@@ -42,7 +42,7 @@ HAND_AGE = slice(84, 89)
 ACTION_FLAGS = ("HasTarget", "TargetIsOwnHero", "TargetIsEnemyHero", "IsMinionPlayWithBoard")
 HISTORY_MODES = ("full", "prev_turns", "none")
 ACTION_HEADS = ("v3", "flat", "hierarchical")
-RESOURCE_ENCODERS = ("mean", "set")
+RESOURCE_ENCODERS = ("mean", "set", "cross")
 GLOBAL_DEAD_COUNTER_TAGS = ("TAG_394", "TAG_418")
 GLOBAL_DEAD_COUNTER_TAGS_V3 = (*GLOBAL_DEAD_COUNTER_TAGS, "GLOBAL_SPELLS_PLAYED", "GLOBAL_SPELL_SCHOOLS")
 EOT_DEAD_TURN_TAGS = ("TAG_406", "TAG_417", "TAG_368", "TAG_398", "TAG_821")
@@ -140,7 +140,7 @@ def warn_legacy_search():
 
 
 class Attention(nn.Module):
-    def __init__(self, config, cross=False):
+    def __init__(self, config, cross=False, memory_width=None):
         super().__init__()
         d = config.d_model
         self.heads = config.n_heads
@@ -148,7 +148,7 @@ class Attention(nn.Module):
         self.cross = cross
         self.qkv = nn.Linear(d, (1 if cross else 3) * d)
         if cross:
-            self.kv = nn.Linear(d, 2 * d)
+            self.kv = nn.Linear(memory_width or d, 2 * d)
         self.out = nn.Linear(d, d)
 
     def forward(self, x, memory=None, mask=None, causal=False):
@@ -201,11 +201,17 @@ class ResourceSet(nn.Module):
         self.input = nn.Linear(config.emb_dim + 1, width)
         self.block = PreLNBlock(small)
         self.output = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, config.emb_dim, bias=False))
+        self.cross = None
+        if config.resource_encoder == "cross":
+            self.cross_norm = nn.LayerNorm(width)
+            self.cross = Attention(small, cross=True, memory_width=config.d_model)
 
-    def forward(self, cards, counts):
+    def forward(self, cards, counts, memory, mask):
         x = self.input(torch.cat((cards, counts.log1p().unsqueeze(-1)), -1))
         # 全空牌库也保留一个有效键，汇总只给有数量的卡分配权重。
         x = self.block(F.pad(x, (0, 0, 1, 0)), mask=F.pad(counts > 0, (1, 0), value=True))
+        if self.cross is not None:
+            x = x + self.cross(self.cross_norm(x), memory, mask)
         enriched = cards + self.output(x[:, 1:])
         return (enriched * counts.unsqueeze(-1)).sum(1) / counts.sum(1, keepdim=True).clamp_min(1)
 
@@ -495,7 +501,7 @@ class AutoStoneNet(nn.Module):
         else:
             ids = self._map_unknown_card_ids(batch["deck"])
             counts = batch["deck_counts"].masked_fill(ids.eq(0), 0).clamp_min(0)
-            own = self.resources(self.embed_card(ids), counts)
+            own = self.resources(self.embed_card(ids), counts, memory, hist_mask)
         if hist_last is None:
             hist_last = own.new_zeros((own.shape[0], self.config.d_model))
         played = self.mean_cards(batch["played"], batch["played_counts"])
