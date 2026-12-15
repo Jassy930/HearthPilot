@@ -2023,3 +2023,9 @@ python exp/decision_probe_modules.py "${args[@]}" --base-run "$out/t-base" > mod
 基于 `433f354`。[泛化报告](../../exp/duel_generalization.py)原先按种子比较双方标签。增删没抽到的条目，或倒置 `Decks` 并同步重排 `Pairs` 索引，仍可得到相同标签。锁定后现与普通报告共用完整 JSON 核对，按序比较两个实际目录的牌表和配对。显式传入独立 `--plan` 时，两臂还须与预注册文件一致。对象键顺序和空白可不同。公开候选取自实际目录，预注册文件可以单独存放。未传 `--locked-runs` 仍只预查覆盖，计分、分组和主项不变。
 
 [合成反例](../../exp/test_duel_generalization.py)沿用训练排表 10–15 和实战排表 100–107，覆盖新增、删减、重排、两臂一起偏离预注册文件，要求在读取胜负前拒绝。另验独立预注册文件的等价格式。仅作本地轻量源码检查，未打开正式排表或成绩。运行验证交由主线在 dt 执行 `python -m pytest -q exp/test_duel_generalization.py`。
+
+### 2026-12-16 · 留出实战的训练公开池
+
+基于 `f5dbbeb`。[普通报告](../../exp/duel_report.py)指定 `--holdout-seeds` 时，即使只报一位候选，也和矩阵、锁定泛化报告共用公开池核对。用完整训练排表排除留出和普通验证，按实际参加更新的双方标签重建候选，拒绝同一构筑多标签加权。各训练目录、实战目录、分开的换座轮及可选参照的 `population.json` 均须匹配。未指定留出的历史单臂仍无需该文件。归档一致只能核实记录，实际进程载入情况仍需比对启动日志。
+
+[普通报告夹具](../../exp/test_duel_report.py)用合成种子 8、11 更新，9 留出，10 普通验证，1、2 实战。覆盖各目录缺失或错配、所有目录一起误用全池、换座轮未抽中条目变化，以及正确输入时计分不变。[矩阵夹具](../../exp/test_duel_matrix.py)另查单臂独立核验。仅本地语法和差异审查，未读正式数据。交主线执行 `python -m pytest -q exp/test_duel_report.py exp/test_duel_matrix.py exp/test_duel_generalization.py`。

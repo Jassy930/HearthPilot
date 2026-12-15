@@ -251,6 +251,62 @@ class DuelReportTests(unittest.TestCase):
                     schedule.write_text(json.dumps(plan))
             self.assertEqual(report()["paired"]["total"]["delta"], 0.)
 
+    def test_holdout_requires_the_training_prior_even_for_one_candidate(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("deck_pool.decode_deck", side_effect=deck):
+            root = Path(tmp)
+            first, second, swap, ref = [root / name for name in ("training", "training2", "swap", "ref")]
+            student = root / "student"
+            labels = {"A #1": "aba", "B #2": "abb", "C #3": "ccc", "D #4": "ddd"}
+            cards = [dict(Label=k, Code=v) for k, v in labels.items()]
+            expected = json.dumps({k: labels[k] for k in self.decks})
+            plan = dict(First=1, Decks=cards, Pairs=[[0, 1], [0, 1]])
+            for folder in (first, second, student, swap, ref):
+                folder.mkdir()
+                (folder / "population.json").write_text(expected)
+                (folder / "plan.json").write_text(json.dumps(plan))
+            # 8、11 更新，9 留出，10 普通验证。C、D 均不能进入公开先验。
+            (first / "plan.json").write_text(json.dumps(dict(plan, First=8, Pairs=[[0, 0], [0, 2], [3, 0]])))
+            (second / "plan.json").write_text(json.dumps(dict(plan, First=11, Pairs=[[1, 0]])))
+            held = root / "held.json"
+            held.write_text("[9]")
+            for prefix, batch, source in (("primary", self.primary, student), ("opponent", self.swapped, swap)):
+                for folder in (source, ref):
+                    (folder / f"{prefix}-0.jsonl").write_text("\n".join(map(json.dumps, batch)))
+            cli = ["duel_report", str(student / "plan.json"), "--holdout-seeds", str(held), "--training",
+                   str(first / "plan.json"), str(second / "plan.json"), "--primary", str(student / "primary-0.jsonl"),
+                   "--opponent", str(swap / "opponent-0.jsonl")]
+
+            def report(compare=False):
+                argv = cli + (["--compare-run", str(ref)] if compare else [])
+                with patch("sys.argv", argv), redirect_stdout(io.StringIO()) as stream:
+                    main()
+                    return json.loads(stream.getvalue())
+
+            single = report()
+            self.assertEqual(single["training_seeds"], 2)
+            self.assertEqual(single["total"], self.run_report()["total"])
+            self.assertEqual(report(True)["paired"]["total"]["delta"], 0.)
+            with patch("duel_report.records", side_effect=AssertionError("scores read before checking prior")):
+                for folder in (first, second, student, swap, ref):
+                    pool = folder / "population.json"
+                    for wrong in (None, labels):
+                        with self.subTest(folder=folder.name, missing=wrong is None):
+                            if wrong is None:
+                                pool.unlink()
+                            else:
+                                pool.write_text(json.dumps(wrong))
+                            with self.assertRaisesRegex(ValueError, "population"):
+                                report(compare=folder == ref)
+                        pool.write_text(expected)
+                (swap / "plan.json").write_text(json.dumps(dict(plan, Decks=cards[:2])))
+                with self.assertRaisesRegex(ValueError, "evaluation plan"):
+                    report()
+                (swap / "plan.json").write_text(json.dumps(plan))
+                for folder in (first, second, student, swap, ref):
+                    (folder / "population.json").write_text(json.dumps(labels))
+                with self.assertRaisesRegex(ValueError, "training population"):
+                    report(compare=True)
+
     def test_unclassified_external_pool_does_not_claim_new_archetypes(self):
         self.decks["unclassified #1"] = deck("uvwxyz")
         report = self.run_report()

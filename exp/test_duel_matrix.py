@@ -169,6 +169,10 @@ def test_holdout_requires_the_same_training_prior(duel):
     (duel["compare_run"][1] / "population.json").write_text("{}")
     with pytest.raises(ValueError, match="public population"):
         table(duel)
+    assert table(duel, compare_run=None)["MAGE", "DRUID"]["wins"] == cell["wins"]
+    (train.parent / "population.json").unlink()
+    with pytest.raises(ValueError, match="training population"):
+        table(duel, compare_run=None)
 
 
 def test_native_summary_always_uses_unadjusted_outcomes(duel):

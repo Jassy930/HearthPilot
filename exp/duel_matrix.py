@@ -8,10 +8,9 @@ import math
 from pathlib import Path
 import sys
 
-from deck_holdout import public_population
 from deck_pool import read_holdout, read_plan
-from duel_report import (Cell, analyze, check_paired_inputs, paired_rates, population, records,
-                         timed_result, training_pairs)
+from duel_report import (Cell, analyze, check_paired_inputs, checked_population, paired_rates,
+                         population, records, timed_result, training_pairs)
 from duel_table import summary
 
 
@@ -89,13 +88,7 @@ def rows(run, *, training, opponent, conditions, matrix, compare_run=None, holdo
     if matrix == "archetype" and "unclassified" in labels.values():
         raise ValueError("Cannot attribute unclassified decks to archetypes")
 
-    pool = population(folder)
-    if held:
-        expected = public_population(training, held)
-        if len({decks[label].key() for label in expected}) != len(expected):
-            raise ValueError("Duplicate training lists would reweight the public prior")
-        if pool != expected or any(population(p.parent) != expected for p in training):
-            raise ValueError("Missing or mismatched training population")
+    pool = checked_population(folder, training, held, decks) if held else population(folder)
     initiative = {}
     args = plan, train, decks, labels, initiative, turn_budget_ms, budget, matrix
     if compare_run:

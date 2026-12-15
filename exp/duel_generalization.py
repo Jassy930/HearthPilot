@@ -7,9 +7,8 @@ from pathlib import Path
 
 import numpy as np
 
-from deck_holdout import public_population
 from deck_pool import read_holdout, read_plan, read_plans, similar_groups
-from duel_report import analyze, check_paired_inputs, records
+from duel_report import analyze, check_paired_inputs, checked_population, records
 from eval_opponent import deck_exposure, paired_gain, training_seeds
 from holdout_audit import validation_pairs
 
@@ -111,13 +110,7 @@ def run(training, holdout_seeds, *, plan=None, locked_runs=None):
         # 预注册文件可独立存放，公开候选以实际对战目录为准。
         if plan != base / "plan.json" and json.loads(plan.read_text(encoding="utf-8")) != actual:
             raise ValueError("Different preregistered evaluation plan")
-        expected = public_population(training, held)
-        if len({keys[name] for name in expected}) != len(expected):
-            raise ValueError("Duplicate training lists would reweight the public prior")
-        for folder in [*(p.parent for p in training), *locked_runs]:
-            path = folder / "population.json"
-            if not path.is_file() or json.loads(path.read_text(encoding="utf-8")) != expected:
-                raise ValueError(f"Missing or mismatched training population in {folder}")
+        checked_population(base, training, held, decks)
         initiative = {}
         previous = {s: pairs[s] for s in train}
         runs = [read_run(d, selected, previous, decks, initiative) for d in locked_runs]
