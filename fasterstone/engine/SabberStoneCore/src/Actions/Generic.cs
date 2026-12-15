@@ -280,7 +280,7 @@ namespace SabberStoneCore.Actions
 			long cursor = history.RecordCount;
 			string card = DiscoverRealRules.VisibleBase(minion.Card)?.Id;
 			if (!ShuffleIntoDeck(c, sender, minion, alreadyHidden: true)) return false;
-			if (card != null) history.RememberBoardReturn(cursor, c.Id, minion.Id, card);
+			if (card != null) history.RememberVisibleDeckEntry(cursor, c.Id, minion.Id, card);
 			return true;
 		}
 
@@ -317,10 +317,7 @@ namespace SabberStoneCore.Actions
 
 				c.Game.Log(LogLevel.INFO, BlockType.PLAY, "ShuffleIntoDeck", !c.Game.Logging ? "" : $"adding to deck {playable}.");
 
-				// don't activate powers when shuffling cards back into the deck
-				//c.DeckZone.Add(playable, c.DeckZone.Count == 0 ? -1 : Util.Random.Next(c.DeckZone.Count + 1));
-				c.DeckZone.AddAtRandomPosition(playable);
-				bool presented = c.Game.History && c.Game.PowerHistory.GeneratedShuffle(playable, revealGenerated);
+				bool presented = AddDeckEntry(c, playable, revealGenerated);
 
 				if (sender is IPlayable p && c.Game.TriggerManager.HasShuffleIntoDeckTrigger)
 				{
@@ -348,9 +345,24 @@ namespace SabberStoneCore.Actions
 		public static bool InsertIntoDeck(Controller c, IPlayable playable, int position, bool reveal = false)
 		{
 			if (c.DeckZone.IsFull) return false;
-			c.DeckZone.Add(playable, position);
-			if (c.Game.History) c.Game.PowerHistory.GeneratedShuffle(playable, reveal);
+			AddDeckEntry(c, playable, reveal, position);
 			return true;
+		}
+
+		private static bool AddDeckEntry(Controller c, IPlayable card, bool reveal, int? position = null)
+		{
+			// 搜索通常不留 SHOW 包。只在入库前冻结明确展示给本人的新卡，不能回查暗库。
+			var history = c.Game.HistoryFacts;
+			string shown = reveal && history.ProjectionOwner == c.Id && card.Zone == null && card is not Unknown &&
+				card[PrivateDecisionOfferTag] == 0 && !PayloadRules.IsStored(card)
+				? DiscoverRealRules.VisibleBase(card.Card)?.Id : null;
+			long cursor = history.RecordCount;
+			if (position.HasValue) c.DeckZone.Add(card, position.Value);
+			else c.DeckZone.AddAtRandomPosition(card);
+			bool presented = c.Game.History && c.Game.PowerHistory.GeneratedShuffle(card, reveal);
+			if (!string.IsNullOrEmpty(shown) && (presented || c.Game.PowerHistory?.RecordsEntries != true))
+				history.RememberVisibleDeckEntry(cursor, c.Id, card.Id, shown);
+			return presented;
 		}
 
 		public static Func<Controller, Card, Minion, bool> TransformBlock

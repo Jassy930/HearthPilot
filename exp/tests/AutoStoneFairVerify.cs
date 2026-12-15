@@ -42,6 +42,7 @@ internal static partial class TurnValueExperiment
         VerifyAutonomousBurn();
         VerifyAnonymousBurn();
         FairDeckChanges();
+        FairGeneratedDeckEntries();
         FairCopySpells();
         FairNabSource();
         FairReplacements();
@@ -842,6 +843,76 @@ internal static partial class TurnValueExperiment
                     $"{id}: simulated deck or endpoint encoding.");
             Require(root.Facts.OwnDeckKnowledge.Single() is { Key: "CS2_182", Value: 26 },
                 $"{id}: a branch changed the root ledger.");
+        }
+    }
+
+    private static void FairGeneratedDeckEntries()
+    {
+        foreach (int seat in new[] { 1, 2 })
+        {
+            Check(seat, "BE_153", "BE_153t", 1);
+            Check(seat, "TIME_025", "TIME_025t", 2);
+            Check(seat, "JAIL_892", null, 2);
+            Check(seat, "JAIL_399", "JAIL_399t1", 2);
+            Check(seat, "CATA_136", null, 0);
+            Check(seat, "CAP_404", null, 0);
+        }
+
+        static void Check(int seat, string id, string generated, int count)
+        {
+            var game = FairFixture(id == "JAIL_892" ? CardClass.DEMONHUNTER : CardClass.DRUID);
+            var trace = FairTrace(game);
+            if (seat == 2) FairMove(game, trace, t => t is EndTurnTask);
+            var p = game.CurrentPlayer;
+            p.BaseMana = 10;
+            int before = p.DeckZone.Count, other = p.Opponent.DeckZone.Count;
+            var target = id == "JAIL_399" ? (Minion)Add(p, id, Zone.PLAY) : null;
+            if (target != null) target.BaseHealth = 1;
+            var source = Add(p, target != null ? "CS2_029" : id, Zone.HAND);
+            trace.BeforeDecision(game);
+            bool Play(PlayerTask t) => t is PlayCardTask && t.Source == source &&
+                (id == "JAIL_892" ? t.ActionTarget == p.Opponent.Hero : t.ActionTarget == target);
+            var action = BotAction.From(Legal(game, 0).First(Play));
+            var template = FairChoiceTemplate(game, seat, trace);
+            var root = template.Instantiate(53);
+            // 随机生成的牌名只跟同一模拟世界的展示包比较，不用实局随机结果。
+            var logged = root.FingerprintGame.CloneExact(history: true);
+            Apply(logged, action.Resolve(Legal(logged, 0)));
+            var expected = Shown(logged, 0);
+            int start = game.PowerHistory.Full.Count;
+            FairMove(game, trace, Play);
+            var live = Shown(game, start);
+            string label = $"{id} seat {seat}";
+            Require(p.DeckZone.Count == before + (id == "CATA_136" ? 5 : count) &&
+                p.Opponent.DeckZone.Count == other + (id == "CAP_404" ? 2 : 0), $"{label}: admission.");
+            Require(SrbEncode(game, trace, seat).State.OwnDeck.SequenceEqual(live) &&
+                EncodeOwnDeck(SrbFair(game, seat, 37, trace.Ledger(seat)).Facts.OwnDeckKnowledge).SequenceEqual(live),
+                $"{label}: live or rebuilt deck.");
+            foreach (var branch in new[] { root.ApplyLegal(action), template.Instantiate(53).ApplyConsumable(action, true) })
+                Require(EncodeOwnDeck(branch.Facts.OwnDeckKnowledge, true).SequenceEqual(expected) &&
+                    branch.OwnDeckEncoding.SequenceEqual(expected.SelectMany(c => new[] { Card.InternCardId(c.Id), c.Count })),
+                    $"{label}: expected {expected.Sum(c => c.Count)} known after play, got {branch.Facts.OwnDeckKnowledge.Values.Sum()}.");
+            Require(root.Facts.OwnDeckKnowledge.Count == 1 && root.Facts.OwnDeckKnowledge["CS2_182"] == before,
+                $"{label}: changed root.");
+            if (id == "BE_153")
+            {
+                FairMove(game, trace, t => t is EndTurnTask);
+                Require(trace.Steps[^1].State.OwnDeck.SequenceEqual(live) && trace.EotSamples[^1].State.OwnDeck.SequenceEqual(live),
+                    $"{label}: recorded decision or end of turn.");
+            }
+
+            CountAtom[] Shown(Game world, int cursor)
+            {
+                var cards = world.PowerHistory.Full.Skip(cursor).OfType<SabberStoneCore.Kettle.PowerHistoryShowEntity>()
+                    .Where(e => e.Entity.Tags[GameTag.CONTROLLER] == seat && e.Entity.Tags[GameTag.ZONE] == (int)Zone.DECK)
+                    .Select(e => DiscoverRealRules.VisibleCardId(e.Entity)).ToArray();
+                var pool = id == "JAIL_892" ? OfflineCardPools.Candidates(world, CardClass.DEMONHUNTER,
+                    new OfflinePoolFilter(classMode: PoolClassMode.Exact, exactClass: CardClass.DEMONHUNTER, type: CardType.SPELL),
+                    source.Card.AssetId) : null;
+                Require(cards.Length == count && cards.All(c => pool != null ? pool.Any(x => x.Id == c) : c == generated),
+                    $"{id} seat {seat} at {cursor}: expected {count} deck SHOW, got {string.Join(",", cards)}.");
+                return AutoCounts(Enumerable.Repeat("CS2_182", before).Concat(cards));
+            }
         }
     }
 

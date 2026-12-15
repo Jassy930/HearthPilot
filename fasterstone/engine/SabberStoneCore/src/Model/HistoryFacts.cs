@@ -762,9 +762,9 @@ namespace SabberStoneCore.Model
 		}
 		internal bool? Origin(int entity,int owner) => _projected && (entity==0 || _unavailableOrigins.Contains(entity))
 			? (bool?)null : _initial.TryGetValue(entity,out int c) && c==owner;
-		// 观察记忆与历史常量分开。分支只读共享，洗回时更新自己这一份。
+		// 实局只缓存公开场上洗回。投影另记本人的明示新增，写入时与兄弟分支分离。
 		[NonSerialized] internal Dictionary<long, string> BoardReturns;
-		internal void RememberBoardReturn(long cursor, int controller, int entity, string card)
+		internal void RememberVisibleDeckEntry(long cursor, int controller, int entity, string card)
 		{
 			for (long i = cursor + 1; i <= RecordCount; i++)
 			{
