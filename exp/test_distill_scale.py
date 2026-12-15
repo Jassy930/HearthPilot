@@ -239,6 +239,10 @@ def test_offline_exit_excludes_validation_and_held_seeds_from_auxiliary_bc(tmp_p
     with patch.object(sys, "argv", argv), patch.object(auto, "load_online_expert", checked):
         auto.main()
     checkpoint = tmp_path / "fit/resume.pt"
+    with patch.object(sys, "argv", argv[:-2]), patch.object(auto, "train_exit_offline") as run:
+        with pytest.raises(SystemExit):
+            auto.main()
+        run.assert_not_called()
     saved = torch.load(checkpoint, weights_only=True)
     settings = json.loads(saved["settings"])
     assert settings["options"].pop("exclude_eval_from_bc")

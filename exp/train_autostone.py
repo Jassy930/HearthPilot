@@ -3924,7 +3924,8 @@ def main():
                 parser.error("--resume and --save-every require offline ExIt training")
             if args.resume and not (args.out / "resume.pt").is_file():
                 parser.error("--resume requires an existing resume.pt")
-            if args.save_every and not args.resume and (args.out / "resume.pt").exists():
+            if ((args.offline_dirs or args.offline_pairs) and not args.dry_run_target_kl
+                    and not args.resume and (args.out / "resume.pt").exists()):
                 parser.error("Existing offline checkpoint, use --resume or a different --out")
             if args.data_index and (not (args.offline_dirs or args.offline_pairs) or not args.data_index.is_file()):
                 parser.error("--data-index requires an existing index and --offline-dirs or --offline-pairs")
