@@ -13,7 +13,7 @@ import torch
 import train_autostone as auto
 import train_distill as distill
 from distill_curve import curves, read_run
-from distill_data import prepare_data
+from distill_data import prepare_data, write_export_example
 from test_distill_resume import tiny
 from test_train_distill import VOCAB
 from test_train_hand_age import sample, write_games
@@ -68,6 +68,33 @@ def held(tmp_path):
                 g["Steps"][0]["State"]["Dense128"][0] = seed
                 print(json.dumps(g), file=stream)
     return held
+
+
+def test_export_examples_skip_held_validation_and_private_labels(tmp_path, held):
+    plan = dict(Decks=[dict(Label=name, Code=name) for name in ("mine", "other", "held")])
+    (tmp_path / "plan.json").write_text(json.dumps(plan))
+    shard = tmp_path / "rollout-0.jsonl"
+    games = list(auto.read_games([shard]))
+    for game in games:
+        game["Steps"][0].update(OppHandIds=["private"], OppDeckCounts=["private"])
+    shard.write_text("".join(json.dumps(g) + "\n" for g in games))
+    args = SimpleNamespace(offline_dirs=[tmp_path], data_index=tmp_path / "data.pt", holdout_seeds=held, evaluate=None)
+    train, val, blind, source = prepare_data(args, tiny(5, 42))
+    out = tmp_path / "examples"
+    reserved = set(source["held"])
+    with pytest.raises(ValueError, match="eight"):
+        write_export_example(out, train[:1], reserved)
+    write_export_example(out, train, reserved)
+    sample_path = out / "sample.jsonl"
+    assert [g["Seed"] for g in auto.read_games([sample_path])] == [1, 1, 3, 3, 5, 5]
+    assert "private" not in sample_path.read_text() and "held" not in (out / "plan.json").read_text()
+    with pytest.raises(FileExistsError):
+        write_export_example(out, train, reserved)
+    for entry in (blind[0], val[0]):
+        with pytest.raises(ValueError, match="Non-training"):
+            write_export_example(out, [entry], reserved)
+        with pytest.raises(ValueError, match="offset"):
+            write_export_example(out, [train[0]._replace(offset=entry.offset)], reserved)
 
 
 @pytest.mark.parametrize("mode", ["exit", "distill"])

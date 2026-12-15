@@ -72,6 +72,44 @@ def data_files(directories):
     return shards, list(map(file_stamp, shards + plans))
 
 
+def write_export_example(out, train, held):
+    """从训练索引取原生导出和回包检查用的样例，避免把留出局写进 batch-*.pt。"""
+    games, decks, plans = [], {}, {}
+    decisions = 0
+    for entry in train:
+        if entry.seed in held or entry.seed % 10 == 0:
+            raise ValueError(f"Non-training export seed {entry.seed}")
+        game, = auto.load_indexed_games([entry])
+        if game["Seed"] != entry.seed:
+            raise ValueError(f"Wrong export offset at {entry.path}:{entry.offset}")
+        count = sum(len(step["Actions"]) > 1 for step in game["Steps"])
+        if not count:
+            continue
+        path = entry.path.parent / "plan.json"
+        if path not in plans:
+            plans[path] = {d["Label"]: d["Code"] for d in json.loads(path.read_text(encoding="utf-8"))["Decks"]}
+        for label in (game["Primary"], game["Opponent"]):
+            code = plans[path][label]
+            if decks.setdefault(label, code) != code:
+                raise ValueError(f"Conflicting export deck for {label}")
+        for key in ("Steps", "Turn0Samples", "EotSamples"):
+            for row in game.get(key) or ():
+                row.pop("OppHandIds", None)
+                row.pop("OppDeckCounts", None)
+        games.append(game)
+        decisions += count
+        if decisions >= 512 and len(games) >= 4:
+            break
+    if decisions < 8:
+        raise ValueError("Need at least eight multi-action training decisions for export")
+    out.mkdir(parents=True)
+    plan = dict(Decks=[dict(Label=name, Code=code) for name, code in decks.items()])
+    (out / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    with (out / "sample.jsonl").open("w", encoding="utf-8") as stream:
+        for game in games:
+            print(json.dumps(game, separators=(",", ":")), file=stream)
+
+
 def prepare_data(args, model, *, keep_stats=False, index_workers=0):
     fit = not keep_stats and not args.evaluate
     shards, files = data_files(args.offline_dirs)
@@ -148,6 +186,7 @@ if __name__ == "__main__":
     parser.add_argument("--data-index", type=Path, required=True)
     parser.add_argument("--workers", type=int, default=0, help="并行解压和统计分片的进程数，0 为串行流式读取")
     parser.add_argument("--holdout-seeds", type=Path)
+    parser.add_argument("--export-example", type=Path, help="在新目录生成仅含训练局的 sample.jsonl 和配套牌表")
     parser.add_argument("--bound-attacks", action="store_true", help="以有界攻击特征计算统计，单独保存索引")
     parser.set_defaults(evaluate=None)
     args = parser.parse_args()
@@ -156,5 +195,7 @@ if __name__ == "__main__":
     config = auto.AutoConfig(history_mode="none", mask_eot_dead_features=True, eot_mask_version=3,
                              mask_hand_age=args.mask_hand_age, bound_attacks=args.bound_attacks)
     stats = SimpleNamespace(config=config, dense_mean=torch.zeros(config.dense_dim), dense_std=torch.ones(config.dense_dim))
-    train, val, holdout, _ = prepare_data(args, stats, index_workers=args.workers)
+    train, val, holdout, source = prepare_data(args, stats, index_workers=args.workers)
+    if args.export_example:
+        write_export_example(args.export_example, train, set(source["held"]))
     print(json.dumps(dict(train_games=len(train), val_games=len(val), holdout_games=len(holdout))))
