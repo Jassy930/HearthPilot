@@ -87,6 +87,8 @@ namespace SabberStoneCore.Tasks.SimpleTasks
             }
 			if (_task == null)
 			{
+				static QueuedSpellActivation Repeat(IPlayable card) => card is Spell parent
+					? new QueuedSpellActivation(parent, HistoryCastKind.Repeat) : null;
 				ISimpleTask task;
 				if (target.Card.ChooseOne)
 				{
@@ -103,10 +105,12 @@ namespace SabberStoneCore.Tasks.SimpleTasks
 					{
 						foreach (IPlayable p in targets)
 						{
+							// 同一个相邻目标的两个抉择效果只算一次施法。
+							var cast = Repeat(target);
 							game.TaskQueue.EnqueuePendingTask(target.ChooseOnePlayables[0].Card.Power.PowerTask,
-								in controller, target, in p);
+								in controller, target, in p, cast);
 							game.TaskQueue.EnqueuePendingTask(target.ChooseOnePlayables[1].Card.Power.PowerTask,
-								in controller, target, in p);
+								in controller, target, in p, cast);
 						}
 
 						return TaskState.COMPLETE;
@@ -123,7 +127,7 @@ namespace SabberStoneCore.Tasks.SimpleTasks
 				if (target.Card.HasOverload)
 					task = ComplexTask.Create(task, OverloadTask.Task);
 				foreach (IPlayable p in targets)
-					game.TaskQueue.EnqueuePendingTask(in task, in controller, target, in p);
+					game.TaskQueue.EnqueuePendingTask(in task, in controller, target, in p, Repeat(target));
 			}
 			else
 				foreach (IPlayable p in targets)

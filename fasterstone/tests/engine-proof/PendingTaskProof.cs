@@ -51,7 +51,8 @@ internal static class PendingTaskProof
                 else
                 {
                     B15HeroPowersProof.Use(branch, p.Hero.HeroPower, targets[1]);
-                    Core2026Proof.Check(p.HeroPowerActivationsThisTurn == 1, "Dragonhawk does not replay the payment");
+                    Core2026Proof.Check(p.HeroPowerActivationsThisTurn == 1 && !branch.HistoryFacts.Query.Casts().Any(),
+                        "Dragonhawk does not replay the payment or count as casting a spell");
                 }
                 Core2026Proof.Check(targets.Count == 3 && targets.All(m => m.Damage == (effect == "TRL_085" ? 2 : 1))
                     && p.Choice == null && branch.TaskQueue.IsQuiescent, effect + " resolves all three targets once");

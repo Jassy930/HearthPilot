@@ -269,8 +269,13 @@ namespace SabberStoneCore.Model
 		/// </summary>
 		/// <param name="task"></param>
 		public void EnqueuePendingTask(in ISimpleTask task, in Controller controller, in IEntity source, in IPlayable target)
+			=> EnqueuePendingTask(in task, in controller, in source, in target, null);
+
+		internal void EnqueuePendingTask(in ISimpleTask task, in Controller controller, in IEntity source, in IPlayable target,
+			QueuedSpellActivation historyCast)
 		{
-			(_pendingTasks ??= new Queue<TaskInstance>()).Enqueue(new TaskInstance(in task, in controller, in source, in target, _game.Resolution.Queued(task)));
+			(_pendingTasks ??= new Queue<TaskInstance>()).Enqueue(new TaskInstance(in task, in controller, in source, in target,
+				_game.Resolution.Queued(task), historyCast: historyCast));
 			_hasPendingTask = true;
 		}
 
