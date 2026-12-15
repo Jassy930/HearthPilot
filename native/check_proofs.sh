@@ -52,6 +52,8 @@ compare() {
     b=$run/native/$suite
     if [[ $(<"$a/status") != 0 || $(<"$b/status") != 0 ]]; then
         echo "$suite 退出码 ref=$(<"$a/status") native=$(<"$b/status")"
+    elif grep -qE '^no (constructors|custom attributes|fields|methods|properties):' "$b/err"; then
+        echo "$suite 缺少反射元数据，详见 $b/err"
     elif ! cmp -s "$a/comparable" "$b/comparable"; then
         echo "$suite 输出不同"
     else

@@ -120,6 +120,8 @@ make -C native check-offline
 
 需要逐组排查时，在完成构建后运行 `bash native/check_proofs.sh /path/to/SoloStone native/build/cpp`。第一个参数是上述固定版本的根目录，需包含 `tests/goldens`、`tests/fixtures` 和 `tests/transport-invariants/replays`。脚本自动收集 `--*-only` 和 `GroupProof` 入口，另测回放工具、待选项、跨职业和四组 `--full`。两版各自在临时副本中运行，保存标准输出、错误和退出码。除三种耗时字段外逐字节比较标准输出。任一版失败或输出不同，脚本汇总后返回非零，包括旧回放与本分支不兼容和缺少私有客户端文件的情况。
 
+`check_offline.sh` 和 `check_proofs.sh` 还检查原生程序的标准错误。转译器找不到构造函数、特性、字段、方法或属性的反射元数据时，查询可能返回空列表。即使程序以 0 退出且标准输出相同，这类提示也会让检查失败。
+
 ## 生成配对
 
 在仓库根目录执行。配对器本身只依赖 C++20。

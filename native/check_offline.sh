@@ -7,8 +7,18 @@ ref=$root/exp/bin/Release/net10.0
 run=$(mktemp -d)
 trap 'if (( $? == 0 )); then rm -rf "$run"; else echo "检查失败，保留对照文件 $run" >&2; fi' EXIT
 
-isolated=(env -i PATH=/usr/bin:/bin HOME="$run" TMPDIR="$run")
-worker=("${isolated[@]}" "$bin/Experiment")
+# 元数据缺失时转译器会返回空列表，程序仍可能正常退出。
+isolated() {
+    local status=0
+    env -i PATH=/usr/bin:/bin HOME="$run" TMPDIR="$run" "$@" 2> "$run/native.err" || status=$?
+    cat "$run/native.err" >&2
+    if grep -qE '^no (constructors|custom attributes|fields|methods|properties):' "$run/native.err"; then
+        echo "原生程序缺少反射元数据 $1 $2" >&2
+        return 1
+    fi
+    return "$status"
+}
+worker=(isolated "$bin/Experiment")
 dotnet "$ref/Experiment.dll" v7-export-cards out="$run/cards.ref.json"
 "${worker[@]}" v7-export-cards out="$run/卡牌 📋.json"
 cmp "$run/cards.ref.json" "$run/卡牌 📋.json"
@@ -58,7 +68,7 @@ games=0
 for suite in classic modern death-knight-v1 offline-standard-pools-v1 standard-spike1 core-reprints core-2026 standard-batch-1; do
     args=(sim --suite "$suite" --seeds 0..0 --policy random --rng-trace "$suite.rng")
     (cd "$run/ref" && dotnet "$ref/HsSim.dll" "${args[@]}" > "$suite.jsonl")
-    (cd "$run/native" && "${isolated[@]}" "$bin/HsSim" "${args[@]}" > "$suite.jsonl")
+    (cd "$run/native" && isolated "$bin/HsSim" "${args[@]}" > "$suite.jsonl")
     test -s "$run/ref/$suite.jsonl"
     test -s "$run/ref/$suite.rng"
     cmp "$run/ref/$suite.rng" "$run/native/$suite.rng"
@@ -76,7 +86,7 @@ for variant in ref native; do
         if [[ "$variant" == ref ]]; then
             sim=(dotnet "$ref/HsSim.dll")
         else
-            sim=("${isolated[@]}" "$bin/HsSim")
+            sim=(isolated "$bin/HsSim")
         fi
         head -1 core-2026.jsonl > first.json
         "${sim[@]}" replay first.json --dump
@@ -103,9 +113,9 @@ fi
 echo f4b528f0ab868fd10125f925a1b29e96a9a53f5281f7b293ea4aedf3945ceebb > "$pool.sha256"
 echo "$(cat "$pool.sha256")  $pool" | sha256sum -c -
 # 这里只解析对照程序集中的 IL 字节，不执行其中的代码。
-"${isolated[@]}" "$bin/EngineProof" --il-calls "$root/fasterstone/tests/engine-proof/bin/Release/net10.0/EngineProof.dll"
+isolated "$bin/EngineProof" --il-calls "$root/fasterstone/tests/engine-proof/bin/Release/net10.0/EngineProof.dll"
 for suite in runtime shared-fixtures clone events hero-shield poisonous targeting achievement-history offline-pool-decisions snapshot-schema-ids rewind cross-class standard-sets; do
-    "${isolated[@]}" "$bin/EngineProof" "--$suite-only"
+    isolated "$bin/EngineProof" "--$suite-only"
 done
-"${isolated[@]}" "$bin/EngineProof" --decisions-only --full
-"${isolated[@]}" "$bin/EngineProof" --snapshot-only --full
+isolated "$bin/EngineProof" --decisions-only --full
+isolated "$bin/EngineProof" --snapshot-only --full
