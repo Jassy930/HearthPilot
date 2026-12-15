@@ -246,3 +246,36 @@ def test_offline_exit_excludes_validation_and_held_seeds_from_auxiliary_bc(tmp_p
     torch.save(saved, checkpoint)
     with patch.object(sys, "argv", [*argv, "--resume"]), pytest.raises(ValueError, match="Resume requires"):
         auto.main()
+
+
+@pytest.mark.parametrize("role", ["learner", "collector", "anchor", "self"])
+def test_offline_exit_multideck_roles(tmp_path, role):
+    folder = write_games(tmp_path / "games", .8).parent
+    base, deck = tmp_path / "base.pt", tmp_path / "deck.pt"
+    auto.save_checkpoint(base, tiny(5, 2), VOCAB)
+    auto.save_checkpoint(deck, tiny(5, 3, True, public_history="recent", action_head="query"), VOCAB)
+    learner = deck if role in ("learner", "self") else base
+    collector = deck if role == "collector" else base
+    source = ["--offline-dirs", str(folder)] if role == "self" else ["--offline-pairs", f"{folder}={collector}"]
+    out = tmp_path / "fit"
+    argv = ["train", "exit", "--device", "cpu", "--init", str(learner), "--out", str(out),
+            "--anchor", str(deck if role == "anchor" else learner), "--no-omniscient-critic",
+            "--update-epochs", "1", "--mask-hand-age", *source]
+    with patch("multideck.load_decks", return_value=DECKS) as load:
+        if role == "collector":
+            with patch.object(sys, "argv", [*argv, "--dry-run-target-kl"]):
+                auto.main()
+        if role == "learner":
+            for flag in ("--eot-hist-consist-coef", "--v-mono-weight"):
+                with patch.object(sys, "argv", [*argv, flag, ".1"]), pytest.raises(ValueError, match="Deck context"):
+                    auto.main()
+        argv += ["--save-every", "1"]
+        with patch.object(sys, "argv", argv):
+            auto.main()
+        assert set(load.call_args.args[0]) == {folder}
+        with patch.object(sys, "argv", [*argv, "--resume"]), patch.object(auto, "online_update", side_effect=AssertionError):
+            auto.main()
+    student, _ = auto.load_checkpoint(out / "final.pt", "cpu")
+    start, _ = auto.load_checkpoint(learner, "cpu")
+    assert student.config.use_deck_context == (learner == deck)
+    assert not torch.equal(start.pol_head2.weight, student.pol_head2.weight)

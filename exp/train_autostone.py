@@ -3340,6 +3340,22 @@ def train_exit_offline(args):
     if getattr(args, "expand_vocab_embeddings", None) is not None:
         extra_embs = json.loads(args.expand_vocab_embeddings.read_text(encoding="utf-8"))["embeddings"]
         model, vocab = expand_vocab_from_embeddings(model, base_vocab, extra_embs, init_policy, *prior_models.values())
+    anchor = init_policy
+    if not args.dry_run_target_kl and args.anchor_mode != "self" and args.anchor is not None:
+        anchor, anchor_vocab = load_checkpoint(args.anchor, args.device, mask_hand_age=model.config.mask_hand_age)
+        try:
+            anchor = align_reference_vocab(anchor, anchor_vocab, base_vocab)
+        except ValueError as error:
+            raise ValueError("Learner and anchor checkpoints must share their vocabulary") from error
+        anchor.eval().requires_grad_(False)
+        if extra_embs is not None:
+            expand_model_vocab(anchor, base_vocab, extra_embs, zero_new=True)
+    if any(net.config.use_deck_context for net in (model, anchor, *prior_models.values())):
+        from multideck import load_decks
+        directories = [directory for directory, _ in pairs]
+        if not args.dry_run_target_kl and model.config.use_deck_context and args.bc_aux_weight:
+            directories.extend(path if path.is_dir() else path.parent for path in args.bc_aux_dirs)
+        args.decks = load_decks(dict.fromkeys(directories), vocab)
     if args.dry_run_target_kl:
         sample = sample_offline_games(val_index or train_index, 500, args.seed)
         metrics = dry_run_target_kl(sample, prior_models, vocab, args, model.config)
@@ -3350,16 +3366,9 @@ def train_exit_offline(args):
         raise ValueError("No offline training games with Seed % 10 != 0")
     if args.omniscient_critic is True and model.priv_critic is None:
         raise ValueError("--omniscient-critic requires a checkpoint with the auxiliary head")
-    anchor = init_policy
-    if args.anchor_mode != "self" and args.anchor is not None:
-        anchor, anchor_vocab = load_checkpoint(args.anchor, args.device, mask_hand_age=model.config.mask_hand_age)
-        try:
-            anchor = align_reference_vocab(anchor, anchor_vocab, base_vocab)
-        except ValueError as error:
-            raise ValueError("Learner and anchor checkpoints must share their vocabulary") from error
-        anchor.eval().requires_grad_(False)
-        if extra_embs is not None:
-            expand_model_vocab(anchor, base_vocab, extra_embs, zero_new=True)
+    if model.config.use_deck_context and (args.eot_hist_consist_coef or args.v_mono_weight):
+        # 这两条旧路径按状态行重排原始历史，无法直接索引去重后的牌表或复用公开事件前缀。
+        raise ValueError("Deck context requires zero --eot-hist-consist-coef and --v-mono-weight")
     expert = load_online_expert(args, excluded=(row.seed for group in (val_index, holdout) for row in group))
     optimizer = online_optimizer(model, args.lr)
     rng = random.Random(args.seed)
