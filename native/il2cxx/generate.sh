@@ -18,7 +18,8 @@ dotnet build "$project" -c Release -p:PalVersion="$version"
 packages=$(dotnet msbuild "$project" -getProperty:NuGetPackageRoot)
 package=$packages/microsoft.netcore.app.runtime.nativeaot.linux-x64/$version
 cp "$package"/{LICENSE.TXT,THIRD-PARTY-NOTICES.TXT} "$out/pal/"
-cp "$package"/runtimes/linux-x64/native/{libSystem.Native,libSystem.Globalization.Native,libSystem.Security.Cryptography.Native.OpenSsl,libSystem.IO.Compression.Native,libaotminipal}.a "$out/pal/"
+cp "$package"/runtimes/linux-x64/native/{libSystem.Native,libSystem.Globalization.Native,libSystem.Security.Cryptography.Native.OpenSsl,libaotminipal}.a "$out/pal/"
+cp native/il2cxx/compression.cc "$out/pal/"
 cp native/il2cxx/{compile.sh,IL2CXX-LICENSE} "$out/"
 
 mkdir "$out/sources"

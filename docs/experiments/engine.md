@@ -200,7 +200,7 @@ bash native/il2cxx/check_clones.sh native/build/cpp
 
 ## 2026-12-15 · 生成输入和原生静态库
 
-**结论。** 先从 HsSim 和 Experiment 的链接参数中移除未使用的压缩库和 `-lz`。EngineProof 保留两项，整包继续带上五个静态库和原有许可。C# 仍是生成输入。采样程序的执行环境不增加 CLR、Python 或 jq。
+第一阶段从 HsSim 和 Experiment 的链接参数中移除未使用的压缩库和 `-lz`。第二阶段让 EngineProof 直接使用系统 zlib，整包保留其余四个静态库和原有许可。C# 仍是生成输入。采样程序的执行环境不增加 CLR、Python 或 jq。
 
 ### 替换 C# 的工作量
 
@@ -250,3 +250,13 @@ for name in HsSim Experiment EngineProof; do
     fi
 done
 ```
+
+### 让 EngineProof 直接使用系统 zlib
+
+13:51–13:58，在同一台 dt 用 nice 18 单核复核。基于 `e814e59`，沿用上面的固定编译器、运行时、IL2CXX 和 Recyclone 版本，不用模型、牌池、对战或客户端文件。原生基线的 `ZLibNative.ZStream` 由四个指针和两个 32 位长度组成。只有 EngineProof 导入压缩函数，七个入口覆盖 Deflate、Inflate 的初始化、流式处理、结束以及 Inflate 重置。原归档还导出了 CRC32，生成代码未引用该入口。
+
+[compression.cc](../../native/il2cxx/compression.cc) 按这一布局和调用约定把数据交给系统 zlib，构建时只编入 EngineProof。独立包不再携带 30,648 字节的 `libSystem.IO.Compression.Native.a`，保留 `LICENSE.TXT`、`THIRD-PARTY-NOTICES.TXT` 及其余四个归档。此项替换针对 Linux x86-64 和固定的 .NET 10 ABI，升级后需复查导入与布局。未测吞吐收益。
+
+1. 13:55:54 用 Clang 18.1.3 对同一份 C++ 探针分别链接原归档与新适配器，均链接系统 zlib。用初值 41、递推式 `x = x * 1664525 + 1013904223` 的无符号 32 位高字节生成 32,769 字节。窗口位数取 −15、15、31，级别取 0、1、6、9，按 79 字节输入、97 字节输出分块。逐项检查缓冲区指针，覆盖两轮解压、重置、破坏 gzip CRC 和非法窗口位数 7。各 20,711 次调用，返回码、剩余长度、错误信息、压缩及解压内容共 1,929,867 字节，`cmp` 一致。
+2. 13:55:54 普通版 `EngineProof --runtime-only` 退出 0，标准错误为空。新增检查以 `Random(41)` 生成 32,769 字节，分三个 gzip 成员连续写入，以 1,024 字节缓冲区读取并与原文核对。翻转末成员 CRC 的一位后要求抛出 `InvalidDataException`。
+3. 13:56:34–13:58:12，从固定上游重新导出转译器并应用补丁，四个已有警告、零错误。仅提取上述压缩测试和断言作为最小入口，2 个类型、6 个闭合 IL 方法、1 个泛型特化。使用新生成的 CMake、仅四个归档的 `pal` 目录、Clang 18、gold、`-O0` 和 Unity 批大小 28 构建。普通版与独立 C++ 均输出 `PASS gzip`，原生标准错误为空。整包转译与正式验收另行调度。
