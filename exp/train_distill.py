@@ -73,6 +73,8 @@ def run(args):
         model, saved_vocab = auto.load_checkpoint(args.evaluate, args.device)
         if saved_vocab != vocab:
             raise ValueError("Evaluation and collector vocabularies differ")
+        if getattr(args, "card_init", None):
+            options["card_init"] = args.card_init
         for key, expected in options.items():
             actual = getattr(model.config, key)
             if actual != expected:
@@ -87,7 +89,11 @@ def run(args):
         torch.manual_seed(args.seed)
         model = deepcopy(collector)
     else:
-        model = random_model(len(vocab) + 1, args.seed, args.student == "multideck", **options).to(args.device)
+        model = random_model(len(vocab) + 1, args.seed, args.student == "multideck", **options)
+        if args.card_init:
+            from card_semantics import initialize_cards
+            initialize_cards(model, vocab, args.card_init, args.seed)
+        model = model.to(args.device)
         if args.token_init:
             model.config = replace(model.config, token_init=args.token_init)
         # 初始位置向量的均方根约为属性投影的十倍。只改起点，不改变前向或优化器。
@@ -160,6 +166,8 @@ def run(args):
         saved = torch.load(resume, map_location="cpu", weights_only=True)
         if saved.get("settings") != settings or saved["vocab"] != vocab:
             raise ValueError("Resume requires the same student, collector, data, split and training budget")
+        if args.card_init and not torch.equal(saved["state_dict"]["sem_emb"], model.sem_emb.cpu()):
+            raise ValueError("Resume requires the same fixed public card vectors")
         model.load_state_dict(saved["state_dict"])
         optimizer.load_state_dict(saved["optimizer"])
         history = saved["history"]
@@ -242,6 +250,7 @@ def main():
     parser.add_argument("--token-init", choices=("attributes", "positions", "both"),
                         help="仅随机学生初始化。属性投影权重乘 4、位置向量乘 0.25，或两者同时使用。默认保持原样。")
     parser.add_argument("--action-head", choices=auto.ACTION_HEADS, help="学生动作头，默认 v3，评估时仅核对")
+    parser.add_argument("--card-init", choices=auto.CARD_INITS, help="随机码混合公开属性或英文词袋，评估时仅核对")
     parser.add_argument("--resource-encoder", choices=auto.RESOURCE_ENCODERS, help="剩余牌库编码，默认 mean，评估时仅核对")
     parser.add_argument("--public-history", choices=auto.PUBLIC_HISTORIES, help="公开历史消融，默认 counts，评估时仅核对")
     parser.add_argument("--aux-task", choices=distill_aux.TASKS, help="单项训练辅助任务，评估时仅核对")
@@ -272,6 +281,8 @@ def main():
         parser.error("Evaluation does not update or resume training")
     if args.token_init and (args.from_collector or args.evaluate):
         parser.error("--token-init requires a randomly initialized student")
+    if args.card_init and (args.from_collector or getattr(args, "init_v3", None) or args.aux_task == "opponent-privileged"):
+        parser.error("--card-init cannot use transferred weights or privileged supervision")
     if args.aux_weight is not None and not args.aux_task:
         parser.error("--aux-weight requires --aux-task")
     if (args.action_head or args.resource_encoder or args.public_history or args.aux_task) and (

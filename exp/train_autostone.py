@@ -44,6 +44,7 @@ HISTORY_MODES = ("full", "prev_turns", "none")
 ACTION_HEADS = ("v3", "flat", "hierarchical")
 RESOURCE_ENCODERS = ("mean", "set", "cross")
 PUBLIC_HISTORIES = ("counts", "public_counts", "recent", "turns", "decay")
+CARD_INITS = ("stats", "lexical")
 GLOBAL_DEAD_COUNTER_TAGS = ("TAG_394", "TAG_418")
 GLOBAL_DEAD_COUNTER_TAGS_V3 = (*GLOBAL_DEAD_COUNTER_TAGS, "GLOBAL_SPELLS_PLAYED", "GLOBAL_SPELL_SCHOOLS")
 EOT_DEAD_TURN_TAGS = ("TAG_406", "TAG_417", "TAG_368", "TAG_398", "TAG_821")
@@ -85,8 +86,14 @@ class AutoConfig:
     token_init: str | None = None
     aux_task: str | None = None
     aux_weight: float = .1
+    card_init: str | None = None
+    card_source: str | None = None
+    card_seed: int | None = None
 
     def __post_init__(self):
+        if self.card_init is not None and (self.card_init not in CARD_INITS or not self.card_source
+                                           or self.card_seed is None or self.aux_task == "opponent-privileged"):
+            raise ValueError("Card initialization needs public features, their source and seed")
         if self.aux_task is not None:
             from distill_aux import TASKS
             if not self.use_deck_context or self.aux_task not in TASKS:
@@ -132,6 +139,8 @@ class AutoConfig:
             fields["public_history"] = self.public_history
         if self.token_init:
             fields["token_init"] = self.token_init
+        if self.card_init:
+            fields.update(card_init=self.card_init, card_source=self.card_source, card_seed=self.card_seed)
         if self.aux_task:
             fields.update(aux_task=self.aux_task, aux_weight=self.aux_weight,
                           privileged_supervision=self.aux_task == "opponent-privileged")
@@ -784,6 +793,8 @@ def save_checkpoint(path, model, vocab, **extra):
         del config["public_history"]
     if model.config.token_init is None:
         del config["token_init"]
+    if model.config.card_init is None:
+        del config["card_init"], config["card_source"], config["card_seed"]
     if model.config.aux_task is None:
         del config["aux_task"], config["aux_weight"]
     if model.config.history_mode == "full":
