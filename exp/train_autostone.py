@@ -26,6 +26,7 @@ from torch import nn
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
+from action_heads import action_groups, split_duplicates
 from check_matchups import indexed_lines, offline_rollout_shards
 from deck_pool import read_holdout
 from eval_autostone import add_reply_search_options, nondefault_search_options, run_sharded_workers
@@ -40,6 +41,7 @@ END_TURN = 5
 HAND_AGE = slice(84, 89)
 ACTION_FLAGS = ("HasTarget", "TargetIsOwnHero", "TargetIsEnemyHero", "IsMinionPlayWithBoard")
 HISTORY_MODES = ("full", "prev_turns", "none")
+ACTION_HEADS = ("v3", "flat")
 GLOBAL_DEAD_COUNTER_TAGS = ("TAG_394", "TAG_418")
 GLOBAL_DEAD_COUNTER_TAGS_V3 = (*GLOBAL_DEAD_COUNTER_TAGS, "GLOBAL_SPELLS_PLAYED", "GLOBAL_SPELL_SCHOOLS")
 EOT_DEAD_TURN_TAGS = ("TAG_406", "TAG_417", "TAG_368", "TAG_398", "TAG_821")
@@ -75,8 +77,12 @@ class AutoConfig:
     eot_mask_version: int = 1
     use_deck_context: bool = False
     mask_hand_age: bool = False
+    action_head: str = "v3"
+    token_init: str | None = None
 
     def __post_init__(self):
+        if self.action_head not in ACTION_HEADS or (self.action_head != "v3" and not self.use_deck_context):
+            raise ValueError("Expected a supported action head and deck context for V4")
         if self.eot_mask_version not in (1, 2, 3):
             raise ValueError(f"Unsupported eot_mask_version: {self.eot_mask_version}")
         if self.eot_mask_version in (2, 3) and not self.mask_eot_dead_features:
@@ -98,6 +104,14 @@ class AutoConfig:
         widths = (108, 20, 0, 6, 12) if self.arch_version < 3 else (128, 44, 6, 6, 16)
         if (self.dense_dim, self.tok_attr_dim, self.max_comp, self.event_delta_dim, self.ev_type_vocab) != widths:
             raise ValueError(f"Feature widths must match AutoStone architecture {self.arch_version}")
+
+    def variants(self):
+        fields = {}
+        if self.action_head != "v3":
+            fields["action_head"] = self.action_head
+        if self.token_init:
+            fields["token_init"] = self.token_init
+        return fields
 
 
 def model_config(settings):
@@ -323,6 +337,11 @@ class AutoStoneNet(nn.Module):
             self.deck_role = nn.Embedding(4, e, padding_idx=0)
             self.deck_count = nn.Linear(1, e)
             self.event_counts = nn.Linear(2 * c.ev_type_vocab, d)
+        if c.action_head != "v3":
+            # 隔离新增模块的 CPU 随机流，保留 C 随后生成的随机语义表和训练随机状态。
+            with torch.random.fork_rng(devices=[]):
+                torch.random.default_generator.manual_seed(torch.initial_seed() ^ 0xD2)
+                self.pol_interaction = nn.Linear(3 * d, c.policy_hidden, bias=False)
 
     def predict_clock(self, state_rep):
         if self.clock_head is None:
@@ -487,12 +506,18 @@ class AutoStoneNet(nn.Module):
 
             feature = torch.cat((F.one_hot(kind, 12), pos.unsqueeze(-1) / 7.0,
                                  choice.unsqueeze(-1) / 3.0, batch["act_flags"]), dim=-1)
-            action = self.pol_act(torch.cat((feature.to(state.dtype), pointer(src, src_id),
-                                             pointer(tgt, tgt_id)), dim=-1)).relu()
+            source, target = pointer(src, src_id), pointer(tgt, tgt_id)
+            action = self.pol_act(torch.cat((feature.to(state.dtype), source, target), dim=-1))
             plan_summary = state[:, -n_plan:].mean(1) if n_plan else cls
+            if self.config.action_head != "v3":
+                interactions = torch.cat((source * target, source * cls[:, None], target * plan_summary[:, None]), -1)
+                action = action + self.pol_interaction(interactions)
             context = torch.cat((cls, plan_summary), dim=-1).unsqueeze(1).expand(-1, action.shape[1], -1)
-            action_context = self.pol_head1(torch.cat((context, action), dim=-1)).relu()
+            action_context = self.pol_head1(torch.cat((context, action.relu()), dim=-1)).relu()
             logits = self.pol_head2(action_context).squeeze(-1)
+            if self.config.action_head != "v3":
+                groups = action_groups(batch["act_info"], self._map_unknown_card_ids(batch["act_ids"]), batch["act_flags"])
+                logits = split_duplicates(logits, groups, batch["act_mask"])
             output["policy_logits"] = logits.float().masked_fill(~batch["act_mask"], -torch.inf)
             if return_aux and self.delta_head is not None:
                 output["pred_delta6"] = self.delta_head(action_context).float()
@@ -643,6 +668,10 @@ def save_checkpoint(path, model, vocab, **extra):
         del config["use_deck_context"]
     if not model.config.mask_hand_age:
         del config["mask_hand_age"]
+    if model.config.action_head == "v3":
+        del config["action_head"]
+    if model.config.token_init is None:
+        del config["token_init"]
     if model.config.history_mode == "full":
         del config["history_mode"]
     if model.unknown_card_id_start is not None:
@@ -663,7 +692,7 @@ def load_checkpoint(path, device, *, attach_delta_head=False, delta_arch=None, m
     vocab = checkpoint["vocab"]
     if sorted(vocab.values()) != list(range(1, len(vocab) + 1)):
         raise ValueError("AutoStone vocabulary must use consecutive positive IDs")
-    config = model_config({"arch_version": 1, **checkpoint["config"]})
+    config = model_config({"arch_version": 1, "token_init": checkpoint.get("token_init"), **checkpoint["config"]})
     if mask_hand_age:
         config = replace(config, mask_hand_age=True)
     if history_mode is not None:
@@ -2505,7 +2534,7 @@ def train_value_ft(args):
                 parameter.requires_grad_(False)
     elif args.freeze_policy_delta:
         for name, parameter in model.named_parameters():
-            if name.startswith(("pol_act.", "pol_head1.", "pol_head2.",
+            if name.startswith(("pol_act.", "pol_head1.", "pol_head2.", "pol_interaction.",
                                 "delta_head.", "delta_adv_head.", "delta_xattn.")):
                 parameter.requires_grad_(False)
     privileged = model.priv_critic is not None and args.omniscient_critic is not False

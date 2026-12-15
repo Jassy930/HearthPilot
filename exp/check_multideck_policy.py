@@ -130,10 +130,12 @@ def check(checkpoint, policy, rollout, out, device, port, mask_hand_age=False):
     assert cfg.use_deck_context and info["use_deck_context"] and info["history_mode"] == "none"
     assert info["vocab"] == vocab
     assert info.get("mask_hand_age", False) == cfg.mask_hand_age
+    assert info.get("action_head", "v3") == cfg.action_head and info.get("token_init") == cfg.token_init
     assert extra["preprocess"].split()[1] == b"deck_v1"
     if port:
         remote = control_rpc(port, "vocab", slot=0)
         assert remote["use_deck_context"] and remote["vocab"] == vocab
+        assert remote.get("action_head", "v3") == cfg.action_head and remote.get("token_init") == cfg.token_init
     games = list(islice(auto.read_games([rollout]), 4))
     args = SimpleNamespace(in_turn_vf_weight=.25, turn0_weight=1.5, decks=load_decks([rollout.parent], vocab))
     out.mkdir(parents=True, exist_ok=True)
