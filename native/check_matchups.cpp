@@ -25,9 +25,15 @@ static void features(element values, size_t width) {
     for (element x : xs) require(x.is_number(), "Invalid feature");
 }
 
-static void counts(element cards) {
-    for (element c : cards.get_array())
+static void public_card(element id) {
+    require(id.get_string().value() != "JAIL_EVENT_100t", "Watfin answer in model input");
+}
+
+static void counts(element cards, bool privileged = false) {
+    for (element c : cards.get_array()) {
         require(c["Id"].is_string() && c["Count"].get_uint64().value() > 0, "Invalid card counts");
+        if (!privileged) public_card(c["Id"]);
+    }
 }
 
 // AutoOpening 没有游标，私有辅助标签只随正式采样的决策保存。
@@ -41,6 +47,8 @@ static void training(element game) {
             require(e["Turn"].is_int64() && e["TurnStep"].is_int64() && e["EventType"].is_uint64() &&
                     e["IsOwn"].is_bool() && e["TargetSide"].is_int64() &&
                     e["SourceCardId"].is_string() && e["TargetCardId"].is_string(), "Invalid event");
+            public_card(e["SourceCardId"]);
+            public_card(e["TargetCardId"]);
             features(e["Delta6"], 6);
         }
     }
@@ -68,6 +76,7 @@ static void training(element game) {
                 features(t["Attrs"], 44);
                 auto zone = t["Zone"].get_uint64().value();
                 string_view id = t["CardId"].get_string().value();
+                public_card(t["CardId"]);
                 if (id == "MEND_046t" || id == "TIME_704t" || id == "BE_055t" || id == "EDR_454t" || id == "EDR_259e1") {
                     auto attrs = t["Attrs"].get_array().value();
                     auto zero = [&](size_t i) { return attrs.at(i).get_double().value() == 0; };
@@ -95,7 +104,7 @@ static void training(element game) {
                 if (!ids.error() || !roles.error()) {
                     auto cards = ids.get_array().value(), kinds = roles.get_array().value();
                     require(cards.size() == kinds.size() && cards.size() <= 6, "Invalid component counts");
-                    for (element id : cards) require(id.is_string(), "Invalid component card");
+                    for (element id : cards) public_card(id);
                     for (element role : kinds) {
                         require(role.is_uint64(), "Invalid component role");
                         if (zone == 5 || zone == 7)
@@ -110,7 +119,7 @@ static void training(element game) {
             if (name != "Steps") continue;
             require(sample["OldLogProb"].is_number() && sample["OldValueProb"].is_number(), "Missing policy estimates");
             for (element id : sample["OppHandIds"].get_array()) require(id.is_string(), "Invalid private card");
-            counts(sample["OppDeckCounts"]);
+            counts(sample["OppDeckCounts"], true);
             for (element a : sample["Actions"].get_array()) {
                 for (auto key : {"SourceTokenIdx", "TargetTokenIdx"}) {
                     auto idx = a[key].get_int64().value();
@@ -120,6 +129,8 @@ static void training(element game) {
                         a["SourceCardId"].is_string() && a["TargetCardId"].is_string() && a["HasTarget"].is_bool() &&
                         a["TargetIsOwnHero"].is_bool() && a["TargetIsEnemyHero"].is_bool() &&
                         a["IsMinionPlayWithBoard"].is_bool(), "Invalid action features");
+                public_card(a["SourceCardId"]);
+                public_card(a["TargetCardId"]);
             }
         }
         if (name == "Turn0Samples") require(samples.size() == 2 && seats == 3, "Missing opening seat");

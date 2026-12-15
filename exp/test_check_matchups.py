@@ -134,6 +134,37 @@ class CheckMatchups(unittest.TestCase):
                     if error:
                         self.assertIn(error.encode(), result.stderr)
 
+    def test_watfin_only_in_privileged_labels(self):
+        binary = Path(__file__).resolve().parents[1] / "native/build/check_matchups"
+        with tempfile.TemporaryDirectory() as tmp:
+            plan, shard = Path(tmp) / "plan.json", Path(tmp) / "rollout-0.jsonl"
+            plan.write_text(json.dumps(self.plan))
+            answer = "JAIL_EVENT_100t"
+            for field in ("labels", "CardId", "CompIds", "OwnDeck", "OppPlayed", "action", "history"):
+                games = self.games_with_history()
+                step = games[0]["Steps"][0]
+                step["OppHandIds"] = [answer]
+                step["OppDeckCounts"] = [dict(Id=answer, Count=1)]
+                if field in ("OwnDeck", "OppPlayed"):
+                    step["State"][field] = step["OppDeckCounts"]
+                elif field in ("CardId", "CompIds"):
+                    step["State"]["Tokens"][0][field] = answer if field == "CardId" else [answer]
+                elif field == "action":
+                    step["Actions"][1]["TargetCardId"] = answer
+                elif field == "history":
+                    games[0]["EventsSeat2"][1]["SourceCardId"] = answer
+                if field == "labels":
+                    check(self.plan, map(json.dumps, games), 1, audit=Counter())
+                else:
+                    with self.assertRaisesRegex(ValueError, "Watfin"):
+                        check(self.plan, map(json.dumps, games), 1, audit=Counter())
+                if binary.exists():
+                    shard.write_text("\n".join(map(json.dumps, games)))
+                    result = subprocess.run([binary, plan, "--training", shard], capture_output=True)
+                    self.assertEqual(result.returncode == 0, field == "labels", result.stderr)
+                    if field != "labels":
+                        self.assertIn(b"Watfin", result.stderr)
+
     def test_native_training(self):
         binary = Path(__file__).resolve().parents[1] / "native/build/check_matchups"
         if not binary.exists():

@@ -7,9 +7,14 @@ import math
 from pathlib import Path
 
 
+WATFIN_ANSWER = "JAIL_EVENT_100t"
+
+
 def _check_bindings(tokens):
     for token in tokens:
         zone, card, attrs = token["Zone"], token["CardId"], token["Attrs"]
+        if card == WATFIN_ANSWER or WATFIN_ANSWER in token.get("CompIds", ()):
+            raise ValueError("Watfin answer in model input")
         if zone in (5, 7) and 5 in token.get("CompRoles", ()):
             raise ValueError("Private stored spell on opponent")
         if card in ("MEND_046t", "TIME_704t", "BE_055t", "EDR_454t", "EDR_259e1"):
@@ -33,6 +38,8 @@ def _training_history(game, stats):
         stats["events"] += len(history)
         previous = 0
         for i, event in enumerate(history):
+            if WATFIN_ANSWER in (event["SourceCardId"], event["TargetCardId"]):
+                raise ValueError("Watfin answer in model input")
             turn, kind = event["Turn"], event["EventType"]
             where = (game["Seed"], game["Seat"], seat, i)
             if not previous <= turn <= game["Turns"] or not 1 <= kind <= 13:
@@ -50,6 +57,8 @@ def _training_history(game, stats):
             if sample["State"]["Dense128"][84:89] != [0] * 5:
                 raise ValueError(f"Unmasked hand age in {field} for seed {game['Seed']}")
             _check_bindings(sample["State"]["Tokens"])
+            if any(c["Id"] == WATFIN_ANSWER for c in chain(sample["State"]["OwnDeck"], sample["State"]["OppPlayed"])):
+                raise ValueError("Watfin answer in model input")
             if field == "Turn0Samples":
                 continue
             history = game[f"EventsSeat{seat}"]
@@ -57,6 +66,8 @@ def _training_history(game, stats):
             if not 0 <= i <= len(history) or (i and history[i-1]["Turn"] > sample["Turn"]):
                 raise ValueError(f"Invalid or future history prefix for seed {game['Seed']}")
             if field == "Steps":
+                if any(WATFIN_ANSWER in (a["SourceCardId"], a["TargetCardId"]) for a in sample["Actions"]):
+                    raise ValueError("Watfin answer in model input")
                 # 第 i 条是接下来执行的动作，推理最多只能取 [0, i)。
                 if (i == len(history) or not history[i]["IsOwn"] or history[i]["Turn"] != sample["Turn"]
                         or history[i]["EventType"] != sample["Actions"][sample["ChosenIdx"]]["ActionType"] + 1):
