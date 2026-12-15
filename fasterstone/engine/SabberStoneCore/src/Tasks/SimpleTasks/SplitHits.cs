@@ -8,7 +8,7 @@ namespace SabberStoneCore.Tasks.SimpleTasks
     {
         public static ISimpleTask Inline(int amount, ISimpleTask hit, bool deathProcessing, bool spellDmg = false) =>
             new CustomTask((game, controller, source, target, stack) =>
-                Inline(game, controller, source, spellDmg ? amount + SabberStoneCore.Actions.SpellDamageRules.Bonus(source as SabberStoneCore.Model.Entities.IPlayable) : amount,
+                Inline(game, controller, source, spellDmg ? Actions.SpellDamageRules.Amount((IPlayable)source, amount) : amount,
                     hit, deathProcessing, target));
 
         public static void Inline(Game game, Controller controller, IEntity source, int amount, ISimpleTask hit,
