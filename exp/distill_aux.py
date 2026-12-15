@@ -13,7 +13,7 @@ from deck_pool import read_plans
 
 
 SCALARS = {"horizon": ("win_1", "win_2", "win_3", "survival_1", "survival_2", "survival_3")}
-TASKS = ("opponent-public", "opponent-privileged", *SCALARS)
+TASKS = ("opponent-public", "opponent-privileged", *SCALARS, "resources")
 
 
 def card_columns(vocab):
@@ -30,7 +30,7 @@ def card_columns(vocab):
 def label_args(args, task, vocab):
     batch_args = copy(args)
     batch_args.training_aux = task
-    if task in SCALARS:
+    if task in SCALARS or task == "resources":
         return batch_args
     batch_args.columns = card_columns(vocab)
     if task == "opponent-privileged":
@@ -51,10 +51,54 @@ def horizon_labels(game, rows):
     return values
 
 
+def playable_cards(state):
+    """采样候选中有可打来源的起始牌，含来源上明确挂载的模块和组装部件。"""
+    available, attached = set(), set()
+    for action, ids in zip(state["act_info"], state["act_ids"]):
+        if action[0] != 0:
+            continue
+        src = action[1] - 1
+        if not 0 <= src < len(state["tok_ids"]) or state["tok_zone"][src] != 3:
+            return None
+        card = state["tok_ids"][src]
+        if not card or (ids[0] and ids[0] != card):
+            return None
+        available.add(card)
+        attached.update((card, child) for child, role in zip(state["tok_comp_ids"][src], state["tok_comp_roles"][src])
+                        if role in (1, 2) and child)
+    return [int(card in available or (role == 3 and (owner, card) in attached))
+            for card, _, owner, role in state["start_cards"]]
+
+
+def resource_labels(rows):
+    """本人下一次新回合首个常规决策。选择界面没有结束回合动作，不能当作无牌可打。"""
+    width = max((len(row[0]["start_cards"]) for row in rows), default=0)
+    targets = np.full((len(rows), width), -1, dtype=np.int8)
+    first = {1: {}, 2: {}}
+    for row in rows:
+        state, seat, cursor = row[:3]
+        turn, kind = row[7], row[9]
+        if kind == 0 and turn not in first[seat] and any(a[0] == 5 for a in state["act_info"]):
+            first[seat][turn] = cursor, playable_cards(state)
+    for i, row in enumerate(rows):
+        seat, cursor, turn, kind = row[1], row[2], row[7], row[9]
+        # EOT 已切换回合，可遇到同座位的额外回合。开局样本没有事件游标。
+        start = 1 if kind == 2 else turn + (kind == 0)
+        for future, (end, cards) in first[seat].items():
+            if future < start:
+                continue
+            if cards is not None and (kind == 2 or end > cursor):
+                targets[i, :len(cards)] = cards
+            break
+    return targets
+
+
 def labels(game, rows, args):
     """-1 表示未知或排除，0/1 表示指定事件未发生/已发生。"""
     if args.training_aux == "horizon":
         return horizon_labels(game, rows)
+    if args.training_aux == "resources":
+        return resource_labels(rows)
     columns = args.columns
     targets = np.full((len(rows), len(columns)), -1, dtype=np.int8)
     private = args.training_aux == "opponent-privileged"
@@ -91,9 +135,11 @@ def labels(game, rows, args):
 def make_head(config):
     if config.aux_task == "horizon":
         return nn.Sequential(nn.LayerNorm(2 * config.d_model), nn.Linear(2 * config.d_model, 7))
-    head = nn.Sequential(nn.LayerNorm(2 * config.d_model), nn.Linear(2 * config.d_model, config.emb_dim + 1))
+    resources = config.aux_task == "resources"
+    width = config.d_model if resources else config.emb_dim
+    head = nn.Sequential(nn.LayerNorm(2 * config.d_model), nn.Linear(2 * config.d_model, width + 1))
     # 每局只有少数正例，最后一维是所有候选共享的可学习截距。
-    nn.init.constant_(head[-1].bias[-1:], -5.)
+    nn.init.constant_(head[-1].bias[-1:], -2.5 if resources else -5.)
     return head
 
 
@@ -109,12 +155,16 @@ def horizon_logits(scores):
             - values.masked_fill(positive, -torch.inf).logsumexp(-1))
 
 
-def logits(model, state_rep, args):
-    query = model.aux_head(state_rep)
+def logits(model, output, args):
+    query = model.aux_head(output["state_rep"])
     if model.config.aux_task == "horizon":
         return horizon_logits(query)
+    if model.config.aux_task == "resources":
+        keys = output["start_rep"].detach()
+        scores = torch.bmm(keys, query[:, :-1, None]).squeeze(-1)
+        return (scores / keys.size(-1) ** .5 + query[:, -1:]).float()
     with torch.no_grad():
-        ids = torch.tensor(list(args.columns), device=state_rep.device)
+        ids = torch.tensor(list(args.columns), device=query.device)
         keys = model.embed_card(ids)
     return (F.linear(query[:, :-1], keys) / keys.size(1) ** .5 + query[:, -1:]).float()
 
@@ -122,7 +172,7 @@ def logits(model, state_rep, args):
 def loss(prediction, labels, task):
     valid = labels >= 0
     bce = F.binary_cross_entropy_with_logits(prediction, labels.clamp_min(0).float(), reduction="none")
-    if task in SCALARS:
+    if task in SCALARS or task == "resources":
         return (bce * valid).sum() / valid.sum().clamp_min(1)
     # 按一副约 30 张的牌表缩放整行，不改变正负样本相对权重。
     count = valid.any(dim=1).sum()

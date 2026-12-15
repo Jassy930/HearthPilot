@@ -48,6 +48,8 @@ def evaluate(model, vocab, entries, args):
     labels = distill_aux.label_args(args, task, vocab)
     names = distill_aux.SCALARS.get(task)
     scores = {name: Calibration(args.device) for name in names or ("all_cards", "top_card")}
+    roles = ("main", "companion", "sideboard") if task == "resources" else ()
+    scores.update({name: Calibration(args.device) for name in roles})
     for group in auto.batches(entries, args.batch_games):
         inputs, targets = auto.trajectory_batch(auto.load_indexed_games(group), vocab, args.device,
                                                 labels, config=model.config)
@@ -56,8 +58,8 @@ def evaluate(model, vocab, entries, args):
         if not targets["aux_rows"]:
             continue
         with auto.autocast(args):
-            rep = model(inputs[0], return_rep=True)["state_rep"]
-            logits = distill_aux.logits(model, rep, labels)
+            output = model(inputs[0], return_rep=True)
+            logits = distill_aux.logits(model, output, labels)
         y = targets["aux_labels"]
         if names:
             for i, name in enumerate(names):
@@ -66,8 +68,12 @@ def evaluate(model, vocab, entries, args):
             scores["all_cards"].add(logits, y)
             top = logits.masked_fill(y < 0, -torch.inf).argmax(1, keepdim=True)
             scores["top_card"].add(logits.gather(1, top), y.gather(1, top))
+            if roles:
+                role = inputs[0]["start_cards"][inputs[0]["start_rows"], :, 3]
+                for i, name in enumerate(roles, 1):
+                    scores[name].add(logits, y.masked_fill(role != i, -1))
     metrics = {name: score.metrics() for name, score in scores.items()}
-    if not names:
+    if not names and not roles:
         metrics["candidates"] = len(labels.columns)
     return dict(**model.config.variants(), games=len(entries), states=states, labeled=labeled, **metrics)
 
