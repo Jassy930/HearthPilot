@@ -29,12 +29,35 @@ SIZES = (1, 8, 32, 128, 256)
 PUBLIC_EVENTS = (1, 2, 3, 4, 6, 7, 9, 13)
 
 
-def samples(path):
+def training_games(path, index):
+    import torch
+    from distill_data import file_stamp
+    from train_autostone import OfflineGame, load_indexed_games
+
+    data = torch.load(index, map_location="cpu", weights_only=True)
+    files = data["source"]["files"]
+    stamp = file_stamp(path)
+    if file_stamp(path.parent / "plan.json") not in files or stamp not in files:
+        raise ValueError("分片或排表与训练索引不符")
+    shard = files.index(stamp)
+    held = set(data["source"]["held"])
+    for i, offset, seed in data["splits"][0]:
+        if i != shard:
+            continue
+        if seed in held or seed % 10 == 0:
+            raise ValueError(f"训练索引含验证或留出种子 {seed}")
+        game, = load_indexed_games([OfflineGame(path, offset, seed, None)])
+        if game["Seed"] != seed:
+            raise ValueError(f"训练偏移与种子不符 {offset}")
+        yield game
+
+
+def samples(path, index=None):
     plan = read_plan(path.parent / "plan.json", {})
     pools = {"Steps": [], "EotSamples": []}
     seen = {}
-    for line in read_shard(path):
-        game = json.loads(line)
+    games = training_games(path, index) if index else map(json.loads, read_shard(path))
+    for game in games:
         key = seed, seat = game["Seed"], game["Seat"]
         if (seat not in (1, 2) or key in seen or game.get("Error") or game["GroupId"] != 0
                 or plan.get(seed) != (game["Primary"], game["Opponent"])):
@@ -336,6 +359,7 @@ def main():
     parser.add_argument("server", type=Path)
     parser.add_argument("rollout", type=Path)
     parser.add_argument("models", nargs="+", metavar="模型名=policy.pt")
+    parser.add_argument("--data-index", type=Path, help="按索引只取训练局，避免验证和构筑留出参与计时或批量差异分析")
     parser.add_argument("--reference", type=Path, help="使用同一导出包的对照服务，按模型串行启动")
     parser.add_argument("--batch-drift", action="store_true", help="计时后复核相同样本在不同批量下的数值和首选差异")
     parser.add_argument("--warmup", type=int, default=6)
@@ -346,10 +370,10 @@ def main():
     env = os.environ.copy()
     # 只有子进程中的原生服务使用 GPU。Python 只准备公开输入和测量本机往返。
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
-    pools, games = samples(args.rollout)
+    pools, games = samples(args.rollout, args.data_index)
     old = sum(any(s["State"]["Dense128"][84:89]) for rows in pools.values() for s, _, _ in rows)
     source = dict(shard=args.rollout.name, games=games, source_age_nonzero=old, mask_hand_age=True,
-                  warmup=args.warmup, repeat=args.repeat)
+                  training_only=args.data_index is not None, warmup=args.warmup, repeat=args.repeat)
     models = {}
     for spec in args.models:
         name, sep, policy = spec.partition("=")

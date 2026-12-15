@@ -44,6 +44,33 @@ def test_visible_inputs(monkeypatch, tmp_path):
         bench.samples(tmp_path / "shard")
 
 
+def test_service_timing_reads_only_training_offsets(tmp_path, monkeypatch):
+    from distill_data import file_stamp
+
+    monkeypatch.setattr(bench, "SIZES", (1,))
+    monkeypatch.setattr(bench, "read_plan", lambda *_: {s: ("P", "O") for s in (10, 11, 12)})
+    plan, shard, path = (tmp_path / name for name in ("plan.json", "rollout-0.jsonl", "data.pt"))
+    plan.write_text("{}")
+    # 两个非训练偏移不能交给服务，也不应当尝试解析。
+    shard.write_bytes(b"validation\nheld\n" + json.dumps(sample() | {"Seed": 12}).encode() + b"\n")
+    offset = len(b"validation\nheld\n")
+    source = dict(files=[file_stamp(shard), file_stamp(plan)], held=[11])
+    train = [(0, offset, 12)]
+    index = dict(source=source, splits=[train, [(0, 0, 10)], [(0, 11, 11)]])
+    torch.save(index, path)
+    assert bench.samples(shard, path)[1] == [(12, 1)]
+    for changed in (10, 11, 13):
+        train[0] = (0, offset, changed)
+        torch.save(index, path)
+        with pytest.raises(ValueError, match="训练"):
+            bench.samples(shard, path)
+    train[0] = (0, offset, 12)
+    torch.save(index, path)
+    plan.write_text("changed")
+    with pytest.raises(ValueError, match="排表"):
+        bench.samples(shard, path)
+
+
 def test_branch_and_value():
     g = sample()
     rows = [(g["Steps"][0], "O", g["EventsSeat2"][:2])] * 8
