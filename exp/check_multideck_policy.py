@@ -141,6 +141,7 @@ def check(checkpoint, policy, rollout, out, device, port, mask_hand_age=False):
     assert info["vocab"] == vocab
     assert info.get("mask_hand_age", False) == cfg.mask_hand_age
     assert info.get("action_head", "v3") == cfg.action_head and info.get("token_init") == cfg.token_init
+    assert info.get("combat_bias", False) == cfg.combat_bias, "Policy combat_bias mismatch"
     assert info.get("resource_encoder", "mean") == cfg.resource_encoder
     assert info.get("aux_task") == cfg.aux_task
     assert info.get("card_init") == cfg.card_init
@@ -150,6 +151,7 @@ def check(checkpoint, policy, rollout, out, device, port, mask_hand_age=False):
         remote = control_rpc(port, "vocab", slot=0)
         assert remote["use_deck_context"] and remote["vocab"] == vocab
         assert remote.get("action_head", "v3") == cfg.action_head and remote.get("token_init") == cfg.token_init
+        assert remote.get("combat_bias", False) == cfg.combat_bias, "Server combat_bias mismatch"
         assert remote.get("resource_encoder", "mean") == cfg.resource_encoder
         assert remote.get("public_history", "counts") == cfg.public_history
         assert remote["history_mode"] == info["history_mode"]

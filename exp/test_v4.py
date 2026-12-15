@@ -6,8 +6,8 @@ from unittest.mock import patch
 import pytest
 import torch
 
-from action_heads import action_groups, joint_log_probs
-from export_native_policy import export
+from action_heads import action_groups, combat_features, joint_log_probs
+from export_native_policy import export, prepared_inputs
 from test_distill_resume import tiny
 from test_train_distill import VOCAB, game
 import train_autostone as auto
@@ -15,6 +15,7 @@ import train_distill as distill
 
 
 VARIANTS = [dict(action_head="flat"), dict(action_head="hierarchical"),
+            dict(action_head="flat", public_history="public_counts", combat_bias=True),
             dict(resource_encoder="set"), dict(resource_encoder="cross"),
             *(dict(public_history=mode) for mode in ("public_counts", "recent", "turns", "decay"))]
 DECKS = {"mine": ((1, 1, 0, 1), (2, 2, 0, 1))}
@@ -59,6 +60,65 @@ def action_game():
     step["SearchQ"] = [0.] * 6
     step["SearchVisits"] = [1] * 6
     return g
+
+
+def combat_game():
+    g = game()
+    step = g["Steps"][0]
+    step["State"]["Tokens"] = [dict(CardId="a", Zone=4, Slot=0, Attrs=[.3, .4]),
+                               dict(CardId="b", Zone=5, Slot=0, Attrs=[.3, .3])]
+    step["Actions"][0].update(ActionType=1, TargetTokenIdx=2, HasTarget=True)
+    return g
+
+
+def test_combat_bias_uses_visible_pointers_only_and_preserves_flat_mask():
+    with pytest.raises(ValueError, match="flat"):
+        tiny(5, 42, True, action_head="hierarchical", combat_bias=True)
+    base = tiny(5, 42, True, action_head="flat").eval()
+    model = tiny(5, 42, True, action_head="flat", combat_bias=True).eval()
+    inputs = inputs_for(combat_game(), model.config)
+    x = inputs[0]
+    expected = base(x)
+    torch.testing.assert_close(model.forward_game_trajectory(*inputs), expected, atol=0, rtol=0)
+    bits = combat_features(x)
+    assert bits[0, 0].nonzero().flatten().tolist() == [0, 2, 5, 6, 9]
+    assert not bits[0, 1].any()
+    with torch.no_grad():
+        model.combat_bias[6] = 1
+    out = model(x)
+    assert torch.equal(out["value_logit"], expected["value_logit"])
+    logits = out["policy_logits"]
+    assert logits[0, 0] == expected["policy_logits"][0, 0] + 1
+    assert logits[0, 1] == expected["policy_logits"][0, 1] and logits[1].isneginf().all()
+    logits[0, 0].backward()
+    assert torch.equal(model.combat_bias.grad, bits[0, 0].float())
+    for k in ("act_info", "act_ids", "act_mask", "act_flags"):
+        x[k] = x[k][:, [1, 0, 0, 0]]
+    x["act_mask"][0, -1] = False
+    duplicate = model(x)["policy_logits"][0]
+    assert duplicate[-1].isneginf() and duplicate[1] == duplicate[2]
+    torch.testing.assert_close(duplicate[1:3].logsumexp(0), logits[0, 0])
+    x["act_info"][0, 1:, 2] = torch.tensor([-1, 0, 3])
+    assert not combat_features(x).any()
+    x["act_info"][0, 1:, 2] = 2
+    x["tok_attrs"][0, 1, 3] = 1
+    assert not combat_features(x)[0, 1, 2]
+    x["tok_attrs"][0, 1, 3] = 0
+    x["tok_attrs"][0, 1, 19] = 1
+    x["tok_attrs"][0, :, 8] = 1
+    bits = combat_features(x)[0, 1]
+    assert not bits[2] and bits[14:].all()
+    x["tok_mask"][0, 1] = False
+    assert not combat_features(x).any()
+    x["tok_mask"][0, 1] = True
+    empty = {k: v[:, :0] if k.startswith("tok_") else v for k, v in x.items()}
+    assert not combat_features(empty).any()
+    x["tok_zone"][0] = torch.tensor([1, 2])
+    x["act_info"][0, 1:, 0] = 2
+    x["tok_attrs"][0, 0, 3] = .5
+    assert combat_features(x)[0, 1].nonzero().flatten().tolist() == [1, 13]
+    x["tok_attrs"][0, 0, 3] = .6
+    assert combat_features(x)[0, 1].nonzero().flatten().tolist() == [1, 12, 13]
 
 
 def test_action_group_keys_are_exact_for_wire_fields():
@@ -178,7 +238,8 @@ def test_evaluation_checks_requested_variant_before_loading_data(tmp_path, capsy
     checkpoint = tmp_path / "model.pt"
     auto.save_checkpoint(checkpoint, model, VOCAB)
     args = SimpleNamespace(collector=checkpoint, evaluate=checkpoint, device="cpu")
-    for key, other in (("action_head", "hierarchical"), ("resource_encoder", "mean"), ("public_history", "turns")):
+    for key, other in (("action_head", "hierarchical"), ("resource_encoder", "mean"), ("public_history", "turns"),
+                       ("combat_bias", True)):
         with pytest.raises(ValueError, match=key):
             distill.run(SimpleNamespace(**vars(args), **{key: other}))
     shard = tmp_path / "rollout-0.jsonl"
@@ -197,8 +258,14 @@ def test_training_resume_self_update_and_native_export(tmp_path, variant):
     collector = tmp_path / "collector.pt"
     auto.save_checkpoint(collector, tiny(5, 33, True, **variant), VOCAB)
     shard = tmp_path / "rollout-0.jsonl"
-    shard.write_text("".join(json.dumps(dict(game(), Seed=i)) + "\n" for i in (1, 2, 10)))
-    flags = [x for key, val in variant.items() for x in ("--" + key.replace("_", "-"), val)]
+    combat = variant.get("combat_bias", False)
+    sample = combat_game if combat else game
+    shard.write_text("".join(json.dumps(dict(sample(), Seed=i)) + "\n" for i in (1, 2, 10)))
+    flags = []
+    for key, val in variant.items():
+        flags.append("--" + key.replace("_", "-"))
+        if val is not True:
+            flags.append(val)
 
     def fit(name, *extra):
         argv = ["train_distill.py", "--collector", str(collector), "--student", "multideck",
@@ -211,7 +278,7 @@ def test_training_resume_self_update_and_native_export(tmp_path, variant):
 
     fit("part", *flags, "--max-updates", "1")
     with pytest.raises(ValueError, match="Resume requires"):
-        fit("part", "--resume")
+        fit("part", *(flags[:-1] if combat else ()), "--resume")
     final = fit("part", *flags, "--resume")
     model, _ = auto.load_checkpoint(final, "cpu")
     complete, _ = auto.load_checkpoint(fit("full", *flags), "cpu")
@@ -226,13 +293,17 @@ def test_training_resume_self_update_and_native_export(tmp_path, variant):
         export(final, shard, tmp_path, device="cpu", expect_resource_encoder="mean" if "resource_encoder" in variant else "set")
     with pytest.raises(ValueError, match="public history"):
         export(final, shard, tmp_path, device="cpu", expect_public_history="counts" if "public_history" in variant else "recent")
-    g = game()
+    if combat:
+        assert model.combat_bias.abs().sum() > 0
+        with pytest.raises(ValueError, match="combat bias"):
+            export(final, shard, tmp_path, device="cpu", expect_combat_bias=False)
+    g = sample()
     g["Steps"] *= 8
     shard.write_text(json.dumps(g) + "\n")
     with patch("export_native_policy.load_decks", return_value=DECKS):
         export(final, shard, tmp_path, device="cpu", expect_student="multideck",
                expect_action_head=model.config.action_head, expect_resource_encoder=model.config.resource_encoder,
-               expect_public_history=model.config.public_history)
+               expect_public_history=model.config.public_history, expect_combat_bias=combat, prepared=combat)
     metadata = {"vocab.json": "", "preprocess": ""}
     trace = torch.jit.load(str(tmp_path / "policy.pt"), _extra_files=metadata)
     info = json.loads(metadata["vocab.json"])
@@ -240,6 +311,16 @@ def test_training_resume_self_update_and_native_export(tmp_path, variant):
     assert variant.items() <= info.items()
     assert info["history_mode"] == ("public" if public else "none")
     assert metadata["preprocess"].split()[1] == (b"deck_v2" if public else b"deck_v1")
+    if combat:
+        from check_multideck_policy import check
+        policy = tmp_path / "policy.pt"
+        old = tiny(5, 42, True, action_head="flat", public_history="public_counts", mask_hand_age=True)
+        with patch.object(auto, "load_checkpoint", return_value=(old, VOCAB)), pytest.raises(
+                AssertionError, match="Policy combat_bias"):
+            check(final, policy, shard, tmp_path, "cpu", None)
+        with patch("check_multideck_policy.control_rpc", return_value=dict(info, combat_bias=False)), pytest.raises(
+                AssertionError, match="Server combat_bias"):
+            check(final, policy, shard, tmp_path, "cpu", 1)
     if public:
         fixture = torch.load(tmp_path / "batch-8.pt", weights_only=True)
         assert fixture["ev_meta"].shape == (8, 1, 5)
@@ -247,7 +328,7 @@ def test_training_resume_self_update_and_native_export(tmp_path, variant):
         assert not any(fixture[k].count_nonzero() for k in ("ev_src", "ev_tgt", "ev_delta"))
     model.eval()
     for width, deck_width in ((0, 0), (1, 1), (6, 2), (79, 4)):
-        g = action_game()
+        g = combat_game() if combat else action_game()
         step = g["Steps"][0]
         if public:
             step["EventCursor"] = {0: 0, 1: 1, 6: 3, 79: 450}[width]
@@ -264,5 +345,8 @@ def test_training_resume_self_update_and_native_export(tmp_path, variant):
         with torch.jit.optimized_execution(False):
             batch["start_memory"], batch["start_mask"] = trace.encode_decks(batch.pop("start_cards"))
             torch.testing.assert_close(trace(batch)[:, 1:], expected["policy_logits"], atol=0, rtol=0)
+            if combat:
+                policy, _ = prepared_inputs(batch, model.config.public_history)
+                torch.testing.assert_close(trace.prepared_policy(policy), trace(batch), atol=0, rtol=0)
             values = trace.values({k: v for k, v in batch.items() if not k.startswith("act_")})
             torch.testing.assert_close(values[:, 0], expected["value_logit"], atol=0, rtol=0)
