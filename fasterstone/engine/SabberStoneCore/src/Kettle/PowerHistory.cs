@@ -362,6 +362,8 @@ namespace SabberStoneCore.Kettle
 		[NonSerialized] private readonly bool _suppressPackets;
         [NonSerialized] internal long FirstFactSequence;
 		internal bool CapturesPackets => !_suppressPackets;
+		// 普通无日志克隆仍消费公开手牌观察，但不会向 Last 和 Full 追加记录。
+		internal bool RecordsEntries => _enabled;
 		internal static readonly PowerHistory Suppressed = new PowerHistory(false, null, true);
 
         private sealed class BlockFrame

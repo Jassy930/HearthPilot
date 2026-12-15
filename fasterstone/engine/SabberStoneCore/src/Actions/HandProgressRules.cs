@@ -144,7 +144,7 @@ namespace SabberStoneCore.Actions
                 if (retained?.Count > 0) ApplyMinionUpgradeAttachments(minion, retained);
             }
             // Explicit old-only zeros belong to this opt-in transform, not unrelated legacy changes.
-            if (c.Game.EmitPowerHistory) WriteUpgradeHistory(c, old, target, result);
+            if (c.Game.EmitPowerHistory && c.Game.PowerHistory.RecordsEntries) WriteUpgradeHistory(c, old, target, result);
             CostRules.RefreshHandAuras(c.Game);
             return result;
         }
