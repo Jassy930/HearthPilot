@@ -115,10 +115,10 @@ TIMEFORMAT=%3R
 { time sample rollout "${rollout[@]}"; } 2> "$run/elapsed" || { cat "$run/elapsed" >&2; exit 1; }
 if [[ -n $compress ]]; then
     parts=("$run"/rollout-*.jsonl.zst.tmp)
-    report=$("$checker" "$run/plan.json" "${parts[@]}")
+    report=$("$checker" "$run/plan.json" --training "${parts[@]}")
     for part in "${parts[@]}"; do mv -- "$part" "${part%.tmp}"; done
 else
-    report=$("$checker" "$run/plan.json" "$run"/rollout-*.jsonl)
+    report=$("$checker" "$run/plan.json" --training "$run"/rollout-*.jsonl)
 fi
 printf '%s\n' "$report" | tee "$run/checked.json"
 echo "采样耗时 $(cat "$run/elapsed") 秒，结果保存在 $run"

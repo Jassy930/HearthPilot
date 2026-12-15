@@ -59,7 +59,9 @@ bash native/sample.sh native/build/policy/policy.pt data/r12a-7010000 100 701000
 
 后五个数依次为热门牌组数、起始种子、种子数、进程数、每进程并发。后两个数可省略，默认 8 个进程、每进程 6 路，进程数最多为种子数。把 `100` 换成 `10` 即可从前十抽牌。示例的 256 个种子生成 512 局，每对交换先后手。输出目录必须是新目录。
 
-脚本启动专用的本机推理服务，预热两局，再用双方同权重、Gumbel K16、`group_k=1` 采样。它保留排表 `plan.json`、分片 `rollout-*.jsonl` 和日志。计时文件 `elapsed` 以秒为单位，从启动分片进程计至全部写完。用 `check_matchups` 校验后输出 `checked.json`，命令成功后再把分片交给训练。退出时关闭本次启动的服务。
+脚本启动专用的本机推理服务，预热两局，再用双方同权重、Gumbel K16、`group_k=1` 采样。它保留排表 `plan.json`、分片 `rollout-*.jsonl` 和日志。计时文件 `elapsed` 以秒为单位，从启动分片进程计至全部写完。用 `check_matchups PLAN --training 分片...` 校验后输出 `checked.json`，命令成功后再把分片交给训练。退出时关闭本次启动的服务。
+
+正式采样的 `--training` 还逐局检查双座位开局、回合末状态、事件和游标、状态向量、组件、动作、旧策略估计及两类私有辅助标签。它检查格式和引用范围，无法证明动作符合游戏规则。旧数据和无私有标签的冷启动轨迹省略该选项，仍校验配对、选择下标和搜索统计。
 
 K16 指常规预算 `rollout_k=16`。原搜索器在可能当回合获胜时会把预算提高到 `lethal_k=64`。这一逻辑在 `lethal_ms=0` 时仍然生效。搜索也可能提前结束。`checked.json` 中的 `search_steps` 统计至少有一次搜索访问的多动作决策，`search_visits` 累加这些决策实际记录的访问次数。存在零访问的多动作决策时，另列 `zero_visit_steps`。
 
@@ -73,7 +75,7 @@ Linux 上安装 libzstd 开发包后可单独构建压缩校验器。原命令�
 make -C native build/check_matchups_zstd
 bash native/sample.sh --zstd native/build/policy/policy.pt data/compressed-7010000 100 7010000 256
 run=data/compressed-7010000
-native/build/check_matchups_zstd "$run/plan.json" "$run"/rollout-*.jsonl.zst
+native/build/check_matchups_zstd "$run/plan.json" --training "$run"/rollout-*.jsonl.zst
 uv run --with backports.zstd exp/check_matchups.py "$run/plan.json" "$run"/rollout-*.jsonl.zst
 ```
 

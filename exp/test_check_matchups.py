@@ -26,8 +26,55 @@ class CheckMatchups(unittest.TestCase):
         self.assertEqual((stats["games"], stats["mirrors"], stats["search_steps"]), (8, 4, 16))
         self.assertEqual(stats["search_visits"], 256)
 
+    def training_games(self):
+        token = dict(CardId="H", Zone=1, Slot=0, Attrs=[0] * 44, CompIds=["A"], CompRoles=[1])
+        state = dict(Turn=1, Dense128=[0] * 128, OwnDeck=[dict(Id="C", Count=1)], OppPlayed=[],
+                     Tokens=[token, dict(token, Zone=2)])
+        event = dict(Turn=0, TurnStep=0, EventType=12, IsOwn=True, SourceCardId="", TargetCardId="",
+                     TargetSide=0, Delta6=[0] * 6)
+        action = dict(ActionType=5, SourceTokenIdx=-1, TargetTokenIdx=-1, Position=-1, ChooseOne=-1,
+                      SourceCardId="", TargetCardId="", HasTarget=False, TargetIsOwnHero=False,
+                      TargetIsEnemyHero=False, IsMinionPlayWithBoard=False)
+        turn = dict(State=state, EventCursor=1, Turn=1, OwnHp=30, OppHp=30)
+        return [dict(game, Turns=2, EventsSeat1=[event], EventsSeat2=[event],
+                     Turn0Samples=[dict(Seat=seat, State=state) for seat in (1, 2)],
+                     EotSamples=[dict(turn, Seat=1)],
+                     Steps=[dict(step, **turn, OldLogProb=-1, OldValueProb=.5, OppHandIds=[], OppDeckCounts=[],
+                                 Actions=[action, dict(action, ActionType=3)]) for step in game["Steps"]])
+                for game in self.games[::2]]
+
+    def test_native_training(self):
+        binary = Path(__file__).resolve().parents[1] / "native/build/check_matchups"
+        if not binary.exists():
+            self.skipTest("make -C native build/check_matchups")
+        with tempfile.TemporaryDirectory() as tmp:
+            plan, shard = Path(tmp) / "plan.json", Path(tmp) / "rollout-0.jsonl"
+            plan.write_text(json.dumps(self.plan))
+            for path, invalid in (("", None), ("Turn0Samples.0.Seat", 2), ("EotSamples", []),
+                                  ("EventsSeat2.0.Delta6", []), ("Steps.0.EventCursor", 2),
+                                  ("Steps.0.State.Dense128", [0] * 127), ("Steps.0.State.Tokens.0.Attrs", []),
+                                  ("Steps.0.State.Tokens.0.CompRoles", []), ("Steps.0.State.Tokens.0.CompIds", None),
+                                  ("Steps.0.OppHandIds", None), ("Steps.0.OppDeckCounts", None),
+                                  ("Steps.0.State.OwnDeck.0.Count", 0), ("Steps.0.State.OppPlayed", None),
+                                  ("Steps.1.Actions.0.SourceTokenIdx", 3), ("Steps.0.OldValueProb", None)):
+                games = self.training_games()
+                if path:
+                    obj = games[0]
+                    *keys, last = path.split(".")
+                    for key in keys:
+                        obj = obj[int(key) if key.isdigit() else key]
+                    if invalid is None:
+                        del obj[last]
+                    else:
+                        obj[last] = invalid
+                shard.write_text("\n".join(map(json.dumps, games)))
+                result = subprocess.run([binary, plan, "--training", shard], capture_output=True)
+                self.assertEqual(result.returncode, int(bool(path)), (path, result.stderr))
+                self.assertEqual(bool(result.stdout), not path)
+
     def test_partial_and_duplicate(self):
-        for games in (self.games[:-1], self.games[:-1] + self.games[:1]):
+        for games in (self.games[:-1], self.games[:-1] + self.games[:1],
+                      [dict(self.games[0], Error="aborted"), *self.games[1:]]):
             with self.assertRaises(ValueError):
                 check(self.plan, map(json.dumps, games), 2)
 
@@ -116,7 +163,7 @@ class CheckMatchups(unittest.TestCase):
             shutil.copy(native / "sample.sh", script)
             (root / "plan.json").write_text(json.dumps(self.plan))
             raw = root / "games.jsonl"
-            original = "".join(json.dumps(game) + "\n" for game in self.games[::2])
+            original = "".join(json.dumps(game) + "\n" for game in self.training_games())
             raw.write_text(original)
 
             with raw.open("rb") as src, open("/dev/full", "wb") as full:
@@ -151,6 +198,19 @@ exit "$PRODUCER_EXIT"
                 self.assertEqual(raw.read_text(), original)
                 if code:
                     self.assertGreater((run / "rollout-0.jsonl.zst.tmp").stat().st_size, 0)
+            for reason in ("unconfirmed", "incomplete"):
+                run = root / reason
+                if reason == "incomplete":
+                    raw.write_text("\n".join(map(json.dumps, self.games[::2])))
+                flags = ["--population", root / "plan.json"] if reason == "unconfirmed" else []
+                proc = subprocess.run(["bash", script, *flags, "--zstd", root / "plan.json", run,
+                                       "100", "42", "2", "1"], capture_output=True, timeout=10,
+                                      env=dict(os.environ, PRODUCER_EXIT="0"))
+                self.assertNotEqual(proc.returncode, 0)
+                if flags:
+                    self.assertIn("没有确认".encode(), proc.stderr)
+                self.assertFalse((run / "checked.json").exists())
+                self.assertFalse((run / "rollout-0.jsonl.zst").exists())
 
     def test_native_duels(self):
         binary = Path(__file__).resolve().parents[1] / "native/build/check_matchups"
@@ -187,6 +247,7 @@ exit "$PRODUCER_EXIT"
             for paths in ((a, b), (a, b, "--swap"), (a, b, "--swap", b, a)):
                 self.assertNotEqual(run(*paths).returncode, 0)
             for rows in (opponent[:-1], opponent + opponent[:1], [dict(opponent[0], Winner=-1), *opponent[1:]],
+                         [dict(opponent[0], Error="aborted"), *opponent[1:]],
                          [dict(opponent[0], Primary="A"), *opponent[1:]], [dict(opponent[0], Turns=0), *opponent[1:]],
                          [dict(opponent[0], Steps=[]), *opponent[1:]]):
                 write(c, rows)

@@ -22,7 +22,7 @@ def check(plan, lines, groups):
     for line in lines:
         game = json.loads(line)
         key = seed, seat, group = game["Seed"], game["Seat"], game["GroupId"]
-        if (any(type(i) is not int for i in (*key, game["Winner"]))
+        if (game.get("Error") is not None or any(type(i) is not int for i in (*key, game["Winner"]))
                 or key in seen or not 0 <= seed - first < len(pairs) or seat not in (1, 2)
                 or not 0 <= group < groups or game["Winner"] not in (0, 1, 2)):
             raise ValueError(f"Invalid or duplicate game {key}")
