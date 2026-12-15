@@ -1,10 +1,10 @@
 # HearthPilot 独立 C++ 源码包
 
-在 Linux x86-64 上解包后，从含有 `compile.sh` 的目录运行以下命令。包内已有三份程序的 C++20 源码和五个原生静态库，无需 .NET SDK、CLR 或 Python。重新转译、模型导出和训练在[开发仓库](https://github.com/Jassy930/HearthPilot/tree/native-sampling/native)进行。
+在 Linux x86-64 上解包后，从含有 `compile.sh` 的目录运行以下命令。包内已有三份程序的 C++20 源码和四个原生静态库，无需 .NET SDK、CLR 或 Python。重新转译、模型导出和训练在[开发仓库](https://github.com/Jassy930/HearthPilot/tree/native-sampling/native)进行。
 
 ## 编译并验证离线程序
 
-需要 GNU Make、Clang 18、CMake、Ninja、binutils-gold、zlib 和 BDWGC 开发包，运行时需要 libgc、ICU 和 OpenSSL。建议预留 25 GiB 磁盘空间。默认并行编译 4 路，可用 `JOBS` 调整。
+需要 GNU Make、Clang 18、CMake、Ninja、binutils-gold、zlib 和 BDWGC 开发包，运行时需要 libgc、ICU 和 OpenSSL。只有 EngineProof 通过 `pal/compression.cc` 直接使用系统 zlib，`--runtime-only` 会检查连续 gzip 数据和损坏校验。建议预留 25 GiB 磁盘空间。默认并行编译 4 路，可用 `JOBS` 调整。
 
 ```sh
 export CC=clang-18 CXX=clang++-18
