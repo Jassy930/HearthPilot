@@ -159,13 +159,14 @@ def test_measure(monkeypatch):
 
 def test_model_metadata(tmp_path):
     policy = tmp_path / "policy.pt"
-    for variants in ({}, {"token_init": "both"}, {"action_head": "flat", "resource_encoder": "mean"}):
+    for variants in ({}, {"token_init": "both"}, {"action_head": "flat", "resource_encoder": "mean"},
+                     {"v4_size": "m"}, {"v4_size": "l", "action_head": "query"}):
         info = dict(arch_version=3, vocab={"a": 1}, **variants)
         with ZipFile(policy, "w") as package:
             package.writestr("policy/extra/vocab.json", json.dumps(info))
         meta = bench.model_metadata(policy, info)
         assert meta["prepared"] is None
-        for key in ("token_init", "action_head", "resource_encoder"):
+        for key in ("token_init", "action_head", "resource_encoder", "v4_size"):
             assert meta[key] == variants.get(key)
         with pytest.raises(ValueError, match="与导出包不符"):
             bench.model_metadata(policy, info | {"token_init": "positions"})

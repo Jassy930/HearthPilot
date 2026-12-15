@@ -274,7 +274,7 @@ def model_metadata(policy, actual):
             if tags[1:2] != [b"deck_v2"]:
                 raise ValueError("公开历史导出包需要 deck_v2 预处理")
     fields = ("arch_version", "mask_hand_age", "use_deck_context", "history_mode", "public_history",
-              "token_init", "action_head", "resource_encoder")
+              "token_init", "action_head", "resource_encoder", "v4_size")
     return {k: actual.get(k) for k in fields} | {"prepared": prepared}
 
 
