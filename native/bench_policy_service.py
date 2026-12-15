@@ -216,19 +216,22 @@ def model_metadata(policy, actual):
         name, = [p for p in package.namelist() if p.endswith("/extra/vocab.json")]
         if json.loads(package.read(name)) != actual:
             raise ValueError("服务返回的模型元数据与导出包不符")
+        manifest = name.removesuffix("vocab.json") + "prepared"
+        prepared = package.read(manifest).decode() if manifest in package.namelist() else None
         if actual.get("history_mode") == "public":
             tags = package.read(name.removesuffix("vocab.json") + "preprocess").split()
             if tags[1:2] != [b"deck_v2"]:
                 raise ValueError("公开历史导出包需要 deck_v2 预处理")
     fields = ("arch_version", "mask_hand_age", "use_deck_context", "history_mode", "public_history",
               "token_init", "action_head", "resource_encoder")
-    return {k: actual.get(k) for k in fields}
+    return {k: actual.get(k) for k in fields} | {"prepared": prepared}
 
 
 def bench(args, label, policy, pools, env):
     expected = info = None
     if args.reference:
-        with server(args.reference, policy, env | {"HEARTHPILOT_DECK_GRAPHS": "0"}) as (_, port, rpc):
+        baseline = env | {"HEARTHPILOT_DECK_GRAPHS": "0", "HEARTHPILOT_DECK_PREP": "0"}
+        with server(args.reference, policy, baseline) as (_, port, rpc):
             info = control_rpc(port, "vocab", slot=0)
             cases = prepare(pools, args.rollout, info)
             expected = reference(cases, rpc)
@@ -254,6 +257,7 @@ def bench(args, label, policy, pools, env):
     if not readings:
         raise RuntimeError("未采集到本次推理服务的进程显存")
     return dict(model=label, metadata=metadata, requested_deck_graphs=env.get("HEARTHPILOT_DECK_GRAPHS") == "1",
+                requested_deck_prep=env.get("HEARTHPILOT_DECK_PREP") == "1",
                 reference="external" if args.reference else "self", sampled_peak_mib=max(readings),
                 samples=len(readings), startup_ms=startup, cases=results)
 

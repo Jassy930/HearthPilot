@@ -1,4 +1,4 @@
-#include "wire.h"
+#include "deck_inputs.h"
 #include <cassert>
 
 using namespace std;
@@ -18,7 +18,77 @@ static string payload(int op, int count) {
     return frame;
 }
 
+static void test_preparation() {
+    using namespace deck_inputs;
+    wire::Masks plain("3 none 32 16 0 0"), deck("3 deck_v1 32 16 0 0"), events("3 deck_v2 32 16 0 0");
+    assert(mode(plain, "flat_v1 counts") == Mode::off && mode(deck, "") == Mode::off);
+    assert(mode(deck, "flat_v1 counts") == Mode::counts && mode(deck, "flat_v1 recent") == Mode::off);
+    assert(mode(events, "flat_v1 counts") == Mode::off && mode(events, "flat_v2 recent") == Mode::off);
+    assert(mode(events, "flat_v1 public_counts") == Mode::counts && mode(events, "flat_v1 recent") == Mode::recent);
+    assert(mode(events, "flat_v1 turns") == Mode::turns && mode(events, "flat_v1 decay") == Mode::decay);
+
+    wire::Row r;
+    for (int i = 0; i < 3; ++i) {
+        r.info.insert(r.info.end(), {2, 1, 2, -1, 3});
+        r.cards.insert(r.cards.end(), {7, 8});
+        r.flags.insert(r.flags.end(), {0, 0, 1, 0});
+    }
+    // 正指针忽略卡号。逐个修改中间动作的字段，首尾仍为同一叶子。
+    r.cards[2] = 9;
+    r.cards[3] = 10;
+    auto check = [&](bool same) {
+        array<float, 4> counts{};
+        assert(supported(r, Mode::counts));
+        duplicates(r, counts.data(), counts.size());
+        assert((counts == (same ? array<float, 4>{3, 3, 3, 1} : array<float, 4>{2, 1, 2, 1})));
+    };
+    check(true);
+    for (int i = 5; i < 10; ++i) {
+        ++r.info[i];
+        check(false);
+        --r.info[i];
+    }
+    for (int i = 4; i < 8; ++i) {
+        r.flags[i] = 1 - r.flags[i];
+        check(false);
+        r.flags[i] = 1 - r.flags[i];
+    }
+    for (int i : {1, 2}) {
+        r.info[i] = r.info[i + 10] = -1;
+        r.info[i + 5] = 0;
+        check(false);
+        r.cards[i + 1] = r.cards[i - 1];
+        check(true);
+    }
+    r.flags[0] = .5f;
+    assert(!supported(r, Mode::counts));
+    r.flags[0] = 1;
+    r.info.resize(256 * 5);
+    assert(supported(r, Mode::counts));
+    r.info.resize(257 * 5);
+    assert(!supported(r, Mode::counts));
+
+    wire::Row e;
+    e.ev_meta = {1, 0, 0, 0, 1, 6, 1, 0, 0, 9, 7, 0, 0, 0, 2};
+    int64_t tail[32]{};
+    float ages[256]{};
+    double weights[32]{};
+    recent(e, tail);
+    turns(e, ages);
+    deck_inputs::decay(e, weights);
+    assert(tail[28] == 0 && tail[29] == 1 && tail[30] == 22 && tail[31] == 7);
+    assert(ages[22] == 1 && ages[7 * 32 + 7] == 1 && ages[7 * 32 + 1] == 0);
+    assert(weights[1] == .5 && weights[22] == 1 && weights[7] == 1);
+    for (int i = 1; i <= 45; ++i) e.ev_meta.insert(e.ev_meta.end(), {6, 0, 0, 0, 10});
+    recent(e, tail);
+    assert(ranges::all_of(tail, [](int64_t x) { return x == 6; }));
+    assert(!supported(e, Mode::decay) && supported(e, Mode::turns));
+    e.ev_meta.resize(e.ev_meta.size() - 5);
+    assert(supported(e, Mode::decay));
+}
+
 int main() {
+    test_preparation();
     wire::Masks full("3 full 32 16 0 0"), none("3 none 32 16 0 0");
     wire::Request req;
     wire::Masks multi("3 deck_v1 32 16 0 0");

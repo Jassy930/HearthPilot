@@ -1,6 +1,6 @@
 #pragma once
 
-#include "wire.h"
+#include "deck_inputs.h"
 #include <ATen/cuda/CUDAGraph.h>
 #include <c10/cuda/CUDAGuard.h>
 #include <torch/script.h>
@@ -13,6 +13,7 @@
 
 namespace inference {
 using wire::Row;
+using deck_inputs::Mode;
 using Rows = std::span<Row*>;
 using ExactBatches = std::vector<std::vector<Row*>>;
 
@@ -57,8 +58,9 @@ struct Batch {
     at::Tensor host, device, result;
     at::cuda::CUDAGraph graph;
 
-    Batch(torch::jit::Module& model, Shape s, bool capture, bool context = false)
-        : shape(s), forward(model.get_method(s.actions ? "forward" : "values")) {
+    Batch(torch::jit::Module& model, Shape s, bool capture, bool context = false, Mode prep = Mode::off)
+        : shape(s), forward(model.get_method(prep == Mode::off ? (s.actions ? "forward" : "values")
+                                                               : (s.actions ? "prepared_policy" : "prepared_values"))) {
         auto fields = [&](auto add) {
             add("dense", at::kFloat, {128});
             add("deck", at::kLong, {s.deck});
@@ -75,6 +77,10 @@ struct Batch {
             if (context) {
                 add("start_rows", at::kLong, {});
                 add("event_counts", at::kFloat, {32});
+                if (prep != Mode::off && s.actions) add("duplicate_counts", at::kFloat, {s.actions});
+                if (prep == Mode::recent) add("public_summary", at::kLong, {32});
+                if (prep == Mode::turns) add("public_summary", at::kFloat, {256});
+                if (prep == Mode::decay) add("public_summary", at::kDouble, {32});
             }
             if (s.history >= 0) {
                 add("ev_src", at::kLong, {s.history});
@@ -175,6 +181,27 @@ struct Batch {
         }
     }
 
+    void prepare(Rows rows, Mode mode) {
+        if (shape.actions) {
+            auto counts = cpu.at("duplicate_counts").data_ptr<float>();
+            for (Row* row : rows) {
+                deck_inputs::duplicates(*row, counts, shape.actions);
+                counts += shape.actions;
+            }
+        }
+        auto fill = [&]<class T>(void (*write)(const Row&, T*)) {
+            auto view = cpu.at("public_summary");
+            auto out = view.data_ptr<T>();
+            for (Row* row : rows) {
+                write(*row, out);
+                out += view.stride(0);
+            }
+        };
+        if (mode == Mode::recent) fill(deck_inputs::recent);
+        if (mode == Mode::turns) fill(deck_inputs::turns);
+        if (mode == Mode::decay) fill(deck_inputs::decay);
+    }
+
     void predict(Rows rows, bool replay) {
         pack(rows);
         if (replay) graph.replay();
@@ -262,6 +289,8 @@ struct Engine {
         return {at::stack(memory), at::stack(masks)};
     }
 
+    Mode prepared = Mode::off;
+    std::atomic<int64_t> prepared_rows{0};
     bool enable_deck_graphs = false;
     using DeckShape = std::tuple<Shape, int64_t, int64_t>;
     std::map<DeckShape, Batch> deck_graphs{};
@@ -278,7 +307,7 @@ struct Engine {
             s.deck <= 64 && s.played <= 64 && width <= 64) {
             int slots = s.rows * std::max({s.tokens, s.actions, s.deck, s.played, int(width)});
             if (graph_slots + slots <= 65536 && std::count(recent.begin(), recent.end(), key) >= 4) {
-                it = deck_graphs.try_emplace(key, model, s, false, true).first;
+                it = deck_graphs.try_emplace(key, model, s, false, true, prepared).first;
                 graph_slots += slots;
             }
         }
@@ -307,7 +336,13 @@ struct Engine {
             auto* dst = events.data_ptr<float>();
             for (auto* row : batch) dst = std::copy_n(row->event_counts.begin(), 32, dst);
         };
-        if (!enable_deck_graphs || masks.history) {
+        bool graphs = enable_deck_graphs && !masks.history;
+        bool prepare = prepared != Mode::off;
+        if (prepare && !std::ranges::all_of(batch, [&](const Row* r) { return deck_inputs::supported(*r, prepared); })) {
+            // 整批走原方法，不能借用同形状的预处理图。
+            prepare = graphs = false;
+        }
+        if (!prepare && !graphs) {
             fallback += batch.size();
             Batch input(model, s, false);
             auto events = at::empty({s.rows, 32}, at::kFloat);
@@ -319,10 +354,12 @@ struct Engine {
             return input.predict(batch, false);
         }
 
-        auto [cached, replay] = deck_graph(s, decks.size(), width);
+        if (prepare) s.history = -1;
+        auto [cached, replay] = graphs ? deck_graph(s, decks.size(), width) : std::pair<Batch*, bool>{};
         std::optional<Batch> cold;
-        Batch& input = cached ? *cached : cold.emplace(model, s, false, true);
+        Batch& input = cached ? *cached : cold.emplace(model, s, false, true, prepared);
         input.pack(batch);
+        if (prepare) input.prepare(batch, prepared);
         input.cpu.at("start_rows").copy_(indices);
         fill_counts(input.cpu.at("event_counts"));
         // 牌表内容和行号每批都可能变化，图不得引用已被淘汰的静态编码。
@@ -348,6 +385,7 @@ struct Engine {
         }
         if (cached) input.graph.replay();
         input.read(batch);
+        if (prepare) prepared_rows += batch.size();
         if (!cached) fallback += batch.size();
     }
 

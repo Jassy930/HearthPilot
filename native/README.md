@@ -213,6 +213,19 @@ HEARTHPILOT_DECK_GRAPHS=1 uv run --active python native/bench_policy_service.py 
 
 录图要求此前 8 批中至少 4 批的行数、牌库、对手公开出牌、实体、动作、去重后起始牌组数量和宽度都相同。只用实际请求预热。每批照常更新静态牌表表示、行索引和动态特征，保持原始尺寸。每服务最多 24 个图，牌表等宽度限制为 64，行数乘最大宽度累计不超过 65,536。此限制不直接等于显存上限。基准中的 `requested_deck_graphs` 表示请求开启，实际命中看 `graphs` 和 `measured.fallback`。真实搜索的形状可能很少重复，见[固定形状与实际形状的区别](../docs/experiments/perf.md#2026-12-15--多牌组固定形状的-cuda-图)。
 
+多牌组扁平动作头可以把重复动作计数和公开历史摘要移到原生服务端。导出器需支持 `--prepared`（`4c52492`），此选项会保留普通方法，另附预处理方法。服务默认关闭预处理。下面的 E1 示例用同一导出包在关闭和开启时对照。
+
+```sh
+uv run --active python exp/export_native_policy.py "$ckpt" "$shard" "$out/recent" \
+  --device cuda --expect-student multideck --expect-action-head flat --expect-public-history recent --prepared
+HEARTHPILOT_DECK_PREP=1 uv run --active python native/bench_policy_service.py "$svc" "$shard" \
+  "E1=$out/recent/policy.pt" --reference "$svc" --warmup 12 --repeat 50 > "$out/recent.jsonl"
+```
+
+`metadata.prepared` 记录包内能力声明，`requested_deck_prep` 记录服务开关。启动时服务向标准错误写实际选用的模式，查询 `stats` 时另写累计预处理行数 `Deck prepared rows`。`fallback` 仍统计未使用图的行，不能据此推断预处理行数。对照服务始终关闭两项开关。
+
+`deck_v1` 支持 `counts` 并可同时开启原尺寸图。`deck_v2` 支持 `public_counts`、`recent`、`turns` 和 `decay`，照常校验完整帧，不录图。旧包、不支持的模型、缺少方法或声明不匹配时走普通方法。任一行超过 256 个动作、动作标志不是 0 或 1、衰减窗口含超过 45 个结束回合事件时，整批按原形状走普通方法，跳过预处理图。R12a 不启用该路径。
+
 每模型一行 JSON。核对服务返回的元数据与导出包 `vocab.json` 完全相同后，在 `metadata` 中列出 `history_mode`、`public_history`、`token_init`、`action_head` 和 `resource_encoder`。未声明的字段为 `null`，旧包可能缺少区分 D1 和 C 的信息。模型名只作标签。
 
 策略和回合末估值各取 256 条真实输入，按分片顺序每局最多各取 8 条，批量 1、8、32、128、256，交替发送前端顺序和末端逆序两组。单行策略走根请求，多行策略按固定权重客户端的批量格式发送。若声明公开历史，额外核对包内 `preprocess` 使用 `deck_v2`。输入统一屏蔽手牌年龄，`source_age_nonzero` 为采样到的原始非零行数，不能单凭零值确定采集版本。显存为每 100 毫秒按服务 PID 采样的峰值。各批报告请求字节、延时分位、总往返秒数与行/秒、图缓存数、服务统计增量，以及起始牌表、剩余牌库和完整输入的不同条数。不同条数仅说明可复用程度。这里不含搜索、并发排队或完整写盘。

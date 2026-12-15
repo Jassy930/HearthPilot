@@ -135,6 +135,7 @@ def test_model_metadata(tmp_path):
         with ZipFile(policy, "w") as package:
             package.writestr("policy/extra/vocab.json", json.dumps(info))
         meta = bench.model_metadata(policy, info)
+        assert meta["prepared"] is None
         for key in ("token_init", "action_head", "resource_encoder"):
             assert meta[key] == variants.get(key)
         with pytest.raises(ValueError, match="与导出包不符"):
@@ -148,23 +149,26 @@ def test_public_preprocess(tmp_path):
         with ZipFile(policy, "w") as package:
             package.writestr("policy/extra/vocab.json", json.dumps(info))
             package.writestr("policy/extra/preprocess", f"3 {mode} 32 16 0 0")
+            package.writestr("policy/extra/prepared", "flat_v1 turns")
         if mode == "deck_v1":
             with pytest.raises(ValueError, match="deck_v2"):
                 bench.model_metadata(policy, info)
         else:
-            assert bench.model_metadata(policy, info)["public_history"] == "turns"
+            metadata = bench.model_metadata(policy, info)
+            assert metadata["public_history"] == "turns" and metadata["prepared"] == "flat_v1 turns"
 
 
-def test_reference_disables_deck_graphs(monkeypatch):
+def test_reference_disables_deck_optimizations(monkeypatch):
     from types import SimpleNamespace
 
-    env = {"HEARTHPILOT_DECK_GRAPHS": "1", "CUDA_VISIBLE_DEVICES": "0"}
+    env = {"HEARTHPILOT_DECK_GRAPHS": "1", "HEARTHPILOT_DECK_PREP": "1", "CUDA_VISIBLE_DEVICES": "0"}
 
     def reference(binary, policy, child):
-        assert binary == "baseline" and child == env | {"HEARTHPILOT_DECK_GRAPHS": "0"}
+        assert binary == "baseline"
+        assert child == env | {"HEARTHPILOT_DECK_GRAPHS": "0", "HEARTHPILOT_DECK_PREP": "0"}
         raise RuntimeError("checked")
 
     monkeypatch.setattr(bench, "server", reference)
     with pytest.raises(RuntimeError, match="checked"):
         bench.bench(SimpleNamespace(reference="baseline"), "C", None, {}, env)
-    assert env["HEARTHPILOT_DECK_GRAPHS"] == "1"
+    assert env["HEARTHPILOT_DECK_GRAPHS"] == env["HEARTHPILOT_DECK_PREP"] == "1"
