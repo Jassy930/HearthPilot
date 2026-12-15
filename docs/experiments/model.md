@@ -2135,3 +2135,39 @@ python exp/export_native_policy.py "$out/r3-static/final.pt" "$example" "$out/r3
 固定搜索实战统一原始 R12a 对手、排表、公开池、换座和先手，Gumbel K16、可能终结时 K64、换牌 4 次、计划复用 1。预处理加速只适用于部分动作头，建议先统一普通导出。把实际按回合调度、事后按耗时判负及固定搜索单列。离线 KL 和敏感度不能代替实战。
 
 北京时间 05:27 起仅本地源码及静态检查。随附[合成回归](../../exp/test_transfer_v4.py)用四卡词表、16 维主干、初始化与采集器种子 41 和 43、学生种子 42、两局训练一局验证，覆盖计数与牌表扰动、断点、预算和 CPU BF16 导出。待主线在 dt 运行，未读正式数据或权重。
+
+### 2026-12-16 · 多个训练种子共用同一批普通验证局
+
+第六批主线记录 `abace30`、`b32a6ba` 来自 dt RTX 5090。引擎 `e401fbf`，训练 `110a695`，离线报表 `6d8e776`。37.2.2 Top100 双方随机，R12a 搜索 K16/K64，计划复用关。8,192 局中 7,372 局训练，820 局普通验证来自 410 个种子，两座合计 63,851 行有访问的多动作决策。本节迁移蒸馏组用同一冻结教师和 R12a 迁移主干，关闭 dropout，BF16，峰值学习率 3e−6，新增分支 10 倍，每批 4 局，单轮 565,824 个目标、1,843 步。
+
+种子 42 的 readquery 相对独立 t-base 策略 KL 差 −.00014250，按验证种子配对的区间为 [−.00019905, −.00008594]，Top1 少 85 行，回合末 AUC 高约 .00025。相对 A′ 的差还包含 ExIt 目标与学习率调度变化。迁移表里 readquery 的直接参照是 read10，对它的 KL 差只有 −.00002467。关闭同一权重的查询读出，高出的 .000068 衡量输入路径敏感度，不能代替独立训练对照。德鲁伊占 20,741 行，长局和高频构筑在逐行动均值中权重较大。主线还记录了 9 个搜索根的 53 次模拟拒绝，未重标，不据此作实战结论。
+
+**复验方式**。先固定候选、参照、末步和主指标 KL，分别配套训练 42、43、44。若已按 42 选模，另列 43、44，或预先指定三枚全新的训练种子。第二轮优先用 read10 对 readquery 隔离动作查询。用相同普通验证集复跑只能看对训练随机性的敏感度，不能消除多候选选模偏差。正式测试及三层留出均不参与。
+
+[distill_repeats.py](../../exp/distill_repeats.py) 复用 `decision_probe.run`、`DistillProbe`、`distill_curve.read_run`。每个 `--pair` 传两个含 `resume.pt` 和 `final.pt` 的蒸馏目录，种子从权重核对。A′ 的旧最终权重没有种子，继续用原单次探针。以下命令由主线在授权窗口运行。若有预留集，另传与各次训练完全相同的 `--holdout-seeds "$held"`，工具要求训练时已延期评估留出集，按索引只解码普通验证局。
+
+```bash
+python exp/distill_repeats.py --offline-dirs "$a" "$b" --data-index "$index" --collector "$r12a" --device cuda \
+    --pair "$s42/t-base" "$s42/readquery" --pair "$s43/t-base" "$s43/readquery" \
+    --pair "$s44/t-base" "$s44/readquery" \
+    --fp32 42 docs/experiments/v4-batch6-trans-fp32.csv t-base readquery \
+    --fp32 43 "$fp43" t-base readquery --fp32 44 "$fp44" t-base readquery
+python -m pytest -q exp/test_distill_repeats.py exp/test_distill_probe.py exp/test_decision_probe_modules.py
+```
+
+- `--fp32` 可省略或按已有表逐个传入，指定训练种子、普通验证 CSV、参照和候选行名。无种子列的表由调用者指定来源。逐项核对同版本 `v4_table` 的绝对指标和计数，容许八位小数舍入。直接参照一致才校对相应差值和区间，其他情况标记 `paired_checked=false`。不用 BF16 训练曲线、128 局抽查或异设备近似值替代。
+- 各次先在完全相同的行上算候选减参照，再跨训练平均，最后按原验证种子聚类。`by_training_seed` 保留每次的两臂、差和区间，`training_sd` 为各训练差的样本标准差，`validation_ci95` 只覆盖给定权重的验证种子波动，不能把 3 × 410 当作 1,230 个独立样本。`equal_seed` 另报每个有观测的验证种子等权的差。
+- 开局、决策、回合末分别统计。和局以 0.5 计入 Brier，AUC 排除和局，同分计半。AUC 先在各模型全体有胜负行上独立排名，用正负两类样本各自的胜出比例构造一阶影响函数，再按相同种子聚类。缺一类不报 AUC，少于两个有效种子不报区间。只对可逐行加总的指标报告等种子均值。
+- [合成回归](../../exp/test_distill_repeats.py) 覆盖同一验证簇重复、训练方向抵消、错种子与预算、双座、和局和原表互核。本项提交仅作源码与静态检查，未运行新模型或三种子验证。
+
+### 2026-12-16 · 四局实战按相同比赛种子复验
+
+单个训练种子沿用 `duel_report.py --compare-run`。不同训练种子重复同一批对局时，单次 CSV 不保留种子间的对应。新增 [duel_repeats.py](../../exp/duel_repeats.py) 复用 `duel_generalization.read_run` 和 `duel_report.paired_rates`，只接收完整、记录实际先手的固定搜索对战。所有目录核对同一排表、公开候选和物理座位先手，排除训练与验证排表的种子。若训练时有留出，须提供相同的 `--holdout-seeds` 以检查训练侧公开池。仅对已经安排的开发复验使用。实战日志不能独立证明训练种子、模型包、对手和搜索参数，这些由运行记录核实后声明。
+
+```bash
+python exp/duel_repeats.py --training "$a/plan.json" "$b/plan.json" --opponent R12a --conditions "$conditions" \
+    --pair 42 "$base42" "$candidate42" --pair 43 "$base43" "$candidate43" --pair 44 "$base44" "$candidate44"
+python -m pytest -q exp/test_duel_repeats.py exp/test_duel_generalization.py exp/test_duel_report.py
+```
+
+主项仍为胜局数除以全部对局数，和局不计胜。每个比赛种子双持牌方向各换座两局，先对训练重复平均四局胜场，再计算配对差和区间。另列每个训练种子的差、两臂胜负和、分别持第一副和第二副牌的胜率及训练间标准差。普通局先手与物理座位绑定，单艾雅固定后手，先手分组不能估计独立的先手效应。排表在每个种子内先选抽样模式再抽双方，允许镜像，热门配对可重复。固定搜索、事后按超时判负与实际定时停搜分别报告。角色轮次固定，原始主牌计时只记第一副牌持有者，双方耗时沿用 `duel_matrix.py` 核对完整 `DecisionTimes`。本次仅静态检查，未读实战数据。[合成测试](../../exp/test_duel_repeats.py) 由主线运行。
