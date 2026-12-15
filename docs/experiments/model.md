@@ -2159,3 +2159,15 @@ python -m pytest -q exp/test_distill_repeats.py exp/test_distill_probe.py exp/te
 - 各次先在完全相同的行上算候选减参照，再跨训练平均，最后按原验证种子聚类。`by_training_seed` 保留每次的两臂、差和区间，`training_sd` 为各训练差的样本标准差，`validation_ci95` 只覆盖给定权重的验证种子波动，不能把 3 × 410 当作 1,230 个独立样本。`equal_seed` 另报每个有观测的验证种子等权的差。
 - 开局、决策、回合末分别统计。和局以 0.5 计入 Brier，AUC 排除和局，同分计半。AUC 先在各模型全体有胜负行上独立排名，用正负两类样本各自的胜出比例构造一阶影响函数，再按相同种子聚类。缺一类不报 AUC，少于两个有效种子不报区间。只对可逐行加总的指标报告等种子均值。
 - [合成回归](../../exp/test_distill_repeats.py) 覆盖同一验证簇重复、训练方向抵消、错种子与预算、双座、和局和原表互核。本项提交仅作源码与静态检查，未运行新模型或三种子验证。
+
+### 2026-12-16 · 四局实战按相同比赛种子复验
+
+单个训练种子沿用 `duel_report.py --compare-run`。不同训练种子重复同一批对局时，单次 CSV 不保留种子间的对应。新增 [duel_repeats.py](../../exp/duel_repeats.py) 复用 `duel_generalization.read_run` 和 `duel_report.paired_rates`，只接收完整、记录实际先手的固定搜索对战。所有目录核对同一排表、公开候选和物理座位先手，排除训练与验证排表的种子。若训练时有留出，须提供相同的 `--holdout-seeds` 以检查训练侧公开池。仅对已经安排的开发复验使用。实战日志不能独立证明训练种子、模型包、对手和搜索参数，这些由运行记录核实后声明。
+
+```bash
+python exp/duel_repeats.py --training "$a/plan.json" "$b/plan.json" --opponent R12a --conditions "$conditions" \
+    --pair 42 "$base42" "$candidate42" --pair 43 "$base43" "$candidate43" --pair 44 "$base44" "$candidate44"
+python -m pytest -q exp/test_duel_repeats.py exp/test_duel_generalization.py exp/test_duel_report.py
+```
+
+主项仍为胜局数除以全部对局数，和局不计胜。每个比赛种子双持牌方向各换座两局，先对训练重复平均四局胜场，再计算配对差和区间。另列每个训练种子的差、两臂胜负和、分别持第一副和第二副牌的胜率及训练间标准差。普通局先手与物理座位绑定，单艾雅固定后手，先手分组不能估计独立的先手效应。排表在每个种子内先选抽样模式再抽双方，允许镜像，热门配对可重复。固定搜索、事后按超时判负与实际定时停搜分别报告。角色轮次固定，原始主牌计时只记第一副牌持有者，双方耗时沿用 `duel_matrix.py` 核对完整 `DecisionTimes`。本次仅静态检查，未读实战数据。[合成测试](../../exp/test_duel_repeats.py) 由主线运行。
