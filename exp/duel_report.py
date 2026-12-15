@@ -1,0 +1,145 @@
+"""按种子、持牌方向及训练集重叠程度复核全量四局配对评测。"""
+import argparse
+from collections import Counter, defaultdict
+from itertools import chain
+import json
+import math
+from pathlib import Path
+from statistics import NormalDist
+
+from deck_pool import read_plan, similar_groups
+
+
+def training_pairs(paths, decks, eval_pairs):
+    seen, train = set(eval_pairs), {}
+    for path in paths:
+        plan = read_plan(path, decks)
+        overlap = seen.intersection(plan)
+        if overlap:
+            raise ValueError(f"Reused seed {min(overlap)} in {path}")
+        seen.update(plan)
+        train.update((s, pair) for s, pair in plan.items() if s % 10)
+    if not train:
+        raise ValueError("No training pairs")
+    return train
+
+
+def exposure(train, keys):
+    # 自博弈包含两个视角，两套牌交换顺序仍属同一对。
+    individual = {keys[d] for d in chain.from_iterable(train.values())}
+    pairs = {frozenset((keys[a], keys[b])) for a, b in train.values()}
+
+    def classify(a, b):
+        if keys[a] not in individual or keys[b] not in individual:
+            return "unseen_deck"
+        return "seen_pair" if frozenset((keys[a], keys[b])) in pairs else "new_pair"
+
+    return classify, len(individual), len(pairs)
+
+
+class Cell:
+    def __init__(self):
+        self.seeds = defaultdict(int)
+        self.games = self.draws = 0
+
+    def add(self, seed, winner, candidate):
+        self.seeds[seed] += int(winner == candidate)
+        self.draws += winner == 0
+        self.games += 1
+
+    def report(self):
+        # 有向矩阵的非镜像格每种子两局，镜像格四局。同一格内每种子的局数相同。
+        n, wins = len(self.seeds), sum(self.seeds.values())
+        rate = wins / self.games
+        ci = None
+        if n > 1:
+            per_seed = self.games // n
+            ss = sum((w / per_seed - rate) ** 2 for w in self.seeds.values())
+            half = NormalDist().inv_cdf(0.975) * math.sqrt(ss / (n - 1) / n)
+            ci = [max(0., rate - half), min(1., rate + half)]
+        return dict(seeds=n, games=self.games, wins=wins, draws=self.draws, losses=self.games - wins - self.draws,
+                    winrate=rate, ci95=ci)
+
+
+def analyze(plan, train, decks, primary, opponent):
+    groups = similar_groups(decks)
+    archetypes = {label: label.rsplit(" #", 1)[0] for label in decks}
+    classes = {label: d.hero_class for label, d in decks.items()}
+    definitions = dict(exact={label: d.key() for label, d in decks.items()}, similar=groups, archetype=archetypes)
+    counts, novelty = {}, {}
+    for name, keys in definitions.items():
+        novelty[name], distinct, pairs = exposure(train, keys)
+        counts[name] = dict(training_decks=distinct, training_pairs=pairs, pool=len(set(keys.values())))
+
+    total, cells, costs = Cell(), defaultdict(Cell), {}
+    for swapped, (role, rows) in enumerate((("candidate", primary), ("baseline", opponent))):
+        seen = set()
+        ms = steps = 0
+        for record in rows:
+            seed, seat, winner = record["Seed"], record["Seat"], record["Winner"]
+            if (any(type(i) is not int for i in (seed, seat, winner))
+                    or seed not in plan or seat not in (1, 2) or (seed, seat) in seen
+                    or winner not in (0, 1, 2) or record.get("Error") or record["Turns"] <= 0
+                    or (record["Primary"], record["Opponent"]) != plan[seed]):
+                raise ValueError(f"Invalid or duplicate duel {role} {seed}/{seat}")
+            seen.add((seed, seat))
+            # 原始日志仅记录第一副牌持有者的决策时间。换牌后它对应基线。
+            n, avg = record["Steps"], record["AvgDecisionMs"]
+            if type(n) is not int or n < 0 or (n and (avg is None or avg < 0 or not math.isfinite(avg))):
+                raise ValueError(f"Invalid timing {role} {seed}/{seat}")
+            if n:
+                ms += avg * n
+                steps += n
+            a, b = plan[seed]
+            candidate = seat
+            if swapped:
+                a, b, candidate = b, a, 3 - seat
+            result = seed, winner, candidate
+            total.add(*result)
+            cells["seat", str(candidate)].add(*result)
+            cells["round", role].add(*result)
+            for name, classify in novelty.items():
+                cells[name, classify(a, b)].add(*result)
+            for name, keys in (("class_matrix", classes), ("archetype_matrix", archetypes)):
+                cells[name, keys[a], keys[b]].add(*result)
+        if len(seen) != 2 * len(plan):
+            raise ValueError(f"Missing duels for {role}: {len(seen)} of {2 * len(plan)}")
+        costs[role] = dict(decisions=steps, avg_decision_ms=ms / steps if steps else None)
+
+    tables = {}
+    for (name, key, *other), cell in sorted(cells.items()):
+        table = tables.setdefault(name, {})
+        if other:
+            table.setdefault(key, {})[other[0]] = cell.report()
+        else:
+            table[key] = cell.report()
+    return dict(total=total.report(), errors=0, error_rate=0., training_seeds=len(train),
+                exposure=counts, timing=costs, **tables)
+
+
+def records(paths):
+    for path in paths:
+        with path.open(encoding="utf-8-sig") as f:
+            for line in f:
+                yield json.loads(line)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("plan", type=Path)
+    parser.add_argument("--training", type=Path, nargs="+", required=True, help="完整采样排表，排除 Seed %% 10 == 0")
+    parser.add_argument("--primary", type=Path, nargs="+", required=True)
+    parser.add_argument("--opponent", type=Path, nargs="+", required=True)
+    args = parser.parse_args()
+    files = args.primary + args.opponent
+    if len({p.resolve() for p in files}) != len(files):
+        parser.error("Repeated duel file")
+    decks = {}
+    plan = read_plan(args.plan, decks)
+    train = training_pairs(args.training, decks, plan)
+    report = analyze(plan, train, decks, records(args.primary), records(args.opponent))
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

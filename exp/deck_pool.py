@@ -15,6 +15,54 @@ class Deck:
     companions: Counter[tuple[str, str]]
     sideboards: Counter[tuple[str, str]]
 
+    def key(self):
+        # 牌表身份不包含英雄皮肤、导入顺序、流派命名或网站编号。
+        return self.hero_class, frozenset(self.main.items()), frozenset(self.sideboards.items())
+
+
+def similar_groups(decks):
+    """同职业主牌至多换两张则连边，整个连通分量只归入一个切分。"""
+    remaining = set(decks)
+    groups = {}
+    for root in sorted(decks):
+        if root not in remaining:
+            continue
+        remaining.remove(root)
+        pending = [root]
+        while pending:
+            label = pending.pop()
+            groups[label] = root
+            deck = decks[label]
+            for name in list(remaining):
+                other = decks[name]
+                if deck.hero_class != other.hero_class:
+                    continue
+                overlap = (deck.main & other.main).total()
+                if max(deck.main.total(), other.main.total()) - overlap <= 2:
+                    remaining.remove(name)
+                    pending.append(name)
+    return groups
+
+
+def read_plan(path, decks):
+    """按种子保留双方顺序。多份排表可以共享同一套牌，标签冲突时停止。"""
+    plan = json.loads(path.read_text(encoding="utf-8"))
+    first, pairs = plan["First"], plan["Pairs"]
+    labels = [row["Label"] for row in plan["Decks"]]
+    if (type(first) is not int or first < 0 or not pairs or first + len(pairs) > 2**31
+            or len(labels) < 2 or len(set(labels)) != len(labels)):
+        raise ValueError(f"Invalid plan {path}")
+    for entry in plan["Decks"]:
+        deck = decode_deck(entry["Code"])
+        if decks.setdefault(entry["Label"], deck) != deck:
+            raise ValueError(f"Conflicting deck for {entry['Label']}")
+    result = {}
+    for seed, (a, b) in enumerate(pairs, first):
+        if any(type(i) is not int or not 0 <= i < len(labels) for i in (a, b)):
+            raise ValueError(f"Invalid deck index for seed {seed}")
+        result[seed] = labels[a], labels[b]
+    return result
+
 
 @cache
 def _catalog():
