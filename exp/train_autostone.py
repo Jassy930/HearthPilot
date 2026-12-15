@@ -543,7 +543,8 @@ class AutoStoneNet(nn.Module):
             dense[:, HAND_AGE] = 0
         return (dense - self.dense_mean) / self.dense_std
 
-    def score_states(self, batch, memory, hist_last, hist_mask, privileged=False, return_aux=False, return_rep=False):
+    def score_states(self, batch, memory, hist_last, hist_mask, privileged=False, return_aux=False, return_rep=False,
+                     *, prepared=None):
         if self.config.use_deck_context:
             if "start_memory" in batch:
                 decks, mask = batch["start_memory"], batch["start_mask"]
@@ -558,8 +559,13 @@ class AutoStoneNet(nn.Module):
                 counts = counts.masked_fill(~self.public_mask, 0)
             hist_last = memory[:, 0] + self.event_counts(counts)
             if self.config.public_history not in ("counts", "public_counts"):
-                from multideck import public_summary
-                history = public_summary(batch["ev_meta"], batch["ev_lengths"], self.config.public_history)
+                if prepared:
+                    history = batch["public_summary"]
+                    if self.config.public_history != "recent":
+                        history = history.float().log1p()
+                else:
+                    from multideck import public_summary
+                    history = public_summary(batch["ev_meta"], batch["ev_lengths"], self.config.public_history)
                 hist_last = hist_last + self.public_events(history)
         if self.config.resource_encoder == "mean":
             own = self.mean_cards(batch["deck"], batch["deck_counts"])
@@ -597,6 +603,8 @@ class AutoStoneNet(nn.Module):
         state_rep = torch.cat((cls, hist_last), dim=-1)
         value = self.value_head(state_rep).float()
         output = dict(zip(("value_logit", "aux_hp_diff", "aux_turns_left"), value.unbind(-1)))
+        if prepared == "values":
+            return output
         if return_rep:
             output["state_rep"] = state_rep
             output["tok_rep"] = state[:, 1:1 + tok.shape[1]]
@@ -627,7 +635,9 @@ class AutoStoneNet(nn.Module):
             context = summary.unsqueeze(1).expand(-1, action.shape[1], -1)
             action_context = self.pol_head1(torch.cat((context, action.relu()), dim=-1)).relu()
             logits = self.pol_head2(action_context).squeeze(-1)
-            if self.config.action_head != "v3":
+            if prepared == "policy":
+                logits = logits.float() - batch["duplicate_counts"].log()
+            elif self.config.action_head != "v3":
                 hierarchical = self.config.action_head == "hierarchical"
                 groups = action_groups(batch["act_info"], self._map_unknown_card_ids(batch["act_ids"]),
                                        batch["act_flags"], hierarchical=hierarchical)

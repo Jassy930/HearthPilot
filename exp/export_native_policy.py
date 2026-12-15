@@ -7,11 +7,12 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from action_heads import action_groups, group_counts
 from autostone_fast_inference import _serving_model, prepare_policy_rows
 from autostone_gpu_server import prev_turns_prefix_length
 from check_matchups import read_shard
 from distill_aux import TASKS
-from multideck import add_context, check_public_turns, load_decks
+from multideck import add_context, check_public_turns, load_decks, public_kind
 from train_autostone import (
     ACTION_HEADS, CARD_INITS, PUBLIC_HISTORIES, RESOURCE_ENCODERS, add_hand_age_option, clock_metrics_from_logits,
     encode_events, encode_state, eot_mask_tag_ids, load_checkpoint, pack_history, pack_states,
@@ -32,6 +33,14 @@ class Policy(torch.nn.Module):
 
     def encode_decks(self, start_cards):
         return self.model.encode_starting_decks(start_cards)
+
+    def prepared_policy(self, batch):
+        out = self.model.score_states(batch, None, None, None, prepared="policy")
+        return torch.cat((out["value_logit"][:, None], out["policy_logits"]), dim=1)
+
+    def prepared_values(self, batch):
+        out = self.model.score_states(batch, None, None, None, prepared="values")
+        return out["value_logit"][:, None]
 
     def _group(self, batch, clock):
         out = self.model(batch, return_rep=True)
@@ -64,13 +73,46 @@ class Policy(torch.nn.Module):
         return self.clock(batch)
 
 
+def prepared_inputs(batch, mode):
+    """导出时按 flat_v1 构造同形状对照，不改变普通方法的样本或历史。"""
+    values = {k: v for k, v in batch.items() if not k.startswith(("ev_", "act_"))}
+    if mode not in ("counts", "public_counts"):
+        width, dtype = {"recent": (32, np.int64), "turns": (256, np.float32), "decay": (32, np.float64)}[mode]
+        meta = batch["ev_meta"].cpu().numpy()
+        summary = np.zeros((len(meta), width), dtype=dtype)
+        for row, events, size in zip(summary, meta, batch["ev_lengths"].tolist()):
+            events = events[:size]
+            events = events[public_kind(events[:, 0])]
+            if not len(events):
+                continue
+            codes = events[:, 0] + 16 * events[:, 1]
+            if mode == "recent":
+                recent = codes[-32:]
+                row[-len(recent):] = recent
+            elif mode == "turns":
+                age = events[:, 4].max() - events[:, 4]
+                np.add.at(row, (32 * age + codes)[age < 8], 1)
+            else:
+                for code in codes:
+                    if code % 16 == 6:
+                        row *= .5
+                    row[code] += 1
+        values["public_summary"] = torch.from_numpy(summary).to(batch["dense"].device)
+    policy = {**values, **{k: v for k, v in batch.items() if k.startswith("act_")}}
+    groups = action_groups(batch["act_info"], batch["act_ids"], batch["act_flags"])
+    mask = batch["act_mask"]
+    policy["duplicate_counts"] = group_counts(groups, mask).masked_fill(~mask, 1)
+    return policy, values
+
+
 @torch.no_grad()
 def export(checkpoint, rollout, out, *, device="cuda", expect_student=None, mask_hand_age=False,
            expect_action_head=None, expect_resource_encoder=None, expect_public_history=None, expect_aux_task=None,
-           expect_card_init=None):
+           expect_card_init=None, prepared=False):
     model, vocab = load_checkpoint(checkpoint, device, mask_hand_age=mask_hand_age)
     model.eval().requires_grad_(False)
     cfg = model.config
+    prepared = prepared and cfg.use_deck_context and cfg.action_head == "flat" and model.unknown_card_id_start is None
     if expect_card_init is not None and (cfg.card_init or "none") != expect_card_init:
         raise ValueError(f"Expected card initialization {expect_card_init}, got {cfg.card_init}")
     if expect_action_head is not None and cfg.action_head != expect_action_head:
@@ -173,6 +215,9 @@ def export(checkpoint, rollout, out, *, device="cuda", expect_student=None, mask
             cards = example[0].pop("start_cards")
             methods["encode_decks"] = (cards,)
             example[0]["start_memory"], example[0]["start_mask"] = serving.encode_starting_decks(cards)
+        if prepared:
+            policy, values = prepared_inputs(example[0], cfg.public_history)
+            methods.update(prepared_policy=(policy,), prepared_values=(values,))
         if cfg.use_delta_head:
             group = dict(example[0], root_indices=torch.arange(6, device=device) % 2)
             empty = {k: v[:, :0] if k.startswith(("tok_", "act_")) else v for k, v in group.items()}
@@ -200,6 +245,10 @@ def export(checkpoint, rollout, out, *, device="cuda", expect_student=None, mask
                 batch["start_memory"], batch["start_mask"] = trace.encode_decks(cards)
             torch.testing.assert_close(trace(batch), expected, rtol=0, atol=0)
             torch.testing.assert_close(trace.values(batch), expected[:, :1], rtol=0, atol=0)
+            if prepared:
+                policy, values = prepared_inputs(batch, cfg.public_history)
+                torch.testing.assert_close(trace.prepared_policy(policy), expected, rtol=0, atol=0)
+                torch.testing.assert_close(trace.prepared_values(values), expected[:, :1], rtol=0, atol=0)
         torch.save({k: v.cpu() for k, v in dict(batch, expected=expected).items()}, out / f"batch-{size}.pt")
         print(f"batch={size} tokens={batch['tok_ids'].size(1)} actions={batch['act_info'].size(1)}")
     # 将协议和掩码与权重放在同一个文件，服务只声明已实现的推理接口。
@@ -217,8 +266,10 @@ def export(checkpoint, rollout, out, *, device="cuda", expect_student=None, mask
         info["history_mode"] = "public"  # 禁用只按当前状态缓存、会略过历史的旧客户端路径。
     tags = [version, mode, len(vocab), cfg.ev_type_vocab,
             len(global_ids), *sorted(global_ids), len(eot_ids), *sorted(eot_ids)]
-    torch.jit.save(trace, str(out / "policy.pt"), _extra_files={
-        "vocab.json": json.dumps(info), "preprocess": " ".join(map(str, tags))})
+    files = {"vocab.json": json.dumps(info), "preprocess": " ".join(map(str, tags))}
+    if prepared:
+        files["prepared"] = "flat_v1 " + cfg.public_history
+    torch.jit.save(trace, str(out / "policy.pt"), _extra_files=files)
 
 
 if __name__ == "__main__":
@@ -227,14 +278,17 @@ if __name__ == "__main__":
     parser.add_argument("checkpoint", type=Path)
     parser.add_argument("rollout", type=Path)
     parser.add_argument("out", type=Path)
+    parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda", help="与目标服务设备一致")
     parser.add_argument("--expect-student", choices=("base", "multideck"), help="核对 B/C 学生类型后再导出")
     parser.add_argument("--expect-action-head", choices=ACTION_HEADS, help="核对训练检查点的动作头")
     parser.add_argument("--expect-resource-encoder", choices=RESOURCE_ENCODERS, help="核对剩余牌库编码方式")
     parser.add_argument("--expect-public-history", choices=PUBLIC_HISTORIES, help="核对公开历史编码方式")
     parser.add_argument("--expect-aux-task", choices=("none", *TASKS), help="核对仅训练使用的辅助监督")
     parser.add_argument("--expect-card-init", choices=("none", *CARD_INITS), help="核对是否使用本地卡牌初始化")
+    parser.add_argument("--prepared", action="store_true", help="为兼容的扁平动作头附加原生预处理方法")
     args = parser.parse_args()
-    export(args.checkpoint, args.rollout, args.out, expect_student=args.expect_student, mask_hand_age=args.mask_hand_age,
+    export(args.checkpoint, args.rollout, args.out, device=args.device, expect_student=args.expect_student,
+           mask_hand_age=args.mask_hand_age,
            expect_action_head=args.expect_action_head, expect_resource_encoder=args.expect_resource_encoder,
            expect_public_history=args.expect_public_history, expect_aux_task=args.expect_aux_task,
-           expect_card_init=args.expect_card_init)
+           expect_card_init=args.expect_card_init, prepared=args.prepared)
