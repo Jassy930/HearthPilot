@@ -67,6 +67,7 @@ class Query:
     decks: int
     remaining: int
     states: int
+    wire_widths: dict[str, int]
 
     def validate(self, reply):
         if not reply or reply[0]:
@@ -107,6 +108,7 @@ def query(op, selected, vocab, decks, *, public=False):
     cfg = AutoConfig(history_mode="none", use_deck_context=decks is not None, mask_hand_age=True)
     omit_history = op == 3 and not public
     parts, actions, starting, remaining = [], [], set(), set()
+    widths = dict.fromkeys(("deck", "played", "tok_ids", "act_info", "ev_meta"), 0)
     for sample, label, events in selected:
         row = encode_state(sample, vocab, actions=op != 2, config=cfg)
         actions.append(len(row.get("act_info", ())))
@@ -130,9 +132,12 @@ def query(op, selected, vocab, decks, *, public=False):
                 recent = [dict(EventType=e["EventType"], IsOwn=e["IsOwn"], Turn=e["Turn"],
                                TargetSide=0, TurnStep=0, Delta6=[0.] * 6) for e in recent]
             row.update(encode_events(recent, vocab))
+        for name in widths:
+            widths[name] = max(widths[name], len(row.get(name, ())))
         parts.append(prefix + wire_row(row, omit_history=omit_history))
+    widths["start_cards"] = max(map(len, starting), default=0)
     head = REQUEST_HEADER.pack(op | (0x80 if decks is not None else 0), 0, 0 if op == 1 else len(parts))
-    return Query(frame(head + b"".join(parts)), actions, len(starting), len(remaining), len(set(parts)))
+    return Query(frame(head + b"".join(parts)), actions, len(starting), len(remaining), len(set(parts)), widths)
 
 
 def prepare(pools, path, info):
@@ -253,8 +258,15 @@ def measure(cases, rpc, stats, expected, warmup, repeat):
         delta = {k: after[k] - before[k] for k in ("rows", "batches", "ties", "fallback", "graphs")}
         if delta["rows"] != repeat * size or delta["batches"] != repeat:
             raise ValueError(f"独占服务计数不符 {delta}")
+        inputs = []
+        for j, q in enumerate(pair):
+            # 预热次数为奇数时，第二组先进入计时。
+            times = durations[(warmup + j) % 2::2]
+            p50, p95, p99 = np.percentile(times, [50, 95, 99]) / 1000
+            inputs.append(dict(wire_widths=q.wire_widths, actions=sum(q.actions), samples=len(times),
+                               p50_us=p50, p95_us=p95, p99_us=p99))
         p50, p95, p99 = np.percentile(durations, [50, 95, 99]) / 1000
-        results.append(dict(kind=kind, size=size, bytes=[len(q.payload) for q in pair],
+        results.append(dict(kind=kind, size=size, bytes=[len(q.payload) for q in pair], inputs=inputs,
                             unique_starting=[q.decks for q in pair], unique_remaining=[q.remaining for q in pair],
                             unique_rows=[q.states for q in pair], p50_us=p50, p95_us=p95, p99_us=p99,
                             rows_per_s=repeat * size * 1e9 / sum(durations), graphs=after["graphs"],
