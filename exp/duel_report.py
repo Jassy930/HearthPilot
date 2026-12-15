@@ -7,18 +7,14 @@ import math
 from pathlib import Path
 from statistics import NormalDist
 
-from deck_pool import read_plan, similar_groups
+from deck_pool import read_holdout, read_plan, read_plans, similar_groups
 
 
-def training_pairs(paths, decks, eval_pairs):
-    seen, train = set(eval_pairs), {}
-    for path in paths:
-        plan = read_plan(path, decks)
-        overlap = seen.intersection(plan)
-        if overlap:
-            raise ValueError(f"Reused seed {min(overlap)} in {path}")
-        seen.update(plan)
-        train.update((s, pair) for s, pair in plan.items() if s % 10)
+def training_pairs(paths, decks, eval_pairs, held=frozenset()):
+    pairs = read_plans(paths, decks, eval_pairs)
+    if held - pairs.keys():
+        raise ValueError("Held-out seeds missing from training plans")
+    train = {s: pair for s, pair in pairs.items() if s % 10 and s not in held}
     if not train:
         raise ValueError("No training pairs")
     return train
@@ -65,7 +61,12 @@ def analyze(plan, train, decks, primary, opponent):
     groups = similar_groups(decks)
     archetypes = {label: label.rsplit(" #", 1)[0] for label in decks}
     classes = {label: d.hero_class for label, d in decks.items()}
-    definitions = dict(exact={label: d.key() for label, d in decks.items()}, similar=groups, archetype=archetypes)
+    definitions = dict(exact={label: d.key() for label, d in decks.items()}, similar=groups)
+    matrices = dict(class_matrix=classes)
+    # 没有可核对的同义流派名时，不用译名差异判定未见流派。
+    if "unclassified" not in archetypes.values():
+        definitions["archetype"] = archetypes
+        matrices["archetype_matrix"] = archetypes
     counts, novelty = {}, {}
     for name, keys in definitions.items():
         novelty[name], distinct, pairs = exposure(train, keys)
@@ -100,7 +101,7 @@ def analyze(plan, train, decks, primary, opponent):
             cells["round", role].add(*result)
             for name, classify in novelty.items():
                 cells[name, classify(a, b)].add(*result)
-            for name, keys in (("class_matrix", classes), ("archetype_matrix", archetypes)):
+            for name, keys in matrices.items():
                 cells[name, keys[a], keys[b]].add(*result)
         if len(seen) != 2 * len(plan):
             raise ValueError(f"Missing duels for {role}: {len(seen)} of {2 * len(plan)}")
@@ -128,6 +129,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("plan", type=Path)
     parser.add_argument("--training", type=Path, nargs="+", required=True, help="完整采样排表，排除 Seed %% 10 == 0")
+    parser.add_argument("--holdout-seeds", type=Path, help="须与训练时的留出种子文件相同")
     parser.add_argument("--primary", type=Path, nargs="+", required=True)
     parser.add_argument("--opponent", type=Path, nargs="+", required=True)
     args = parser.parse_args()
@@ -136,7 +138,7 @@ def main():
         parser.error("Repeated duel file")
     decks = {}
     plan = read_plan(args.plan, decks)
-    train = training_pairs(args.training, decks, plan)
+    train = training_pairs(args.training, decks, plan, read_holdout(args.holdout_seeds))
     report = analyze(plan, train, decks, records(args.primary), records(args.opponent))
     print(json.dumps(report, ensure_ascii=False, indent=2))
 

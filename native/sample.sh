@@ -1,21 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 baseline=
+pool=native/hsguru-37.2.2-20261214.tsv
 compress=
 if [[ ${1-} == --zstd ]]; then
     compress=1
     shift
 fi
-if [[ -z $compress && ${1-} == --duel ]] && (( $# >= 7 && $# <= 9 )); then
+if [[ -z $compress && ${1-} == --duel ]] && (( $# >= 7 && $# <= 10 )); then
     policy=$(realpath -e -- "$2")
     baseline=$(realpath -e -- "$3")
+    if (( $# == 10 )); then pool=$(realpath -e -- "${10}"); fi
     shift 3
 elif [[ ${1-} != --duel ]] && (( $# >= 5 && $# <= 7 )); then
     policy=$(realpath -e -- "$1")
     shift
 else
     echo "用法：bash native/sample.sh [--zstd] POLICY.pt 新目录 TOP 起始种子 种子数 [进程数] [每进程并发]" >&2
-    echo "评测：bash native/sample.sh --duel 候选.pt 基线.pt 新目录 TOP 起始种子 种子数 [进程数] [每进程并发]" >&2
+    echo "评测：bash native/sample.sh --duel 候选.pt 基线.pt 新目录 TOP 起始种子 种子数 [进程数] [每进程并发] [评测牌池.tsv]" >&2
     exit 2
 fi
 run=$(realpath -m -- "$1")
@@ -32,7 +34,7 @@ if [[ -n $compress ]]; then
     [[ -x $checker ]] || { echo "请先 make -C native build/check_matchups_zstd" >&2; exit 1; }
 fi
 mkdir -- "$run"
-"$bin/matchups" native/hsguru-37.2.2-20261214.tsv "$top" "$first" "$seeds" > "$run/plan.json"
+"$bin/matchups" "$pool" "$top" "$first" "$seeds" > "$run/plan.json"
 first=$((10#$first))
 seeds=$((10#$seeds))
 if (( shards > seeds )); then shards=$seeds; fi

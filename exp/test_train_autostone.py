@@ -709,7 +709,9 @@ class VocabExpansionTest(unittest.TestCase):
             trainer.save_checkpoint(collector, self.model(), self.vocab)
             embeddings = root / "embeddings.json"
             embeddings.write_text(json.dumps({"embeddings": {"NEXT": [1.] * 256}}), encoding="utf-8")
-            games = [DeltaFineTuningTest.game(seed, trajectory=True) for seed in (1, 10)]
+            games = [DeltaFineTuningTest.game(seed, trajectory=True) for seed in (1, 10, 2, 20)]
+            held = root / "holdout.json"
+            held.write_text("[2, 20]", encoding="utf-8")
             for game in games:
                 [step] = game["Steps"]
                 step["State"]["OwnDeck"] = [{"Id": "FIRST", "Count": 1}, {"Id": "Z_NEW", "Count": 1},
@@ -718,12 +720,14 @@ class VocabExpansionTest(unittest.TestCase):
             (root / "rollout-mini.jsonl").write_text("".join(json.dumps(game) + "\n" for game in games), encoding="utf-8")
             argv = ["train_autostone.py", "exit", "--device", "cpu", "--out", str(out), "--init", str(init),
                     "--offline-pairs", f"{root}={collector}", "--anchor", str(collector), "--update-epochs", "1",
-                    "--expand-vocab-embeddings", str(embeddings)]
+                    "--expand-vocab-embeddings", str(embeddings), "--holdout-seeds", str(held)]
             with patch.object(sys, "argv", argv), contextlib.redirect_stdout(io.StringIO()):
                 trainer.main()
 
             metrics = json.loads((out / "exit-log.jsonl").read_text(encoding="utf-8"))
             self.assertEqual((metrics["train_games"], metrics["val_games"], metrics["search_policy_steps"]), (1, 1, 1))
+            self.assertEqual(metrics["holdout_games"], 2)
+            self.assertIn("holdout_policy_kl", metrics)
             self.assertIsNotNone(metrics["target_kl"])
             _, trained_vocab = trainer.load_checkpoint(out / "best.pt", "cpu")
             self.assertEqual(trained_vocab, base_vocab | {"NEXT": 5})

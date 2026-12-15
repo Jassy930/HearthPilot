@@ -69,3 +69,25 @@ python exp/duel_report.py "$duel/plan.json" \
 | B，随机初始化 V3 蒸馏 | 1679 / 2415 / 2 | 40.99% [39.72%, 42.27%] | 40.84% [38.60%, 43.08%] | 42.41% [36.84%, 47.98%] | 16.90 / 16.32 | 168.58 |
 
 A′ 区间包含 50%。B 在当前训练量下落后。两者都未达成 55% 目标。这里训练与评测仍然共享 100 套牌表、42 个近似组和 25 个流派。按排表第一方决策数加权计算时间，含搜索和服务排队。新规则或新服务上的正式横比需在同一版本重跑基线。
+
+### 2026-12-15 · 独立留出方案
+
+先按完整排表决定保留哪些对局，不读取胜负或模型预测。7 个近似组包含 10 套具体牌表，其中 3 个流派完整留出，4 个流派仅留部分构筑。任意一方命中时，整个种子及双方所有座位退出训练和普通验证。剩余种子沿用除以 10 的余数切分。原始 8,192 局由此得到 5,718 局训练、644 局验证、1,830 局留出，均保持换座成对。后续批次使用相同的流派与代表牌表，按所有批次的联合牌池重新求闭包。
+
+```bash
+plans=("$data/cpp114-4096/plan.json" "$data/cpp126-4096/plan.json")
+uv run --active python exp/deck_holdout.py --training "${plans[@]}" \
+    --archetype "Holy Paladin" --archetype "Harold Shaman" --archetype "Mill Rogue" \
+    --group "Blood DK #43726545" --group "Chef Druid #43518785" \
+    --group "XL Rafaamlock #43371080" --group "Lo'Gosh Warrior #43094191" --out "$out/held.json"
+```
+
+给 `train_autostone.py exit`、`distill_data.py`、`train_distill.py` 和 `duel_report.py` 传入同一份 `--holdout-seeds "$out/held.json"`。随机学生用更新集建立归一化统计，A′ 沿用 R12a 统计。A′ 的最佳检查点仍只按普通验证集选择。全量训练过的学生不可续接到留出试验。R12a 的历史训练覆盖未知，因此此处的“未见”仅指本次学生更新。对战另用不重复的新种子，按双方持牌方向分别统计。
+
+另一份同版本测试使用仓库原有的 `exp/standard-decks-v3722.json`。把其中 52 套牌和整个 Top100 一起分组，排除与 Top100 直接或间接相连的牌表，每个剩余组取原文件顺序的第一套。得到 38 组、38 套，联合池共 80 组。生成 TSV 时用本地序号和相等权重，两个抽样分支均为均匀分布。未核实中文牌组名对应的 HSGuru 流派，统一标为 `unclassified`，只报告具体牌表、近似组、职业和总胜率。此测试不能证明流派或跨版本泛化。
+
+```bash
+uv run --active python exp/deck_holdout.py --training "${plans[@]}" \
+    --external exp/standard-decks-v3722.json --out "$out/independent.tsv"
+bash native/sample.sh --duel "$candidate" "$r12a_export" "$out/independent" 38 8730000 1024 6 7 "$out/independent.tsv"
+```

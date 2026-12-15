@@ -231,8 +231,10 @@ uv run --active python exp/train_autostone.py exit --init checkpoints/hearthpilo
 在仓库根目录运行。第一份权重是待评测的候选，第二份是基线。输出目录必须是新目录。其余参数与采样相同，使用未参与训练的新种子。
 
 ```sh
-bash native/sample.sh --duel candidate.pt r12a.pt data/compare-8800000 100 8800000 512 12 4
+bash native/sample.sh --duel candidate.pt r12a.pt data/compare-8740000 100 8740000 512 12 4
 ```
+
+仅 `--duel` 可在每进程并发数后追加评测牌池 TSV 路径，TOP 需与所选范围匹配。参见[未见牌表和流派留出](../docs/experiments/README.md#2026-12-15--独立留出方案)。
 
 脚本启动两个本机 C++ 推理服务。每个种子抽取一对牌组。第一轮由候选持第一副牌，第二轮由基线持第一副牌，两轮各交换一次先后手。上例 512 个种子共 2,048 局。使用 Gumbel K16，可能当回合获胜时提高到 K64，`lethal_ms=0`、`mull_draws=4`、`plan_reuse=1`。评测允许复用回合计划，输出对战摘要。评测数据不送入训练，不统计为完整轨迹的采样吞吐。
 
@@ -241,7 +243,7 @@ bash native/sample.sh --duel candidate.pt r12a.pt data/compare-8800000 100 88000
 可直接用 C++ 重新核对同一排表的两组分片。检查器会拒绝缺局、重复局、错误的种子、座次或牌组、对战报错和错误的摘要格式。原始日志的 `Seat` 始终指排表第一副牌，手动检查时也要按轮次换算。
 
 ```sh
-run=data/compare-8800000
+run=data/compare-8740000
 native/build/check_matchups "$run/plan.json" --duel "$run"/primary-*.jsonl --swap "$run"/opponent-*.jsonl
 ```
 

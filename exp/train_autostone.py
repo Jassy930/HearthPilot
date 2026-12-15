@@ -27,6 +27,7 @@ from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
 from check_matchups import indexed_lines, offline_rollout_shards
+from deck_pool import read_holdout
 from eval_autostone import add_reply_search_options, nondefault_search_options, run_sharded_workers
 from experiment_worker import default_worker, is_dll, worker_prefix
 
@@ -1035,6 +1036,16 @@ def index_offline_games(pairs):
 
 def load_indexed_games(entries):
     return [json.loads(next(indexed_lines(path, offset))[1]) for path, offset, _, _ in entries]
+
+
+def split_holdout(train, val, held):
+    if not held:
+        return train, val, []
+    holdout = [entry for split in (train, val) for entry in split if entry.seed in held]
+    if held != {entry.seed for entry in holdout}:
+        raise ValueError("Held-out seeds missing from training shards")
+    return ([entry for entry in train if entry.seed not in held],
+            [entry for entry in val if entry.seed not in held], holdout)
 
 
 def value_game_shards(paths):
@@ -2941,7 +2952,10 @@ def train_delta_ft(args):
 
 def train_exit_offline(args):
     pairs = args.offline_pairs or [(directory, None) for directory in args.offline_dirs]
-    train_index, val_index = index_offline_games(pairs)
+    held = read_holdout(getattr(args, "holdout_seeds", None))
+    train_index, val_index, holdout = split_holdout(*index_offline_games(pairs), held)
+    if held and (not train_index or not val_index):
+        raise ValueError("Need validation and training games after holdout")
     if not train_index and not val_index:
         raise ValueError("No usable games in offline rollout shards")
     history_override = getattr(args, "history_mode", None)
@@ -3042,6 +3056,10 @@ def train_exit_offline(args):
                            train_games=len(train_index), val_games=len(val_index))
             metrics.update({f"{phase}_{key}": value for phase, data in (("pre", pre), ("post", post))
                             for key, value in data.items()})
+            if holdout:
+                unseen = validate_own_games(model, init_policy, holdout, vocab, args, prior_models=prior_models)
+                metrics.update(holdout_games=len(holdout))
+                metrics.update({key.replace("val_", "holdout_", 1): value for key, value in unseen.items()})
             if "val_aux_list_loss" in post:
                 metrics.update(val_aux_list_loss=post["val_aux_list_loss"], val_aux_pair_acc=post["val_aux_pair_acc"])
             if args.delta_turn_normalize:
@@ -3376,6 +3394,7 @@ def main():
             offline.add_argument("--offline-pairs", type=parse_offline_pair, nargs="+", default=[],
                                  metavar="DIR=PRIOR_CKPT",
                                  help="Train jointly from saved rollout shards and their collector checkpoints.")
+            online.add_argument("--holdout-seeds", type=Path, help="JSON seed list excluded from updates and model selection.")
             online.add_argument("--dry-run-target-kl", action="store_true",
                                 help="Measure offline target KL without training.")
             online.add_argument("--best-metric", choices=("policy_kl", "eot_vf", "combo"), default="policy_kl",
@@ -3450,6 +3469,8 @@ def main():
         if args.rollout_procs < 1:
             parser.error("--rollout-procs must be positive")
         if args.mode == "exit":
+            if args.holdout_seeds and not (args.offline_dirs or args.offline_pairs):
+                parser.error("--holdout-seeds requires --offline-dirs or --offline-pairs")
             if args.dry_run_target_kl and not (args.offline_dirs or args.offline_pairs):
                 parser.error("--dry-run-target-kl requires --offline-dirs or --offline-pairs")
             for name in ("delta-w-adv", "exit-vf-weight", "eot-hist-consist-coef", "value-anchor-weight"):

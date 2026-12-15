@@ -3,8 +3,10 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from deck_pool import Deck, read_plan, similar_groups
+from deck_holdout import held_seeds, independent_pool
+from deck_pool import Deck, read_holdout, read_plan, similar_groups
 from duel_report import analyze, exposure, training_pairs
 
 
@@ -13,6 +15,33 @@ def deck(cards, hero="MAGE", sides=()):
 
 
 class DuelReportTests(unittest.TestCase):
+    def test_holdout_closes_groups_and_excludes_either_side(self):
+        decks = {"A #1": deck("aabbcc"), "B #2": deck("bbccdd"), "B #3": deck("ccddee"),
+                 "C #4": deck("aaabbb", "DRUID"), "C #5": deck("cccddd", "DRUID")}
+        pairs = {8: ("A #1", "C #5"), 9: ("C #5", "B #2"), 10: ("B #3", "B #3"), 11: ("C #4", "C #5")}
+        self.assertEqual(held_seeds(pairs, decks, ["A #1"], []), [8, 9, 10])
+        self.assertEqual(held_seeds(pairs, decks, [], ["C"]), [8, 9, 11])
+        for labels in ([], ["D"], ["A", "C"]):
+            with self.assertRaises(ValueError):
+                held_seeds(pairs, decks, [], labels)
+        with patch("deck_holdout.decode_deck", side_effect=deck):
+            tsv = independent_pool({"A #1": decks["A #1"]}, ["bbccdd", "ccddee", "xxxxxx", "xxxxxy", "zzzzzz"])
+            self.assertEqual(tsv.splitlines()[1:], ["3\tunclassified\t1\txxxxxx", "5\tunclassified\t1\tzzzzzz"])
+
+    def test_holdout_file_and_report_exclude_training_and_validation_seeds(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "held.json"
+            for invalid in ([], [1, 1], [1, True], [-1], {"seed": 2}):
+                path.write_text(json.dumps(invalid))
+                with self.assertRaises(ValueError):
+                    read_holdout(path)
+            path.write_text("[8, 10]")
+            pairs = {8: ("a", "b"), 9: ("b", "b"), 10: ("a", "a")}
+            with patch("duel_report.read_plans", return_value=pairs):
+                self.assertEqual(training_pairs([], {}, {}, read_holdout(path)), {9: ("b", "b")})
+                with self.assertRaisesRegex(ValueError, "missing"):
+                    training_pairs([], {}, {}, {11})
+
     def test_similarity_connects_indirect_neighbors_without_splitting_sideboards(self):
         decks = dict(a=deck("aabbcc"), b=deck("bbccdd"), c=deck("ccddee"),
                      d=deck("aabbcc", "DRUID"), e=deck("aabbcc", sides=[("a", "x")]),
@@ -64,6 +93,13 @@ class DuelReportTests(unittest.TestCase):
         self.assertEqual(report["archetype_matrix"]["B"]["A"]["draws"], 1)
         self.assertEqual(report["class_matrix"]["MAGE"]["DRUID"]["draws"], 0)
         self.assertEqual(report["exact"]["seen_pair"], report["total"])
+
+    def test_unclassified_external_pool_does_not_claim_new_archetypes(self):
+        self.decks["unclassified #1"] = deck("uvwxyz")
+        report = self.run_report()
+        self.assertNotIn("archetype", report["exposure"])
+        self.assertNotIn("archetype_matrix", report)
+        self.assertIn("class_matrix", report)
 
     def test_incomplete_or_invalid_round_is_rejected(self):
         for field, value in (("Seat", 2), ("Error", "bad"), ("Winner", -1), ("Primary", "B #2"),

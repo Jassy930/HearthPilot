@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import torch
 
 import train_autostone as auto
+from deck_pool import read_holdout
 
 
 def file_stamp(path):
@@ -21,12 +22,7 @@ def prepare_data(args, model, *, keep_stats=False):
     if not shards:
         raise ValueError("No training shards found")
     plans = [root / "plan.json" for root in args.offline_dirs if (root / "plan.json").is_file()]
-    held = set()
-    if args.holdout_seeds:
-        seeds = json.loads(args.holdout_seeds.read_text())
-        if not isinstance(seeds, list) or not seeds or any(type(n) is not int for n in seeds):
-            raise ValueError("Expected a nonempty JSON array of held-out seeds")
-        held.update(seeds)
+    held = read_holdout(args.holdout_seeds)
     source = dict(files=list(map(file_stamp, shards + plans)), held=sorted(held),
                   dense_dim=model.config.dense_dim, eot=auto.eot_mask_settings(model.config))
     index = args.data_index
@@ -61,15 +57,12 @@ def prepare_data(args, model, *, keep_stats=False):
         if not train:
             raise ValueError("No training games after holdout")
 
-    if index and fit and hasattr(auto, "indexed_games"):
+    if index and fit:
         # 集成训练器提供逐局物理偏移，可在单次解压中同时完成索引和统计。
         auto.set_dense_stats(model, training_games())
     else:
         train, val = auto.index_offline_games([(path, None) for path in args.offline_dirs])
-        if held:
-            holdout = [entry for group in (train, val) for entry in group if entry.seed in held]
-            train = [entry for entry in train if entry.seed not in held]
-            val = [entry for entry in val if entry.seed not in held]
+        train, val, holdout = auto.split_holdout(train, val, held)
         if train and fit:
             auto.set_dense_stats(model, (auto.load_indexed_games([entry])[0] for entry in train))
 

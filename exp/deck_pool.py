@@ -64,6 +64,29 @@ def read_plan(path, decks):
     return result
 
 
+def read_plans(paths, decks, reserved=()):
+    pairs = {}
+    seen = set(reserved)
+    for path in paths:
+        plan = read_plan(path, decks)
+        overlap = seen.intersection(plan)
+        if overlap:
+            raise ValueError(f"Reused seed {min(overlap)} in {path}")
+        pairs.update(plan)
+        seen.update(plan)
+    return pairs
+
+
+def read_holdout(path):
+    if path is None:
+        return set()
+    seeds = json.loads(path.read_text(encoding="utf-8"))
+    if (not isinstance(seeds, list) or not seeds or any(type(s) is not int or s < 0 for s in seeds)
+            or len(set(seeds)) != len(seeds)):
+        raise ValueError("Expected a nonempty JSON array of distinct held-out seeds")
+    return set(seeds)
+
+
 @cache
 def _catalog():
     facts = Path(__file__).resolve().parents[1] / "fasterstone/facts/violet-hold-2026-09.json"
