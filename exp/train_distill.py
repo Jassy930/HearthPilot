@@ -91,7 +91,11 @@ def run(args):
                 raise ValueError(f"Expected {key}={expected}, got {actual}")
     elif args.init_v3:
         from transfer_v4 import initialize
-        model = initialize(args.init_v3, vocab, args.seed, args.student == "multideck", **options).to(args.device)
+        model = initialize(args.init_v3, vocab, args.seed, args.student == "multideck", **options)
+        if args.deck_readout_init:
+            from transfer_deck_init import initialize_deck_readout
+            initialize_deck_readout(model)
+        model = model.to(args.device)
     elif args.from_collector:
         if not collector.config.use_deck_context or collector.priv_critic is not None:
             raise ValueError("Self-update requires a public multi-deck collector")
@@ -112,6 +116,8 @@ def run(args):
     init = model.config.variants()
     if args.init_v3:
         init["from_v3"] = True
+        if args.deck_readout_init:
+            init["deck_readout_init"] = True
     if args.no_dropout:
         init["no_dropout"] = True
     if args.branch_lr_scale != 1:
@@ -267,6 +273,7 @@ def main():
     parser.add_argument("--out", type=Path)
     parser.add_argument("--from-collector", action="store_true", help="C 自博弈从本轮采样参数和归一化统计接续更新")
     parser.add_argument("--init-v3", type=Path, help="迁移无历史 V3 的公开决策参数及归一化，搜索先验仍来自 --collector")
+    parser.add_argument("--deck-readout-init", action="store_true", help="迁移时将牌表分支的零初始化移到输出投影")
     parser.add_argument("--no-dropout", action="store_true", help="训练时关闭 dropout，与离线 ExIt 的前向模式一致")
     parser.add_argument("--branch-lr-scale", type=float, default=1.,
                         help="从 V3 迁移到多牌组模型时，新增参数相对主干的学习率倍数")
@@ -296,6 +303,8 @@ def main():
     args = parser.parse_args()
     if args.lr is None:
         args.lr = 3e-6 if args.init_v3 else 3e-4
+    if args.deck_readout_init and (not args.init_v3 or args.student != "multideck"):
+        parser.error("--deck-readout-init requires --init-v3 --student multideck")
     if args.branch_lr_scale != 1 and (not args.init_v3 or args.student != "multideck"
                                       or args.branch_lr_scale <= 0 or not math.isfinite(args.lr * args.branch_lr_scale)):
         parser.error("--branch-lr-scale requires a positive multiplier with --init-v3 --student multideck")
