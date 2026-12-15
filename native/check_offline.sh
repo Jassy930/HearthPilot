@@ -119,7 +119,8 @@ echo "$(cat "$pool.sha256")  $pool" | sha256sum -c -
 proof=$root/fasterstone/tests/engine-proof/bin/Release/net10.0/EngineProof.dll
 isolated "$bin/EngineProof" --il-calls "$proof"
 # 旧录制使用仓库随附的池。两端都要验证，避免各自能往返但定义、元数据或分支行为不同。
-for suite in recorded-rules fair-ectoplasm suppressed-hand snapshot-definitions snapshot-field-metadata; do
+for suite in recorded-rules fair-ectoplasm suppressed-hand snapshot-definitions snapshot-field-metadata \
+    fair-transfer fair-discard fair-augur ev-hooks-regressions b18-t-generated b15-assemble-cards b18-t-misc-rajh-cards; do
     (cd "$root/exp" && dotnet "$proof" "--$suite-only") > "$run/ref/$suite.txt"
     (cd "$root/exp" && isolated "$bin/EngineProof" "--$suite-only") > "$run/native/$suite.txt"
     grep -q '^PASS ' "$run/ref/$suite.txt"
