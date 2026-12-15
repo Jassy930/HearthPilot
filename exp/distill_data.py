@@ -193,9 +193,7 @@ def prepare_data(args, model, *, keep_stats=False, index_workers=0):
         for path, rows in zip(paths, parts, strict=True):
             for offset, key, stats in rows:
                 seed = key[0]
-                if key in seen:
-                    raise ValueError(f"Duplicate training game {key}")
-                seen.add(key)
+                auto.check_unique_game(seen, key)
                 split = holdout if seed in held else train if seed % 10 else val
                 split.append(auto.OfflineGame(path, offset, seed, None))
                 yield from stats

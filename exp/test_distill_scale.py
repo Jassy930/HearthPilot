@@ -72,6 +72,58 @@ def held(tmp_path):
     return held
 
 
+@pytest.mark.parametrize("seed", [1, 10, 2, 20])
+@pytest.mark.parametrize("location", ["same", "shard", "directory"])
+@pytest.mark.parametrize("mode", ["fit", "keep", "evaluate"])
+def test_duplicate_games_rejected_before_split(tmp_path, held, seed, location, mode):
+    dirs = [tmp_path]
+    if location == "directory":
+        dirs.append(tmp_path / "other")
+        dirs[-1].mkdir()
+    path = dirs[-1] / ("sibling-1.jsonl" if location == "shard" else "rollout-0.jsonl")
+    with path.open("a") as stream:
+        print(json.dumps(dict(sample(.5), Seed=seed, Seat=2, GroupId=0, Winner=0)), file=stream)
+    index = tmp_path / "data.pt"
+    stats = SimpleNamespace(config=auto.AutoConfig(), dense_mean=torch.zeros(128), dense_std=torch.ones(128))
+    for target in (index, None):
+        args = SimpleNamespace(offline_dirs=dirs, data_index=target, holdout_seeds=held, evaluate=mode == "evaluate")
+        with pytest.raises(ValueError, match=rf"Duplicate training game \({seed}, 2, 0\)"):
+            prepare_data(args, stats, keep_stats=mode == "keep")
+        assert not index.exists()
+
+
+def test_no_index_preserves_groups_priors_and_statistics(tmp_path, held):
+    with (tmp_path / "sibling-1.jsonl").open("w") as stream:
+        for group, winner in ((0, -1), (1, 1)):
+            print(json.dumps(dict(sample(.5), Seed=1, Seat=2, GroupId=group, Winner=winner)), file=stream)
+    prior = tmp_path / "collector.pt"
+    index = tmp_path / "data.pt"
+    args = SimpleNamespace(offline_dirs=[tmp_path], data_index=index, holdout_seeds=held, evaluate=None,
+                           offline_pairs=[(tmp_path, prior)] * 2)
+    stats = SimpleNamespace(config=auto.AutoConfig(), dense_mean=torch.full((128,), -1.), dense_std=torch.ones(128))
+    direct = auto.index_offline_games(args.offline_pairs)
+    scanned = prepare_data(args, stats, keep_stats=True)
+    assert scanned[:3] == auto.split_holdout(*direct, {2, 20})
+    assert list(map(len, scanned[:3])) == [7, 2, 4]
+    assert all(e.prior_key == prior.resolve() for split in scanned[:3] for e in split)
+    assert stats.dense_mean.eq(-1).all() and not index.exists()
+    args.data_index = None
+    args.evaluate = True
+    assert prepare_data(args, stats) == scanned and stats.dense_mean.eq(-1).all()
+    args.evaluate = False
+    args.offline_pairs = None
+    fitted = prepare_data(args, stats)
+    mean, std = stats.dense_mean.clone(), stats.dense_std.clone()
+    args.data_index = index
+    assert prepare_data(args, stats) == fitted
+    assert torch.equal(mean, stats.dense_mean) and torch.equal(std, stats.dense_std)
+    args.offline_pairs = [(tmp_path, prior)]
+    stats.dense_mean.fill_(-1)
+    with patch.object(auto, "indexed_games", side_effect=AssertionError("unexpected scan")):
+        assert prepare_data(args, stats, keep_stats=True) == scanned
+    assert stats.dense_mean.eq(-1).all()
+
+
 def test_export_examples_skip_held_validation_and_private_labels(tmp_path, held):
     plan = dict(Decks=[dict(Label=name, Code=name) for name in ("mine", "other", "held")])
     (tmp_path / "plan.json").write_text(json.dumps(plan))
