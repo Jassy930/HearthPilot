@@ -23,6 +23,7 @@ internal static partial class TurnValueExperiment
         FairImportedHistory();
         FairKnownResources();
         FairAzshara();
+        FairBoardReturns();
         FairDeckChanges();
         FairCopySpells();
         FairNabSource();
@@ -597,6 +598,57 @@ internal static partial class TurnValueExperiment
                 Require(EncodeOwnDeck(view.Facts.OwnDeckKnowledge).SequenceEqual(expected), "Azshara search deck.");
             Require(root.Facts.OwnDeckKnowledge.ContainsKey(keep), "Azshara mutated the search root.");
         }
+    }
+
+    private static void FairBoardReturns()
+    {
+        bool transferred = false, retained = false;
+        foreach (int seed in new[] { 11, 2, 17, 31 })
+        {
+            var game = FairFixture(CardClass.DRUID);
+            var p = game.CurrentPlayer;
+            p.BaseMana = 10;
+            var old = Add(p.Opponent, "BE_349t", Zone.PLAY);
+            Add(p, "CS2_231", Zone.PLAY);
+            var source = Add(p, seed is 2 or 11 ? "EDR_232" : "MEND_046t", Zone.HAND);
+            if (source.Card.Id == "MEND_046t") PayloadRules.StoreCard(source, 1, Cards.FromId("EDR_232"));
+            var trace = FairTrace(game);
+            var changed = Generic.ChangeEntityBlock(p.Opponent, old, Cards.FromId("EDR_844"), true);
+            trace.BeforeDecision(game);
+            game.SetRandomSeed(seed);
+            bool Play(PlayerTask t) => t.Source == source;
+            var move = BotAction.From(Legal(game, 0).First(Play));
+            var root = SrbFair(game, 1, seed, trace.Ledger(1));
+            var branch = root.ApplyLegal(move);
+            var consumed = SrbFair(game, 1, seed, trace.Ledger(1)).ApplyConsumable(move, true);
+            FairMove(game, trace, Play);
+            transferred |= changed.Controller == p;
+            retained |= changed.Controller == p.Opponent;
+            foreach (int seat in new[] { 1, 2 })
+            {
+                var player = Seat(game, seat);
+                var expected = AutoCounts(player.DeckZone.Select(c => c.Card.Id));
+                Require(SrbEncode(game, trace, seat).State.OwnDeck.SequenceEqual(expected),
+                    $"Typhoon after transform, live seat {seat}, seed {seed}.");
+                var rebuilt = SrbFair(game, seat, seed, trace.Ledger(seat));
+                Require(EncodeOwnDeck(rebuilt.Facts.OwnDeckKnowledge).SequenceEqual(expected),
+                    $"Typhoon after transform, rebuilt seat {seat}, seed {seed}.");
+            }
+            foreach (var view in new[] { branch, consumed })
+            {
+                var expected = AutoCounts(view.FingerprintGame.Player1.DeckZone.Select(c => c.Card.Id));
+                Require(EncodeOwnDeck(view.Facts.OwnDeckKnowledge).SequenceEqual(expected),
+                    $"Typhoon after transform, search seed {seed}.");
+            }
+            Require(root.Facts.OwnDeckKnowledge.Count == 1, "Typhoon changed root.");
+            var owner = changed.Controller;
+            Require(changed.Card.Id == "EDR_844" && changed.Zone == owner.DeckZone, "Expected transformed board return.");
+            Generic.Draw(owner, changed);
+            trace.BeforeDecision(game);
+            Require(!trace.Ledger(owner.PlayerId).Known(game, owner).ContainsKey("EDR_844"),
+                "Drawing a transformed return must remove its visible definition.");
+        }
+        Require(transferred && retained, "Typhoon must test both owners.");
     }
 
     private static void FairDeckChanges()

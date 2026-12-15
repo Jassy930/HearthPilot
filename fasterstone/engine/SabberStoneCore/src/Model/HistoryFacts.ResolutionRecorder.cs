@@ -67,10 +67,19 @@ namespace SabberStoneCore.Model
                 finally { _game.TaskQueue.EndEvent(); }
             }
         }
+        internal IPlayable BoardReturn;
+        internal long LastBoardReturn { get; private set; }
         internal void Residence(IPlayable entity,Zone zone,bool entered)
         {
-            if(zone==Zone.HAND || zone==Zone.DECK)
-                Store.Append(new ResidenceChangedFact(Seq,Turn,entity.Controller.Id,Active,Store.ResidenceEntity(entity,zone,entered),zone,entered));
+            if(zone!=Zone.HAND && zone!=Zone.DECK) return;
+            string card = null;
+            if (entered && zone == Zone.DECK && ReferenceEquals(entity, BoardReturn))
+            {
+                card = Actions.DiscoverRealRules.VisibleBase(entity.Card)?.Id;
+                BoardReturn = null;
+                LastBoardReturn = Store.RecordCount + 1;
+            }
+            Store.Append(new ResidenceChangedFact(Seq,Turn,entity.Controller.Id,Active,Store.ResidenceEntity(entity,zone,entered),zone,entered,card));
         }
         internal void ResidenceReplaced(IPlayable oldEntity,IPlayable newEntity,Zone zone)
         { if(oldEntity.Id!=newEntity.Id) { Residence(oldEntity,zone,false);Residence(newEntity,zone,true); } }

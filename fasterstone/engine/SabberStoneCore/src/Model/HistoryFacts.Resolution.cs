@@ -97,8 +97,10 @@ namespace SabberStoneCore.Model
         public int EntityId { get; }
         public Zone Zone { get; }
         public bool Entered { get; }
-        internal ResidenceChangedFact(long s,int t,int c,int a,int entity,Zone zone,bool entered) : base(s,t,c,a)
-        { EntityId=entity;Zone=zone;Entered=entered; }
+        // 仅供本次对局的观察记忆，和展示日志一样不改变历史快照格式。
+        [NonSerialized] internal readonly string BoardCardId;
+        internal ResidenceChangedFact(long s,int t,int c,int a,int entity,Zone zone,bool entered,string boardCardId=null) : base(s,t,c,a)
+        { EntityId=entity;Zone=zone;Entered=entered;BoardCardId=boardCardId; }
         internal override string Payload()=>FormattableString.Invariant($"{EntityId},{(int)Zone},{(Entered?1:0)}");
     }
     public readonly struct HistoryResidence

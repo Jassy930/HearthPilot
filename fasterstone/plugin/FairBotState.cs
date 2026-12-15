@@ -2470,14 +2470,16 @@ public sealed class FairBotState
                     (offers ??= new Dictionary<int, string>())[show.Entity.Id] = show.Entity.Name;
             }
         }
-        if (offers == null) return known;
         var history = player.Game.HistoryFacts;
         Dictionary<string, int> updated = null;
         for (long i = cursor + 1; i <= history.RecordCount; i++)
         {
             if (history.RecordAt(i) is not ResidenceChangedFact { Zone: EngineZone.DECK, Entered: true } move ||
-                move.ControllerId != player.Id || !offers.Remove(move.EntityId, out string definition) ||
+                move.ControllerId != player.Id || move.EntityId == 0 ||
                 !player.Game.IdEntityDic.TryGetValue(move.EntityId, out var entity) || entity.Zone != player.DeckZone) continue;
+            string definition = move.BoardCardId;
+            if (definition == null && (offers == null || !offers.Remove(move.EntityId, out definition))) continue;
+            if (history.Query.LatestResidence(move.EntityId, EngineZone.DECK) != move) continue;
             updated ??= new Dictionary<string, int>(known ?? ownDeckKnowledge, StringComparer.Ordinal);
             updated.TryGetValue(definition, out int count);
             updated[definition] = count + 1;
@@ -2817,7 +2819,8 @@ public sealed class FairBotState
 #endif
         if (!consume) known = AfterDepartures(clone);
 #if ENGINE_SOURCE
-        if (offers != null || nab != 0) known = AfterReturns(player, cursor, offers, nab, known);
+        if (offers != null || nab != 0 || (deckRoots != null && clone.Facts.LastBoardReturn > cursor))
+            known = AfterReturns(player, cursor, offers, nab, known);
         if (OwnDeckLedger.IsSpellCopy(dbf)) known = AfterSpellCopies(player, action.Source, dbf, Bot.DeckZone.Count, known);
         if (dbf is 116495 or 119928 && clone.PowerHistory.Full.Any(entry =>
             entry is SabberStoneCore.Kettle.PowerHistoryBlockStart { BlockType: BlockType.POWER } power && power.Source == action.Source))
