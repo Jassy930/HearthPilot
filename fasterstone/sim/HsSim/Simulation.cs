@@ -403,6 +403,11 @@ public static class Simulation
             {
                 if (!Process(probe.Game, probe.Task)) throw new InvariantException("clone.rejected", $"action {step}");
                 EqualState(game, probe.Game, "clone.advance", step);
+#if SOURCE_ENGINE
+                // 精确克隆只记录分支后的历史，在相同行动结束时比较本步数据包。
+                if (Canonical.Value(game.PowerHistory.Last) != Canonical.Value(probe.Game.PowerHistory.Last))
+                    throw new InvariantException("clone.history", $"action {step}");
+#endif
             }
             step++;
             clones.RemoveAll(probe => probe.Until <= step);
@@ -441,6 +446,15 @@ public static class Simulation
             error.Data["cloneState"] = after;
             throw error;
         }
+#if SOURCE_ENGINE
+        // 原有状态摘要按实体号排序，不含随机流或牌库的物理顺序。
+        if (!original.Random.CaptureState().Equals(clone.Random.CaptureState()))
+            throw new InvariantException("clone.rng", $"action {step}");
+        static IEnumerable<int> Deck(Controller player) => player.DeckZone.Select(c => c.Id);
+        if (!Deck(original.Player1).SequenceEqual(Deck(clone.Player1)) ||
+            !Deck(original.Player2).SequenceEqual(Deck(clone.Player2)))
+            throw new InvariantException("clone.deck", $"action {step}");
+#endif
     }
 
     public static void Finish(GameRecord record, Game game)
