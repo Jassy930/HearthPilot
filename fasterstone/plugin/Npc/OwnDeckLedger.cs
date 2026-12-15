@@ -72,6 +72,7 @@ internal sealed class OwnDeckLedger
         var plays = facts.OfType<CardPlayedFact>().Where(f => f.Sequence >= start && f.ControllerId == player.Id).ToLookup(f => f.EntityId);
         var playCounts = new Dictionary<int, int>();
         CardPlayedFact currentPlay = null;
+        int playOption = 0;
         var deckMoves = facts.OfType<ResidenceChangedFact>().Where(f => f.Sequence >= start && f.ControllerId == player.Id && f.Zone == EngineZone.DECK).ToLookup(f => f.EntityId);
         var hand = facts.OfType<HandEnteredFact>().Where(f => f.Sequence >= start && f.ControllerId == player.Id).ToLookup(f => f.EntityId);
         void Remember(int id, string definition)
@@ -149,6 +150,7 @@ internal sealed class OwnDeckLedger
                 {
                     int index = playCounts.TryGetValue(block.Source, out int count) ? count : 0;
                     currentPlay = plays[block.Source].Skip(index).FirstOrDefault();
+                    playOption = block.Index + 1;
                     playCounts[block.Source] = index + 1;
                 }
                 // dbf 116495 is EDR_873, Envoy of the Glade: its Battlecry turns the Neutral cards in its player's deck
@@ -160,6 +162,7 @@ internal sealed class OwnDeckLedger
                     && currentPlay.DefinitionKnown)
                 {
                     if (currentPlay.DbfId == 116495) effects[currentPlay.Sequence] = DeckOperationKind.Transform;
+                    if (currentPlay.DbfId == 119928) effects[currentPlay.Sequence] = AzsharaOption(playOption);
                     if (currentPlay.DbfId == 122833 && GeneratedSlots(game.PowerHistory.Full, block, player.PlayerId).Any())
                         effects[currentPlay.Sequence] = DeckOperationKind.ReplaceAll;
                     if (IsSpellCopy(currentPlay.DbfId))
@@ -361,7 +364,11 @@ internal sealed class OwnDeckLedger
         return new PreparedDeckSample(initialBag, prepared.ToArray(), player.DeckZone.Count, druidPool);
     }
 
-    internal enum DeckOperationKind { Add, Remove, Transform, ReplaceAll, CopySpells, CopyHoly }
+    internal enum DeckOperationKind { Add, Remove, Transform, ReplaceAll, CopySpells, CopyHoly, EmpowerCity, EmpowerWell }
+    internal static DeckOperationKind AzsharaOption(int option) =>
+        option == 1 ? DeckOperationKind.EmpowerCity : DeckOperationKind.EmpowerWell;
+    internal static string EmpoweredLocation(DeckOperationKind kind) =>
+        kind == DeckOperationKind.EmpowerCity ? "TIME_211t2" : "TIME_211t1";
     internal static bool IsSpellCopy(int dbf) => dbf is 126425 or 130327; // JAIL_882、BE_143
     internal static DeckOperationKind CopyKind(int dbf) =>
         dbf == 130327 ? DeckOperationKind.CopyHoly : DeckOperationKind.CopySpells;
@@ -508,6 +515,12 @@ internal sealed class OwnDeckLedger
                         for (int i = 0; i < bag.Count; i++)
                             if (bag[i].Definition != null && bag[i].Definition != DruidSlot && Cards.FromId(bag[i].Definition).Class == CardClass.NEUTRAL)
                                 bag[i] = new Slot(DruidSlot, bag[i].Original);
+                        break;
+                    case DeckOperationKind.EmpowerCity:
+                    case DeckOperationKind.EmpowerWell:
+                        string location = EmpoweredLocation(operation.Kind);
+                        for (int i = 0; i < bag.Count; i++)
+                            if (bag[i].Definition == location) bag[i] = new Slot(location + "t", bag[i].Original);
                         break;
                     case DeckOperationKind.Add:
                         bag.Add(operation.Slot);

@@ -22,6 +22,7 @@ internal static partial class TurnValueExperiment
         FairOpponentPlays();
         FairImportedHistory();
         FairKnownResources();
+        FairAzshara();
         FairDeckChanges();
         FairCopySpells();
         FairNabSource();
@@ -538,6 +539,35 @@ internal static partial class TurnValueExperiment
         Verify(game, trace, 1, ["CS2_231"], "one unseen removal");
         Require(trace.Ledger(1).Sample(game, player, 37).Values.Sum() == 3,
             "A sampled search world must still allocate all remaining slots.");
+    }
+
+    private static void FairAzshara()
+    {
+        foreach (int option in new[] { 1, 2 })
+        foreach (bool both in new[] { false, true })
+        {
+            string keep = option == 1 ? "TIME_211t2" : "TIME_211t1";
+            string destroy = option == 1 ? "TIME_211t1" : "TIME_211t2";
+            var deck = Enumerable.Repeat("CS2_182", 8).Append(keep).ToList();
+            if (both) deck.Add(destroy);
+            var game = FairFixture(CardClass.DRUID, deck.ToArray());
+            var p = game.CurrentPlayer;
+            p.BaseMana = 10;
+            var source = Add(p, "TIME_211", Zone.HAND);
+            var trace = FairTrace(game);
+            bool Play(PlayerTask task) => task.Source == source && task.ChooseOne == option;
+            var move = BotAction.From(Legal(game, 0).First(Play));
+            var root = SrbFair(game, 1, 37, trace.Ledger(1));
+            var branch = root.ApplyLegal(move);
+            var consumed = SrbFair(game, 1, 53, trace.Ledger(1)).ApplyConsumable(move, true);
+            FairMove(game, trace, Play);
+            var expected = AutoCounts(Enumerable.Repeat("CS2_182", 4).Append(keep + "t"));
+            Require(AutoCounts(p.DeckZone.Select(c => c.Card.Id)).SequenceEqual(expected), "Azshara fixture.");
+            Require(SrbEncode(game, trace, 1).State.OwnDeck.SequenceEqual(expected), "Azshara live deck.");
+            foreach (var view in new[] { branch, consumed })
+                Require(EncodeOwnDeck(view.Facts.OwnDeckKnowledge).SequenceEqual(expected), "Azshara search deck.");
+            Require(root.Facts.OwnDeckKnowledge.ContainsKey(keep), "Azshara mutated the search root.");
+        }
     }
 
     private static void FairDeckChanges()

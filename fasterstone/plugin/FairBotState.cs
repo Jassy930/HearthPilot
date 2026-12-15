@@ -2722,7 +2722,7 @@ public sealed class FairBotState
         int dbf = deckRoots != null && action.Type == PlayerTaskType.PLAY_CARD &&
             game.IdEntityDic.TryGetValue(action.Source, out var played) ? played.Card.AssetId : 0;
         int nab = dbf == 125571 ? action.Source : 0;
-        bool observe = opaqueQuestRewards.Count != 0 || nab != 0 || dbf == 116495 || OwnDeckLedger.IsSpellCopy(dbf);
+        bool observe = opaqueQuestRewards.Count != 0 || nab != 0 || dbf is 116495 or 119928 || OwnDeckLedger.IsSpellCopy(dbf);
         consume = consume && !game._hasLazyChildren && (allowEndTurn || action.Type != PlayerTaskType.END_TURN) && RewindKeep == null && !observe
             && (game.PowerHistory == null || !game.PowerHistory.CapturesPackets);
         var clone = consume ? game : observe ? game.CloneExact(history: true) :
@@ -2819,11 +2819,26 @@ public sealed class FairBotState
 #if ENGINE_SOURCE
         if (offers != null || nab != 0) known = AfterReturns(player, cursor, offers, nab, known);
         if (OwnDeckLedger.IsSpellCopy(dbf)) known = AfterSpellCopies(player, action.Source, dbf, Bot.DeckZone.Count, known);
-        if (dbf == 116495 && clone.PowerHistory.Full.Any(entry =>
+        if (dbf is 116495 or 119928 && clone.PowerHistory.Full.Any(entry =>
             entry is SabberStoneCore.Kettle.PowerHistoryBlockStart { BlockType: BlockType.POWER } power && power.Source == action.Source))
-            known = new SortedOwnDeckKnowledge((known ?? ownDeckKnowledge)
-                .Where(pair => Cards.FromId(pair.Key).Class != CardClass.NEUTRAL)
-                .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal));
+        {
+            var remaining = known ?? ownDeckKnowledge;
+            if (dbf == 116495)
+                known = new SortedOwnDeckKnowledge(remaining.Where(pair => Cards.FromId(pair.Key).Class != CardClass.NEUTRAL)
+                    .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal));
+            else
+            {
+                string location = OwnDeckLedger.EmpoweredLocation(OwnDeckLedger.AzsharaOption(action.ChooseOne));
+                if (remaining.TryGetValue(location, out int count))
+                {
+                    var updated = new Dictionary<string, int>(remaining, StringComparer.Ordinal);
+                    updated.Remove(location);
+                    updated.TryGetValue(location + "t", out int prior);
+                    updated[location + "t"] = prior + count;
+                    known = new SortedOwnDeckKnowledge(updated);
+                }
+            }
+        }
 #endif
         var result = WithDeckKnowledge(clone, known);
 #if ENGINE_SOURCE
