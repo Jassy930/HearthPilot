@@ -112,6 +112,25 @@ internal static partial class TurnValueExperiment
                 RecordChoiceSearch(game, trace.ForkReplay(), Legal(game, trace.Steps.Count), rows, prefer: "CS2_231");
                 if (!backlog)
                 {
+                    var joint = Game.LoadSnapshot(game.SaveSnapshot());
+                    var jointTrace = trace.ForkReplay();
+                    var fullOwner = joint.CurrentPlayer;
+                    QuestRules.AddPlayerEffect(fullOwner, fullOwner.Hero, "JAIL_509e");
+                    while (!fullOwner.HandZone.IsFull) Add(fullOwner, "CS2_182", Zone.HAND);
+                    Generic.Draw(fullOwner);
+                    jointTrace.BeforeDecision(joint);
+                    IPlayable Pending(Controller player) =>
+                        PayloadRules.Entries(player.AppliedEnchantments.Single(e => e.Card.Id == "JAIL_509e")).Single();
+                    Require(Pending(fullOwner).Card.Id == "CS2_029", "Expected the visible survivor in the backlog.");
+                    var jointTemplate = GumbelTemplate(joint, seat, jointTrace);
+                    foreach (int seed in new[] { 2, 17, 37 })
+                    {
+                        var projected = jointTemplate.Instantiate(seed).FingerprintGame.CurrentPlayer;
+                        Require(Pending(projected).Card.Id == "CS2_029" && Entries(projected).Length == slots &&
+                            Entries(projected).Count(e => e.Card.Id == "CS2_029") == 1,
+                            $"Backlog and void samples mixed for seat {seat}, seed {seed}.");
+                        rows.AddRange(Entries(projected).Select(c => c.Card.Id));
+                    }
                     foreach (bool full in new[] { false, true })
                     {
                         var next = Game.LoadSnapshot(game.SaveSnapshot());
