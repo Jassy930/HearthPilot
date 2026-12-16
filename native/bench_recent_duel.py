@@ -2,6 +2,7 @@
 import argparse
 from collections import Counter
 import csv
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -105,14 +106,51 @@ def client_counts(run, phase, shards):
     return cache, max(seconds)
 
 
+def profile(line, result):
+    values = iter(map(int, line.split()))
+
+    def read(keys):
+        names = keys.split()
+        fields = dict(zip(names, islice(values, len(names)), strict=True))
+        require(min(fields.values()) >= 0, "诊断计数为负")
+        return fields
+
+    p = read("polls mixed clears collect_ns policy_ns value_ns send_ns deck_host_ns")
+    ops = p["ops"] = {i: read("frames rows forward_ns other_ns") for i in ("root", "value", "branch")}
+    total = Counter()
+    for name in ("policy", "value"):
+        bins = p[name] = {}
+        lower, rows, ns = 1, 0, 0
+        for upper in (8, 32, 64, 128, 256):
+            cell = read("blocks rows ns prepared misses miss_ns encoded")
+            n, b, m = cell["rows"], cell["blocks"], cell["misses"]
+            require(lower*b <= n <= upper*b and cell["prepared"] <= n and m <= b
+                    and m <= cell["encoded"] <= min(n, upper*m) and cell["miss_ns"] <= cell["ns"],
+                    "批量或牌表编码统计异常")
+            bins[f"{lower}-{upper}"] = cell
+            lower = upper + 1
+            total.update(cell)
+            rows += n
+            ns += cell["ns"]
+        expected = ops["value"]["rows"] if name == "value" else ops["root"]["rows"] + ops["branch"]["rows"]
+        require(rows == expected and ns <= p[name + "_ns"], f"{name} 帧和批次不符")
+    require(next(values, None) is None and 0 < p["polls"] <= total["blocks"] - p["mixed"]
+            and p["mixed"] <= p["polls"] and p["clears"] <= total["misses"] and p["deck_host_ns"] <= total["ns"]
+            and all(o["other_ns"] <= o["forward_ns"] and o["frames"] <= o["rows"] for o in ops.values())
+            and ops["root"]["frames"] == ops["root"]["rows"] and total["blocks"] == result["batches"]
+            and total["rows"] == result["rows"] and total["prepared"] == result["prepared"], "诊断与服务快照不符")
+    return p
+
+
 def service_counts(run, role, arm, stats):
     log = (run / ("server.log" if role == "candidate" else "baseline.log")).read_text()
     port, = re.findall(r"^READY (\d+)$", log, re.M)
     require(port == fields(run)[role + "_port"], "服务端口不符")
     prepared, recent = counters(log)
+    traces = re.findall(r"^Deck profile (.+)$", log, re.M)
     prep = role == "candidate" and arm != "C"
     split = role == "candidate" and arm == "B"
-    require(len(prepared) == 3 * prep and len(recent) == 3 * split
+    require(len(prepared) == 3 * prep and len(recent) == 3 * split and len(traces) == 3 * (prep and arm == "P")
             and log.splitlines().count("Recent graph enabled") == int(split), f"{role} 服务快照缺失或选路错误")
     rounds = {}
     for i, phase in enumerate(PHASES[1:], 1):
@@ -128,6 +166,8 @@ def service_counts(run, role, arm, stats):
             ready = prepared[i] - prepared[i-1]
             require(0 <= ready <= n, "预处理计数异常")
             result.update(prepared=ready, unprepared=n-ready)
+        if traces:
+            result["profile"] = profile(traces[i], result)
         if split:
             calls, captures, replays = (x-y for x, y in zip(recent[i], recent[i-1]))
             require(0 <= captures + replays <= calls <= min(ready, b) and min(captures, replays) >= 0
@@ -158,9 +198,9 @@ def run(args):
     from duel_report import duel_conditions, records
 
     build, out = args.build.resolve(), args.out.resolve()
-    original, recent = (build / "policy_server").resolve(strict=True), args.recent.resolve(strict=True)
+    original, target = (build / "policy_server").resolve(strict=True), args.target.resolve(strict=True)
     q, r = args.query.resolve(strict=True), args.baseline.resolve(strict=True)
-    require(not original.samefile(recent) and not q.samefile(r), "需要两套不同服务和两个不同模型")
+    require(not original.samefile(target) and not q.samefile(r), "需要两套不同服务和两个不同模型")
     require(args.seeds >= args.shards >= 1 and args.workers >= 1, "无效并发或种子数")
     require(all(path.is_file() for path in args.training), "缺少训练排表")
     check = build / "check_matchups_zstd"
@@ -177,7 +217,7 @@ def run(args):
         sample = root / "sample"
         local = root / "native/build"
         local.mkdir(parents=True)
-        server = recent if arm == "B" else original
+        server = target if arm in ("B", "P") else original
         for name, path in (("cpp", build / "cpp"), ("matchups", build / "matchups"),
                            ("check_matchups", check), ("policy_server", server)):
             (local / name).symlink_to(path.resolve(strict=True))
@@ -238,7 +278,19 @@ def run(args):
         print(json.dumps(result), flush=True)
         counts = Counter()
         for phase in PHASES[1:]:
-            counts.update(service["candidate"][phase])
+            info = service["candidate"][phase]
+            counts.update({k: v for k, v in info.items() if k != "profile"})
+            if "profile" in info:
+                p = info["profile"]
+                bins = [cell for side in ("policy", "value") for cell in p[side].values()]
+                small = sum(p[side][width]["ns"] for side in ("policy", "value") for width in ("1-8", "9-32"))
+                print("PROFILE", phase, "collect/policy/value/send/deck_host_s",
+                      *(round(p[k + "_ns"]/1e9, 4) for k in ("collect", "policy", "value", "send", "deck_host")),
+                      "mixed/polls", p["mixed"], p["polls"], "misses/blocks", sum(c["misses"] for c in bins),
+                      info["batches"], "clears", p["clears"], "miss_blocks_s", round(sum(c["miss_ns"] for c in bins)/1e9, 4),
+                      "small_blocks_s", round(small/1e9, 4), "branch_rows", p["ops"]["branch"]["rows"],
+                      "policy_wait_value_request_s",
+                      round((p["ops"]["root"]["other_ns"] + p["ops"]["branch"]["other_ns"])/1e9, 4))
         c = clock["candidate"]
         table.append((label, round(engine, 3), round(c["avg_decision_ms"], 3),
                       round(clock["baseline"]["avg_decision_ms"], 3), round(c["p95_ms"], 2), round(c["p99_ms"], 2),
@@ -258,12 +310,13 @@ if __name__ == "__main__":
         snapshot(Path(sys.argv[2]), sys.argv[3])
     else:
         parser = argparse.ArgumentParser(description=__doc__)
-        for name in ("build", "recent", "query", "baseline", "out"):
+        for name in ("build", "target", "query", "baseline", "out"):
             parser.add_argument(name, type=Path)
         parser.add_argument("--training", nargs="+", type=Path, required=True)
         parser.add_argument("--first", type=int, default=9410000)
         parser.add_argument("--seeds", type=int, default=64)
         parser.add_argument("--shards", type=int, default=8)
         parser.add_argument("--workers", type=int, default=6)
-        parser.add_argument("--order", choices=("A", "B", "C", "AB", "ABBA", "ACCA"), default="ABBA")
+        parser.add_argument("--order", choices=("A", "B", "C", "P", "AB", "ABBA", "ACCA"), default="ABBA",
+                            help="A 原版预处理，B 独立拆图，C 关闭预处理。P 单独使用 deck_profile.patch 的诊断目标")
         run(parser.parse_args())

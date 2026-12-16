@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from bench_recent_duel import client_counts, driver, fields, games, service_counts, snapshot
+from bench_recent_duel import client_counts, driver, fields, games, profile, service_counts, snapshot
 
 
 class RecentDuel(unittest.TestCase):
@@ -79,6 +79,24 @@ class RecentDuel(unittest.TestCase):
             f.write_text('{"games":2,"seconds":1}\n' + bad)
             with self.assertRaises(ValueError):
                 client_counts(self.run_dir, "primary", 2)
+
+    def test_profile(self):
+        # 一轮有两个策略请求、一个估值请求。策略缺一副牌表，按原批量重算。
+        head = [1, 1, 0, 2, 150, 40, 4, 12]
+        ops = [1, 1, 190, 40, 1, 6, 190, 150, 1, 39, 190, 40]
+        policy = [0]*14 + [1, 40, 131, 40, 1, 131, 2] + [0]*14
+        value = [1, 6, 35, 6, 0, 0, 0] + [0]*28
+        counts = dict(rows=46, batches=2, prepared=46)
+        line = " ".join(map(str, head + ops + policy + value))
+        p = profile(line, counts)
+        self.assertEqual(p["policy"]["33-64"]["encoded"], 2)
+        self.assertEqual(p["ops"]["branch"]["other_ns"], 40)
+        for bad in (line + " 0", line[:-2], line.replace("131 40", "131 39"),
+                    line.replace("1 39", "1 40"), line.replace("150 40", "129 40")):
+            with self.assertRaises(ValueError):
+                profile(bad, counts)
+        with self.assertRaises(ValueError):
+            profile(line, counts | {"batches": 3})
 
     def test_only_times_removed(self):
         def run(ms, turn):
