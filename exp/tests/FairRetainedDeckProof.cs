@@ -75,6 +75,12 @@ internal static partial class TurnValueExperiment
                 trace.Ledger(seat).Sample(game, owner, 37, retained);
                 int slots = Entries(owner).Length;
                 Require(retained.Count == slots, $"{id}/{seat}: {retained.Count} samples for {slots} retained slots.");
+                if (backlog)
+                {
+                    var known = trace.Ledger(seat).Known(game, owner);
+                    Require(known.Values.Sum() == owner.DeckZone.Count && known.GetValueOrDefault("CS2_029") == 1,
+                        $"{id}/{seat}: public overdraw should remove exactly one known spell.");
+                }
                 var template = GumbelTemplate(game, seat, trace);
                 var loaded = GumbelTemplate(Game.LoadSnapshot(game.SaveSnapshot()), seat, trace);
                 var cloned = GumbelTemplate(game.CloneExact(history: true), seat, trace);
@@ -89,6 +95,7 @@ internal static partial class TurnValueExperiment
                             $"{id}/{seat}: retained cards changed on clone or reload.");
                     rows.AddRange(entries);
                     if (!backlog) continue;
+                    Require(entries.Single() == "CS2_029", $"{id}/{seat}: lost publicly shown backlog card.");
                     var play = AutoSearchTasks(state).First(t => t is PlayCardTask && t.Source.Card.Id == "CS2_231");
                     var next = state.ApplyLegal(BotAction.From(play)).FingerprintGame.CurrentPlayer;
                     Require(next.HandZone.IsFull && next.HandZone.Last().Card.Id == entries.Single() &&

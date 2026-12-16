@@ -107,6 +107,9 @@ internal sealed class OwnDeckLedger
             }
             if (entered) { deckArrivals[id] = index + 1; visibleSnapshots.Remove(id); }
         }
+        // 一张牌可以多次回洗。用展示发生时的入库次数定位本次离库，不能取整局最后一次。
+        ResidenceChangedFact CurrentDeparture(int id) => deckMoves[id].Where(f => !f.Entered)
+            .Skip(Math.Max(0, (deckArrivals.TryGetValue(id, out int count) ? count : 0) - 1)).FirstOrDefault();
         void ObserveHand(int id, bool entered)
         {
             if (!snapshots.TryGetValue(id, out var snapshot)) return;
@@ -127,6 +130,10 @@ internal sealed class OwnDeckLedger
         }
         foreach (var entry in game.PowerHistory?.Full ?? Enumerable.Empty<IPowerHistoryEntry>())
         {
+            if (entry is PowerHistoryRetainedOverdraw shown && shown.Player == player.Id &&
+                CurrentDeparture(shown.Entity.Id) is { } overdraw &&
+                DiscoverRealRules.VisibleCardId(shown.Entity) is string label && label.Length > 0)
+                frozen[overdraw.Sequence] = label;
             if (entry is PowerHistoryBlockStart block)
             {
                 if (block.OpeningCardId is "TIME_875t" or "TIME_020" or "CATA_EVENT_110")
@@ -208,8 +215,7 @@ internal sealed class OwnDeckLedger
                     if (zones.TryGetValue(change.EntityId, out int origin) && origin == (int)EngineZone.DECK
                         && (change.Value == (int)EngineZone.GRAVEYARD || change.Value == (int)EngineZone.REMOVEDFROMGAME))
                     {
-                        var departure = deckMoves[change.EntityId].Where(f => !f.Entered)
-                            .Skip(Math.Max(0, (deckArrivals.TryGetValue(change.EntityId, out int count) ? count : 0) - 1)).FirstOrDefault();
+                        var departure = CurrentDeparture(change.EntityId);
                         // The public SHOW immediately before this exit describes the burn, not its old insertion.
                         if (departure != null && revealedArrivals.TryGetValue(change.EntityId, out long arrival))
                         {
