@@ -83,6 +83,16 @@ class WorkerCommandTest(unittest.TestCase):
 
 
 class TrainingDefaultsTest(unittest.TestCase):
+    def test_exit_respects_openmp_thread_limit(self):
+        argv = ["train", "exit", "--init", "init.pt", "--offline-dirs", ".", "--out", ".", "--device", "cpu",
+                "--dry-run-target-kl"]
+        for limit, expected in (("1", 1), ("8", 2)):
+            with (self.subTest(limit=limit), patch.dict("os.environ", OMP_THREAD_LIMIT=limit),
+                  patch.object(sys, "argv", argv), patch.object(trainer, "train_exit_offline"),
+                  patch.object(torch, "set_num_threads") as threads):
+                trainer.main()
+                threads.assert_called_once_with(expected)
+
     def test_training_cost_uses_selected_device_and_all_parameters(self):
         model = torch.nn.Linear(2, 3)
         model.bias.requires_grad_(False)
