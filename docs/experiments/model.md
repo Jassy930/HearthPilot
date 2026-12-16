@@ -2817,6 +2817,8 @@ python exp/distill_probe.py --device cuda --all --mask-hand-age --collector "$r1
 
 `validation.training_budgets` 列出各臂训练来源类型、切分、步数和累计搜索目标数。使用这一选项时核对训练索引、普通验证和留出偏移的共同前缀、公开池及冻结采集器，末步必须对应同目录恢复权重。同索引同一步的累计搜索目标数必须相同。随机学生匹配本次训练统计，迁移、ExIt 和自更新匹配采集器统计及固定语义。三层留出仅支持延期评分的随机学生，另传 `--holdout-seeds "$held8" --defer-holdout`，普通验证局数按实际切分。核验不再扫描训练轨迹，不能替代 `holdout_audit.verify_index`，也不能凭训练声明证明采集服务加载了哪份导出。
 
+同一步的学习率随完整训练预算变化。报告中的 `peak_lr` 取主干配置，`step_lrs` 列出断点优化器各组去重后的实际学习率。缺失时分别为 null 和空列表。检查按各自配置复算蒸馏历史的预热和余弦、单轮 ExIt 恒定学习率及当前参数组倍率。仍需对照预注册峰值，尤其是 A′ 显式指定的 `--lr 3e-6`。例如峰值 3e−4 的随机学生在第 11,250 步，5 万局末步为 3e−5，10 万局轮中约为 1.76148e−4。
+
 **自采续训。** 复用已采 512 局本轮数据和原始采集器，460 训、52 验，共 115 步。A′ 或 exflat 用离线 ExIt 的 `--init "$r/collector.pt" --no-omniscient-critic`，已有扁平头不再加 `--flat-lr-scale`。V4-S 可用上文已验证的 `--student multideck --from-collector`，也可单独用同样的 ExIt 配方。用不同输出目录，共用本轮同一个索引。先在当前批次核验本轮更新，再固定原教师和旧普通验证检查遗忘。
 
 ```bash
