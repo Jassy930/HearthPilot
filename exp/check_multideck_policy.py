@@ -142,6 +142,7 @@ def check(checkpoint, policy, rollout, out, device, port, mask_hand_age=False):
     assert info.get("mask_hand_age", False) == cfg.mask_hand_age
     assert info.get("action_head", "v3") == cfg.action_head and info.get("token_init") == cfg.token_init
     assert info.get("combat_bias", False) == cfg.combat_bias, "Policy combat_bias mismatch"
+    assert info.get("deck_summary", False) == cfg.deck_summary, "Policy deck_summary mismatch"
     assert info.get("resource_encoder", "mean") == cfg.resource_encoder
     assert info.get("v4_size") == cfg.variants().get("v4_size"), "Policy v4_size mismatch"
     assert info.get("aux_task") == cfg.aux_task
@@ -153,6 +154,7 @@ def check(checkpoint, policy, rollout, out, device, port, mask_hand_age=False):
         assert remote["use_deck_context"] and remote["vocab"] == vocab
         assert remote.get("action_head", "v3") == cfg.action_head and remote.get("token_init") == cfg.token_init
         assert remote.get("combat_bias", False) == cfg.combat_bias, "Server combat_bias mismatch"
+        assert remote.get("deck_summary", False) == cfg.deck_summary, "Server deck_summary mismatch"
         assert remote.get("resource_encoder", "mean") == cfg.resource_encoder
         assert remote.get("v4_size") == info.get("v4_size"), "Server v4_size mismatch"
         assert remote.get("public_history", "counts") == cfg.public_history

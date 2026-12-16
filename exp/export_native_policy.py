@@ -108,12 +108,15 @@ def prepared_inputs(batch, mode):
 @torch.no_grad()
 def export(checkpoint, rollout, out, *, device="cuda", expect_student=None, mask_hand_age=False,
            expect_action_head=None, expect_resource_encoder=None, expect_public_history=None, expect_aux_task=None,
-           expect_card_init=None, expect_combat_bias=None, expect_bound_attacks=None, expect_v4_size=None, prepared=False):
+           expect_card_init=None, expect_combat_bias=None, expect_bound_attacks=None, expect_v4_size=None, prepared=False,
+           expect_deck_summary=None):
     model, vocab = load_checkpoint(checkpoint, device, mask_hand_age=mask_hand_age)
     model.eval().requires_grad_(False)
     cfg = model.config
-    prepared = (prepared and cfg.use_deck_context and cfg.action_head in ("flat", "query")
+    prepared = (prepared and cfg.use_deck_context and (cfg.action_head in ("flat", "query") or cfg.deck_summary)
                 and model.unknown_card_id_start is None)
+    if expect_deck_summary is not None and cfg.deck_summary != expect_deck_summary:
+        raise ValueError(f"Expected deck_summary={expect_deck_summary}, got {cfg.deck_summary}")
     if expect_card_init is not None and (cfg.card_init or "none") != expect_card_init:
         raise ValueError(f"Expected card initialization {expect_card_init}, got {cfg.card_init}")
     if expect_action_head is not None and cfg.action_head != expect_action_head:
@@ -291,17 +294,19 @@ if __name__ == "__main__":
     parser.add_argument("--expect-student", choices=("base", "multideck"), help="核对 B/C 学生类型后再导出")
     parser.add_argument("--expect-v4-size", choices=V4_SIZES, help="核对多牌组主干规模")
     parser.add_argument("--expect-action-head", choices=ACTION_HEADS, help="核对训练检查点的动作头")
+    parser.add_argument("--expect-deck-summary", action=argparse.BooleanOptionalAction, help="核对本人牌表摘要分支")
     parser.add_argument("--expect-combat-bias", action=argparse.BooleanOptionalAction, help="核对是否启用攻血差偏置")
     parser.add_argument("--expect-bound-attacks", action=argparse.BooleanOptionalAction, help="核对归一化前的攻击限幅")
     parser.add_argument("--expect-resource-encoder", choices=RESOURCE_ENCODERS, help="核对剩余牌库编码方式")
     parser.add_argument("--expect-public-history", choices=PUBLIC_HISTORIES, help="核对公开历史编码方式")
     parser.add_argument("--expect-aux-task", choices=("none", *TASKS), help="核对仅训练使用的辅助监督")
     parser.add_argument("--expect-card-init", choices=("none", *CARD_INITS), help="核对是否使用本地卡牌初始化")
-    parser.add_argument("--prepared", action="store_true", help="为兼容的扁平动作头附加原生预处理方法")
+    parser.add_argument("--prepared", action="store_true", help="为兼容的多牌组模型附加原生预处理方法")
     args = parser.parse_args()
     export(args.checkpoint, args.rollout, args.out, device=args.device, expect_student=args.expect_student,
            mask_hand_age=args.mask_hand_age, expect_v4_size=args.expect_v4_size,
            expect_action_head=args.expect_action_head, expect_resource_encoder=args.expect_resource_encoder,
            expect_public_history=args.expect_public_history, expect_aux_task=args.expect_aux_task,
            expect_card_init=args.expect_card_init, expect_combat_bias=args.expect_combat_bias,
-           expect_bound_attacks=args.expect_bound_attacks, prepared=args.prepared)
+           expect_bound_attacks=args.expect_bound_attacks, expect_deck_summary=args.expect_deck_summary,
+           prepared=args.prepared)

@@ -61,14 +61,14 @@ def initialize(path, vocab, seed, multideck, *, action_head="v3", public_history
 
 
 @torch.no_grad()
-def public_student(old, multideck, *, action_head, public_history="counts", seed=None):
+def public_student(old, multideck, *, action_head, public_history="counts", seed=None, deck_summary=False):
     c = old.config
     if (not c.mask_hand_age or c.arch_version != 3 or c.history_mode != "none" or c.use_deck_context
             or c.eot_mask_version != 3 or c.action_head != "v3" or action_head not in ("v3", "flat", "query")):
         raise ValueError("Transfer requires masked hand ages, EOT v3 and a no-history V3 source with a v3 head")
     cfg = replace(c, use_deck_context=multideck, history_layers=1 if multideck else c.history_layers,
                   use_omniscient_critic=False, use_clock_head=False, use_delta_head=False, delta_arch=1,
-                  action_head=action_head, public_history=public_history)
+                  action_head=action_head, public_history=public_history, deck_summary=deck_summary)
     if seed is not None:
         torch.manual_seed(seed)
     model = auto.AutoStoneNet(len(old.sem_emb), cfg)
@@ -87,7 +87,10 @@ def public_student(old, multideck, *, action_head, public_history="counts", seed
         model.history_norm.weight.zero_()
         model.history_norm.bias.zero_()
         model.event_counts.weight.zero_()
-        model.event_counts.bias.zero_()
+        if deck_summary:
+            model.hist_proj.weight.zero_()
+        else:
+            model.event_counts.bias.zero_()
         for block in model.state_blocks:
             block.cross.kv.bias.zero_()
             block.cross.out.bias.zero_()
