@@ -72,6 +72,8 @@ function action(s){
   body=body.replace(/^(.+?) \(([a-zA-Z0-9_]+)(?:, cost (-?\d+))?\)/,(_,name,id,cost)=>(data.names[id] || name)+(cost===undefined?"":"（"+cost+" 费）"))
   body=body.replace(/^(.+?)(?= \(\d+\/)/,name=>data.names[name]||name)
     .replace(/(Enemy|Own) (.+?)(?= \(\d+\/)/g,(_,side,name)=>side+" "+(data.names[name]||name))
+    .replace(/\[ChooseOne: ([^\]]+)\]/g,(_,name)=>"【抉择 · "+(data.names[name]||name)+"】")
+    .replace(/\((\d+) atk\)/g,"（$1 攻）")
     .replaceAll(" -> "," → ").replaceAll("Enemy ","对方").replaceAll("Own ","己方")
     .replaceAll("Hero ","英雄 ").replaceAll(" HP + "," 血 + ").replaceAll(" Armor"," 甲")
     .replaceAll(" at pos "," 站位 ").replaceAll("pos ","位置 ").replaceAll("Taunt","嘲讽").replaceAll(" DS"," 圣盾")
