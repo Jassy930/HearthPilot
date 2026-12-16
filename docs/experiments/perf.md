@@ -2977,3 +2977,113 @@ python -B "$suite/bench_compact_decks.py" timed "${args[@]}" --model mixed-flat
 - 实战默认 ABBA，每臂使用 9410000 起相同的 64 个旧初筛种子，HSGuru 37.2.2 Top100 双抽，换持牌换座共 256 局。8×6、BF16、Gumbel K16/K64、`lethal_ms=0`、换牌抽样 4、计划复用 1。两轮扣除预热后汇总 `misses/batches` 和 `encoded/rows`。各组 CSV 同时给出两侧非换牌决策、含换牌与不含换牌回合的 P50/P95/P99、首次超时、停搜、拒绝、整程局/时和决策/秒、CPU 秒及单进程最大 RSS。两轮最慢分片秒数之和仅估算引擎耗时。固定搜索事后按 500 毫秒结算，真实限时单独比较实际工作量。并发组批可能影响 BF16，去计时后的摘要差异与同批预测差异分开报告。
 
 2026-12-16 北京时间 12:55，dt（9950X3D、RTX 5090）只用逻辑核 26、nice 19，限 256 MiB，禁交换和 CUDA。两个候选与原实战清单核对通过。按训练索引离线读取，均从相同的 43 局取足 36 副牌表，最宽 30，所选策略最多 68 个动作，耗时 0.66 秒，峰值 RSS 52,408 KiB。新增 3 项合成检查通过。替身验证了两包的固定与限时流程、预测字节差异拦截和运行包变化拒绝。未运行真实推理和实战，缓存收益待测。
+
+## 2026-12-16 · 9410095 主轮两座随并发改变的首个动作差异
+
+**旧、新引擎各自都出现单路两胜、8×6 两负。复现这次胜负反转无需切换引擎。** 在有逐步动作记录的新版中，主座 1 最先改变动作的是 R12a，主座 2 是 mixed-flat。尚不能把反转归因于 BF16、某一模型、缓存或线程竞态。
+
+### 已有实测
+
+北京时间 16:00–16:02，dt（9950X3D、RTX 5090），`diag9410095-stage52`。旧版 run43 `b5cb9fb`、新版 run48 `ad0cfcf`，均用冻结服务 `29541b1`。第十三批 5 万局、训练种子 42 的 mixed-flat 对 R12a，双方 BF16。HSGuru 37.2.2 Top100 独立双抽，主轮候选持 #43304272 恶魔猎手，对手持 #42562432 机械猎人。两局都是座 1 先手。Gumbel K16，可能斩杀升 K64，`lethal_ms=0 mull_draws=4 plan_reuse=1`，屏蔽手牌年龄，开客户端缓存和牌表预处理，关闭牌表整图。服务分别确认 `flat_v1 public_counts`、`unsupported`。固定搜索，无回合时限，胜负按实际终局。
+
+各臂从 9410095 起，先用 9410094 独立预热 4 局。排表的 100 副牌及重叠的配对前缀一致。表中只看 `primary-0.jsonl` 的 9410095，终局回合按主座 1 / 2 排列。秒数包含启动、预热、所有种子、交换持牌及校验。
+
+| 进程 × 每进程并发上限 | 每臂种子 | 旧版候选胜局，终局回合 | 新版候选胜局，终局回合 | 旧版 / 新版整程秒 |
+| --- | ---: | --- | --- | --- |
+| 1×1，旧新新旧 | 1 | 两次均 2，15 / 18 | 两次均 2，15 / 18 | 7.45、7.65 / 7.47、7.37 |
+| 2×1 | 2 | 2，15 / 18 | 2，15 / 18 | 8.12 / 8.92 |
+| 8×6 | 24 | 0，18 / 20 | 0，22 / 18 | 15.81 / 16.41 |
+
+八臂退出码均为 0，主轮及交换持牌轮共 224 局通过校验，另有 32 局预热。`search-log.json` 的模拟世界和动作拒绝均为 0。每个版本内，两次单路与 2×1 的目标两局去掉耗时字段后相同。新版这三次的离线回放 `.turns` 也逐字节相同。跨版本即使单路同胜，主座 2 的候选计划复用命中仍为旧 14、新 18，斩杀升档次数为旧 7、新 3。旧摘要没有合法数和下标，无法核对跨版动作序列。
+
+新版 `new1` 对 `new86`，从 0 起逐条比 `DecisionTimes` 的行动座、回合、原始合法数和所选下标，包含换牌。两处首差前的四元组均一致。用 `autostone-replay-verify` 产出的回合记录核对，首差回合的起始可见字段和此前动作也相同。
+
+| 主座 | 决策序号 | 回合内动作 | 行动座及模型 | 合法数 | 单路 → 8×6 |
+| --- | ---: | --- | --- | ---: | --- |
+| 1 | 23 | T8 第 2 个 | 2，R12a | 18 | 17 Arcane Missiles `EX1_277` → 16 Ball of Spiders `CORE_AT_062` |
+| 2 | 48 | T14 第 4 个 | 2，mixed-flat | 10 | 8 Sizzling Cinder `TLC_249` → 4 Gargantuan Slitherer `BE_204`，均在位置 0 |
+
+新版[对战循环](../../exp/AutoStoneWorker.cs)在选择后、执行前记录原始合法表中的下标。动作首差可能晚于搜索内部首差。[客户端](../../exp/AutoStoneGpuClient.cs)只给静态无历史包的分支请求做线程内缓存和批内去重。这里适用 R12a，公开历史的 mixed-flat 不启用。冻结服务按每次 `poll` 收齐的请求合批，mixed-flat 分策略和估值走实际尺寸，R12a 可混批、分桶和近分重算。客户端汇总缺少逐请求批形和回包。此前的固定输入检查中，mixed-flat 跨批形出现过首选变化，未核过这里的实局回包。[搜索](../../exp/AutoStoneSearch.cs)的根温度为 0，但后续模拟仍可按正温度采样。即使根策略首选相同，分支采样、估值和计划复用仍可能改变最终动作。
+
+### 下一项实验（未执行）
+
+只用新版补两臂。两组都固定目标进程的任务，改变共享服务的外部流量。
+
+- 8×1 对 `new1`。第 0 片仍串行跑目标种子两座，增加七个进程，各跑一个种子。
+- 1×6 对 `new86`。保留第 0 片的三个种子、六局和并发上限，移去其余七个进程。
+
+两臂共 44 局另加 8 局预热。按上表估计预留约半分钟，主控确认有余量并持有 GPU 锁后，在同一 Bash 环境中串行执行两段命令。`V` 指向包含 `build` 和 `runs` 的实验根目录，使用 run48 的 `sample.sh` 及 `duel-holder48` 中的搜索审计脚本。
+
+```bash
+set -euo pipefail
+V=$(realpath -e "${V:?}")
+runs=$V/runs
+ref=$runs/diag9410095-stage52
+out=$(mktemp -d "$runs/diag9410095-layout.XXXXXXXX")
+echo "$out"
+cd -P "$V/build/run48"
+cmp "$V/build/run43/native/build/policy_server" native/build/policy_server
+export HEARTHPILOT_DECK_PREP=1 HEARTHPILOT_DECK_GRAPHS=0
+for spec in 'new81 8 8 1' 'new16 3 1 6'; do
+    read -r tag n shards workers <<< "$spec"
+    d=$out/$tag
+    nice -n 12 /usr/bin/time -vo "$d.time" bash native/sample.sh --duel \
+        "$runs/strict43-50000-seed42/export-mixed-flat/policy.pt" "$runs/r12a-18/policy.pt" \
+        "$d" 100 9410095 "$n" "$shards" "$workers" >"$d.log" 2>&1
+    python3 -B "$V/build/duel-holder48/exp/audit_search_logs.py" "$d" --roots >"$d/search-log.json"
+    grep -F '"Seed":9410095,' "$d/primary-0.jsonl" >"$d/pair.jsonl"
+    CUDA_VISIBLE_DEVICES='' native/build/cpp/Experiment autostone-replay-verify \
+        matchups="$d/plan.json" in="$d/pair.jsonl" turn_log="$d/pair.turns"
+done
+```
+
+按座对照两端，先核版本、启动项、配对和目标局完整性。首差输出为零起始序号及两条四元组，`None` 表示两串相同。
+
+```bash
+python3 -IB - "$ref" "$out" <<'PY'
+import csv, json, sys
+from itertools import zip_longest
+from pathlib import Path
+ref, out = map(Path, sys.argv[1:])
+plan = json.loads((ref/'new86/plan.json').read_bytes())
+def read(d, sizes):
+    with (d/'duel-run.tsv').open(newline='') as f:
+        m = dict(csv.reader(f, dialect='excel-tab'))
+    actual = tuple(int(m.pop(k)) for k in ('seeds','shards','workers'))
+    assert actual == sizes
+    for k in ('candidate_port','baseline_port'):
+        del m[k]
+    assert json.loads((d/'plan.json').read_bytes()) == dict(plan, Pairs=plan['Pairs'][:sizes[0]])
+    audit = json.loads((d/'search-log.json').read_bytes())
+    assert audit['games'] == 4*sizes[0] and not audit['affected_games']
+    with (d/'primary-0.jsonl').open(encoding='utf-8-sig') as f:
+        games = [g for g in map(json.loads, f) if g['Seed'] == 9410095]
+    assert sorted(g['Seat'] for g in games) == [1,2]
+    assert all(g['FirstSeat'] == 1 and not g.get('Error') for g in games)
+    return m, {g['Seat']: g for g in games}
+
+def seq(g):
+    return [(t['Seat'], t['Turn'], t['LegalCount'], t['LegalIndex']) for t in g['DecisionTimes']]
+
+def first(x, y):
+    pairs = zip_longest(seq(x), seq(y))
+    return next(((i,a,b) for i,(a,b) in enumerate(pairs) if a != b), None)
+
+meta, single = read(ref/'new1', (1,1,1))
+other, many = read(ref/'new86', (24,8,6))
+assert meta == other
+assert first(single[1], many[1]) == (23, (2,8,18,17), (2,8,18,16))
+assert first(single[2], many[2]) == (48, (2,14,10,8), (2,14,10,4))
+for tag, size in [('new81',(8,8,1)), ('new16',(3,1,6))]:
+    m, games = read(out/tag, size)
+    assert m == meta
+    for seat in (1,2):
+        g = games[seat]
+        print(tag, seat, 'winner', g['Winner'], 'vs_new1', first(single[seat], g),
+              'vs_new86', first(many[seat], g))
+PY
+```
+
+逐座判断是否复现 `new86` 的首差。`vs_new1` 须匹配上表的完整四元组变化，`vs_new86` 应为 `None` 或晚于该步，再核对 `pair.turns` 中的实际动作。8×1 若复现，目标进程内多局并行并非必要条件，先查共享服务组批和外部负载。1×6 若复现，另外七个进程并非必要条件，同进程多个客户端仍会合批。若只复现胜负、出现更早首差或两臂均未复现，保留为不同路径，不推断并发阈值。如需复测，优先选能重现该首差的最小配置。
+
+短测中该种子位于第 0 片开头，正式 9410000 起的 1,024 种子中它排第 96，服务和线程缓存前缀不同。单个开发种子不估计发生率。要归因到数值，仍须从换牌起按模型和局内调用顺序找到首个相同请求、不同回包，先核验同批同序能否逐字节复现，再固定目标输入和缓存路径，仅改变合批上下文，观察分数变化能否传到同一改选。若请求先变，先查计划命中、合法顺序、模拟世界和随机数消费序号。现有回放只重做规则结算，没有这些搜索内部记录。
