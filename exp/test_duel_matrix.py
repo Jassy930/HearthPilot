@@ -216,6 +216,15 @@ def test_mulligan_only_requires_identical_offers(duel):
                 g["MulliganTrial"] = dict(Seat=seat, Cards=["x"], Kept=[trial == "run"])
             path.write_text("".join(json.dumps(g) + "\n" for g in games))
     assert table(duel)["MAGE", "DRUID"]["mulligan_only"]
+
+    def same_indices(game):
+        for action in game["DecisionTimes"]:
+            action.update(LegalCount=2, LegalIndex=0)
+
+    for trial in ("run", "compare_run"):
+        change(duel[trial][1], same_indices)
+    with pytest.raises(ValueError, match="candidate mulligan"):
+        table(duel)
     change(duel["compare_run"][1], lambda r: r["MulliganTrial"].update(Cards=["y"]))
     with pytest.raises(ValueError, match="mulligan offers"):
         table(duel)
