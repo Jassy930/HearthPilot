@@ -127,6 +127,10 @@ $("play").onclick=()=>{
   timer=setInterval(()=>jump($("seek").valueAsNumber+1),5000)
 }
 document.addEventListener("visibilitychange",()=>{if(document.hidden)stop()})
+const start=/^#g([12])-t([1-9]\d*)$/.exec(location.hash)
+const linked=start && Number(start[2])<=data.matches[Number(start[1])-1].turns.length
+if(linked) $("game").selectedIndex=Number(start[1])-1
 select()
+if(linked) jump(Number(start[2])-1)
 </script>
 </html>
