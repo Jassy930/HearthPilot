@@ -176,7 +176,8 @@ namespace SabberStoneCore.Model.Rewind
             }
             if (!transaction.IsHeroPowerActivation && Clocksworth.Contains(transaction.SourceCardId))
             {
-                source = Generic.ChangeEntityBlock(controller, source, Cards.FromId(Clocksworth[transaction.Used]), false);
+                // 同一张牌重试时保留光环前的生成费用，直接减费不会记入永久附魔。
+                source = Generic.ChangeEntity(controller, source, Cards.FromId(Clocksworth[transaction.Used]), false, preserveCost: true);
                 // Variant tags are definition defaults; discard the previous variant's entity override.
                 source[GameTag.REWIND] = source.Card[GameTag.REWIND];
                 // Settle queued hand auras before retry payment and the next baseline.

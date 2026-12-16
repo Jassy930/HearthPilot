@@ -786,6 +786,52 @@ internal static partial class TurnValueExperiment
                     restored.IdEntityDic[source.Id].Card.Id == (both ? card : "TIME_038t1"),
                     "Rewind must advance Clocksworth only on an actual retry.");
         }
+        foreach (int seat in new[] { 1, 2 }) DiscountedClocksworth(seat);
+    }
+
+    private static void DiscountedClocksworth(int seat)
+    {
+        var deck = Enumerable.Repeat("CS2_029", 29).Append("JAIL_800").ToArray();
+        var game = FairFixture(CardClass.SHAMAN, deck, seed: 1);
+        var trace = FairTrace(game);
+        for (int i = 0; i < 5 + seat; i++) FairMove(game, trace, t => t is EndTurnTask);
+        var p = game.CurrentPlayer;
+        var vanessa = Add(p, "JAIL_407", Zone.PLAY);
+        var coin = Add(p, "GAME_005", Zone.HAND);
+        game.SetRandomSeed(44);
+        FairMove(game, trace, t => t.Source == coin);
+        var source = p.HandZone.Last();
+        Require(p.PlayerId == seat && source.Card.Id == "TIME_038" && source[GameTag.DISPLAYED_CREATOR] == vanessa.Id &&
+            CostRules.PersistentCost((Playable)source) == 6 && source.Cost == 4, "Expected Vanessa and Mug discounts.");
+        p.TemporaryMana = 0;
+        p.BaseMana = 3;
+        Require(!p.Options().Any(t => t.Source == source), "Three mana must not buy Clocksworth.");
+        p.BaseMana = 4;
+        game.SetRandomSeed(1);
+        FairMove(game, trace, t => t.Source == source);
+        var offer = game.Rewind;
+        var root = GumbelTemplate(game, seat, trace).Instantiate(37);
+        Check(root.Apply(BotAction.From(ChooseTask.Pick(p, offer.RewindEntityId))).FingerprintGame, 1);
+        Check(root.Apply(BotAction.From(ChooseTask.Pick(p, offer.KeepEntityId))).FingerprintGame, 0);
+        foreach (var copy in new[] { game.CloneExact(history: true), Game.LoadSnapshot(game.SaveSnapshot()) })
+        {
+            for (int used = 1; used <= 3; used++)
+            {
+                Require(copy.Process(ChooseTask.Pick(copy.CurrentPlayer, copy.Rewind.RewindEntityId)), "Retry rejected.");
+                Check(copy, used);
+            }
+            Require(copy.Rewind == null, "Clocksworth must exhaust its three retries.");
+        }
+        Require(game.Rewind == offer && p.Choice != null, "Retry changed the original offer.");
+        Check(game, 0);
+
+        void Check(Game branch, int used)
+        {
+            var played = branch.IdEntityDic[source.Id];
+            Require(played.Card.Id == (used == 0 ? "TIME_038" : "TIME_038t" + used) &&
+                played[GameTag.TAG_LAST_KNOWN_COST_IN_HAND] == 4 && branch.CurrentPlayer.RemainingMana == 0 &&
+                branch.CurrentPlayer.NumMinionsPlayedThisTurn == 1, $"Seat {seat} retry {used} must pay four mana once.");
+        }
     }
 
     private static void FairBoardReturns()
