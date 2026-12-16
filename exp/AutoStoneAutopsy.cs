@@ -844,6 +844,16 @@ internal static partial class TurnValueExperiment
                     for (int i = 0; i < actual.Length; i++)
                         Require(JsonSerializer.Serialize(actual[i], AutoJson) == JsonSerializer.Serialize(replay[i], AutoJson),
                             $"Replay differs at turn {i}.");
+                    var failed = item with { Winner = -1, Error = "test", DecisionTimes = times.Take(2).ToList() };
+                    using var prefix = new StringWriter();
+                    var next = times[2];
+                    Require(ReplayDuel(run, failed, prefix).Length == 0 &&
+                        prefix.ToString().Trim() == $"PREFIX seed={seed} seat={seat} decisions=2 " +
+                            $"turn={next.Turn} actor={next.Seat} legal={next.LegalCount}", "Wrong next decision.");
+                    try { ReplayDuel(run, failed); throw new InvalidOperationException("Failed duel accepted."); }
+                    catch (InvalidDataException) { }
+                    try { ReplayDuel(run, item, prefix); throw new InvalidOperationException("Completed duel accepted."); }
+                    catch (InvalidDataException) { }
                     times[0] = times[0] with { LegalIndex = times[0].LegalCount };
                     try { ReplayDuel(run, item); throw new InvalidOperationException("Invalid mulligan accepted."); }
                     catch (InvalidDataException) { }

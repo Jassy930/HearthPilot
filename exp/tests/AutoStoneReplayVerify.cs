@@ -20,6 +20,28 @@ internal static partial class TurnValueExperiment
         var options = V7Options(args);
         var plan = MatchPlan.Read(options) ?? throw new ArgumentException("Expected matchups=plan.json");
         var run = new AutoRun(options, 1, plan);
+        AutoDuelGame ReadDuel(string line)
+        {
+            var duel = JsonSerializer.Deserialize(line, WorkerJson.Default.AutoDuelGame);
+            if (duel == null || (uint)(duel.Seed - plan.First) >= plan.Pairs.Length)
+                throw new InvalidDataException("Duel seed outside matchups.");
+            return duel;
+        }
+
+        if (Flag("failed_prefix"))
+        {
+            if (options.ContainsKey("turn_log") || options.ContainsKey("verify_unvisited") || options.ContainsKey("verify_unusual"))
+                throw new InvalidDataException("A failed duel prefix has neither a result nor rollout visits.");
+            int prefixes = 0;
+            foreach (var line in File.ReadLines(V7Path(V7Required(options, "in"))))
+            {
+                ReplayDuel(run, ReadDuel(line), failedPrefix: Console.Out);
+                prefixes++;
+            }
+            if (prefixes == 0) throw new InvalidDataException("Empty duel input.");
+            Console.WriteLine($"PASS failed_prefixes={prefixes}");
+            return 0;
+        }
         if (options.ContainsKey("turn_log"))
         {
             if (options.ContainsKey("verify_unvisited") || options.ContainsKey("verify_unusual"))
@@ -35,10 +57,7 @@ internal static partial class TurnValueExperiment
                 using (var output = new StreamWriter(file))
                 foreach (var line in File.ReadLines(input))
                 {
-                    var duel = JsonSerializer.Deserialize(line, WorkerJson.Default.AutoDuelGame);
-                    if (duel == null || (uint)(duel.Seed - plan.First) >= plan.Pairs.Length)
-                        throw new InvalidDataException("Duel seed outside matchups.");
-                    foreach (var turn in ReplayDuel(run, duel)) AutoWrite(output, turn);
+                    foreach (var turn in ReplayDuel(run, ReadDuel(line))) AutoWrite(output, turn);
                     count++;
                 }
                 if (count == 0) throw new InvalidDataException("Empty duel input.");
@@ -70,10 +89,11 @@ internal static partial class TurnValueExperiment
         return 0;
     }
 
-    private static AutoAutopsyTurn[] ReplayDuel(AutoRun run, AutoDuelGame item)
+    private static AutoAutopsyTurn[] ReplayDuel(AutoRun run, AutoDuelGame item, TextWriter failedPrefix = null)
     {
         var (primary, opponent) = run.DeckPair(item.Seed);
-        if (item.Seat is not (1 or 2) || item.Error != null || item.DecisionTimes is not { Count: > 0 } ||
+        if (item.Seat is not (1 or 2) || item.DecisionTimes is not { Count: > 0 } ||
+            (failedPrefix != null ? string.IsNullOrEmpty(item.Error) || item.Winner != -1 : item.Error != null) ||
             item.Primary != primary.Label || item.Opponent != opponent.Label)
             throw new InvalidDataException("Invalid duel or mismatched decks.");
         var game = CreateGame(primary, opponent, item.Seat, item.Seed, run.Meta);
@@ -98,6 +118,16 @@ internal static partial class TurnValueExperiment
             Apply(game, task);
             trace.AfterTask(game);
             tracker.AfterTask(game);
+        }
+        if (failedPrefix != null)
+        {
+            // DecisionTimes 在 Apply 之前写入。验证最后一手后停在下一次选择，不代选或补写胜负。
+            if (game.State == State.COMPLETE) throw new InvalidDataException("Expected an unfinished duel.");
+            var next = Legal(game, item.DecisionTimes.Count);
+            int turn = game.Step == Step.BEGIN_MULLIGAN ? 0 : game.Turn;
+            failedPrefix.WriteLine($"PREFIX seed={item.Seed} seat={item.Seat} decisions={item.DecisionTimes.Count} " +
+                $"turn={turn} actor={next[0].Controller.PlayerId} legal={next.Count}");
+            return Array.Empty<AutoAutopsyTurn>();
         }
         if (game.State != State.COMPLETE || game.Turn != item.Turns || Winner(game) != item.Winner ||
             trace.FirstSeat != item.FirstSeat || steps[item.Seat] != item.Steps || steps[3 - item.Seat] != item.OpponentSteps ||
