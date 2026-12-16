@@ -94,24 +94,50 @@ echo '{"games":8,"search_visits":128,"steps":8}'
         with patch.object(bench, "process_cpu", return_value=0.0):
             return bench.run(self.root, self.plan, bench.recording(BytesIO(data)), self.root / f"out-{n}", n)
 
-    def test_split(self):
+    def compare(self, *options):
         pack(self.root / "requests.zst", VOCAB + GAME * 8)
         pack(self.root / "games.zst", self.raw)
         (self.root / "rpc.zst").symlink_to("requests.zst")
         (self.root / "record.jsonl.zst").symlink_to("games.zst")
-        args = ["bench", str(self.root), str(self.root), str(self.root / "out"), "--reverse"]
+        args = ["bench", str(self.root), str(self.root), str(self.root / "out"), *options]
         with (patch.object(bench, "process_cpu", return_value=0.0), patch.object(sys, "argv", args),
               redirect_stdout(StringIO()) as out):
             bench.main()
         first, second, ok = out.getvalue().splitlines()
         self.assertEqual(ok, "REPLAY_OK")
-        for n, result in [(2, json.loads(first)), (1, json.loads(second))]:
+        return json.loads(first), json.loads(second)
+
+    def test_split(self):
+        for n, result in zip((2, 1), self.compare("--reverse")):
+            self.assertNotIn("paced", result)
             self.assertEqual((result["workers"] * n, result["connections"]), (8, 8))
             if n == 1:
                 self.assertEqual(result["peak_connections"], 8)
                 self.assertGreater(result["eight_seconds"], 0)
             self.assertEqual((result["requests"], result["rows"], result["cache"]["server_rows"]), (24, 40, 32))
             self.assertEqual((result["branch_requests"], result["consecutive"]), (16, 8))
+
+    def test_pace_replies(self):
+        # 替身在收齐整轮八个应答前不会发下轮，三个名额须能自行过期。
+        paced, normal = self.compare("--pace-replies", "--reverse")
+        for arm in (paced, normal):
+            self.assertEqual((arm["processes"], arm["workers"], arm["requests"]), (1, 8, 24))
+            self.assertEqual((arm["branch_requests"], arm["consecutive"]), (16, 8))
+            self.assertEqual(sum(arm["recent_peers"].values()), 24)
+            self.assertAlmostEqual(arm["after_vocab_visits_per_s"] * arm["after_vocab"], 128)
+            self.assertAlmostEqual(arm["engine_cpu_us_per_visit"] * 128, (arm["user"] + arm["system"]) * 1e6)
+            self.assertEqual(arm["after_vocab_cpu_us_per_visit"], arm["engine_cpu_us_per_visit"])
+        self.assertTrue(paced["paced"])
+        self.assertGreater(paced["held_replies"], 0)
+        self.assertGreater(paced["head_wait_seconds"], 0)
+        self.assertLess(max(map(int, paced["recent_peers"])), 3)
+        self.assertFalse(normal["paced"])
+        self.assertEqual((normal["held_replies"], normal["head_wait_seconds"]), (0, 0))
+
+    def test_recent_expiry(self):
+        last = {"old": (ROOT, 0), "current": (BRANCH, .005)}
+        self.assertEqual(bench.recent_replies(last, .008), [.005 + .008])
+        self.assertEqual(bench.recent_replies(last, .005 + .008), [])
 
     def test_branch_order(self):
         with self.assertRaisesRegex(ValueError, "分支前序"):
