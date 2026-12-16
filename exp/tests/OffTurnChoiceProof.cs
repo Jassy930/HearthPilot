@@ -37,10 +37,13 @@ internal static partial class TurnValueExperiment
         var saved = game.SaveSnapshot();
         foreach (var answer in answers)
         {
-            var tracker = new AutoAutopsyTracker(37, seat, "active", "other", trace, null, 1, 1);
+            var tracker = new AutoAutopsyTracker(37, seat, "active", "other", trace, null, 1, 1, decisionViews: true);
             tracker.ObserveDecision(game, answers.ToList(), answer, null);
             var row = tracker.OnGameFinished(0, game.Turn).Single();
-            Require(row.ActorSeat == seat && row.Actions.Single() == $"Seat {other}: CHOOSE",
+            var view = row.DecisionViews.Single();
+            Require(row.ActorSeat == seat && row.Actions.Single() == $"Seat {other}: CHOOSE" &&
+                view.ActorSeat == other && view.OppHandCount == responder.HandZone.Count &&
+                view.OwnHandCardIds.SequenceEqual(active.HandZone.Select(AutoCardId)),
                 "An off-turn private choice was attributed to the active player or exposed its answer.");
         }
         var prefix = trace.Log(seat).All();

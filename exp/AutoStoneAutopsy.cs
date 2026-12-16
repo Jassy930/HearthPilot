@@ -14,6 +14,9 @@ internal static partial class TurnValueExperiment
         int NoCoin, int Minions, string[] PlayableCards, int Locations, int OwnHp, int OppHp, int OwnAttack,
         int OppAttack, int Taunts, int TauntHealth, string[] OwnBoard, string[] OppBoard);
 
+    private readonly record struct AutopsyDecisionView(int ActorSeat, int Mana, int OwnEffHp, int OppEffHp,
+        string[] OwnHandCardIds, int OppHandCount, string[] OwnBoard, string[] OppBoard);
+
     private sealed record AutoAutopsyTurn
     {
         public int Seed { get; init; }
@@ -42,6 +45,7 @@ internal static partial class TurnValueExperiment
         public string[] StartOwnBoard { get; set; } = [];
         public string[] StartOppBoard { get; set; } = [];
         public string[] Actions { get; set; } = [];
+        public List<AutopsyDecisionView> DecisionViews { get; init; }
         public string MissedFreeDamageAction { get; set; }
         public int ActionCount => Actions.Length;
         public int ChoiceCount { get; set; }
@@ -204,7 +208,7 @@ internal static partial class TurnValueExperiment
     }
 
     private sealed class AutoAutopsyTracker(int seed, int seat, string primary, string opponent,
-        AutoMatchTrace trace, AutoStoneSeatPolicy learner, int lethalCap, int defenseCap)
+        AutoMatchTrace trace, AutoStoneSeatPolicy learner, int lethalCap, int defenseCap, bool decisionViews = false)
     {
         private sealed class CapturedTurn(AutoAutopsyTurn row)
         {
@@ -222,38 +226,48 @@ internal static partial class TurnValueExperiment
         private CapturedTurn active;
         private int seenLethalHits, seenBoostHits;
 
-        private Game Capture(Game game, bool captureLedger)
+        private Game Capture(Game game, int? decisionSeat = null)
         {
-            if (IsTurn(active, game)) return game.CloneExact(history: true);
-
-            // 首次克隆也可能失败。先按回合归属建行，手牌和会填充惰性缓存的属性只从快照读取。
-            int actor = game.CurrentPlayer.PlayerId;
-            var row = new AutoAutopsyTurn
+            bool first = !IsTurn(active, game);
+            if (first)
             {
-                Seed = seed, Seat = seat, Turn = game.Turn, PlayerTurn = ++playerTurns[actor],
-                // 离线回放没有策略实例，不能把未观测的搜索命中写成 false。
-                V7LethalHitThisTurn = learner == null ? null : false,
-                LethalBoostThisTurn = learner == null ? null : false,
-                ActorSeat = actor, Deck = actor == seat ? primary : opponent, OppDeck = actor == seat ? opponent : primary
-            };
-            active = new(row);
-            turns.Add(active);
+                // 首次克隆也可能失败。先按回合归属建行，手牌和会填充惰性缓存的属性只从快照读取。
+                int actor = game.CurrentPlayer.PlayerId;
+                active = new(new AutoAutopsyTurn
+                {
+                    Seed = seed, Seat = seat, Turn = game.Turn, PlayerTurn = ++playerTurns[actor],
+                    // 离线回放没有策略实例，不能把未观测的搜索命中写成 false。
+                    V7LethalHitThisTurn = learner == null ? null : false,
+                    LethalBoostThisTurn = learner == null ? null : false,
+                    ActorSeat = actor, Deck = actor == seat ? primary : opponent, OppDeck = actor == seat ? opponent : primary,
+                    DecisionViews = decisionViews ? [] : null
+                });
+                turns.Add(active);
+            }
             var snapshot = game.CloneExact(history: true);
+            var row = active.Row;
+            if (!first && row.DecisionViews == null) return snapshot;
+            // 回合外答复只改本手的行动座位。手牌和场面始终沿用当前回合所属方的视角。
             var own = snapshot.CurrentPlayer;
             var opp = own.Opponent;
-            row.StartMana = own.RemainingMana;
+            var view = new AutopsyDecisionView(decisionSeat ?? row.ActorSeat, own.RemainingMana,
+                AutopsyHp(own), AutopsyHp(opp), own.HandZone.Select(AutoCardId).ToArray(), opp.HandZone.Count,
+                AutopsyBoard(own), AutopsyBoard(opp));
+            if (decisionSeat.HasValue) row.DecisionViews?.Add(view);
+            if (!first) return snapshot;
+            row.StartMana = view.Mana;
             row.StartBaseMana = own.BaseMana;
-            row.StartOwnEffHp = AutopsyHp(own);
-            row.StartOppEffHp = AutopsyHp(opp);
-            row.StartOwnHandCardIds = own.HandZone.Select(AutoCardId).ToArray();
-            row.StartOppHandCount = opp.HandZone.Count;
+            row.StartOwnEffHp = view.OwnEffHp;
+            row.StartOppEffHp = view.OppEffHp;
+            row.StartOwnHandCardIds = view.OwnHandCardIds;
+            row.StartOppHandCount = view.OppHandCount;
             row.StartOwnBoardAtk = AutopsyAttack(own);
             row.StartOppBoardAtk = AutopsyAttack(opp);
-            row.StartOwnBoard = AutopsyBoard(own);
-            row.StartOppBoard = AutopsyBoard(opp);
-            if (captureLedger)
+            row.StartOwnBoard = view.OwnBoard;
+            row.StartOppBoard = view.OppBoard;
+            if (decisionSeat.HasValue)
             {
-                active.StartLedger = trace.Ledger(actor);
+                active.StartLedger = trace.Ledger(row.ActorSeat);
                 active.Start = snapshot;
             }
             return snapshot;
@@ -267,8 +281,8 @@ internal static partial class TurnValueExperiment
             if (game.Step == Step.BEGIN_MULLIGAN) return;
             try
             {
-                var snapshot = Capture(game, captureLedger: true);
                 int actor = task.Controller.PlayerId;
+                var snapshot = Capture(game, actor);
                 bool ownAction = actor == active.Row.ActorSeat;
                 var type = task.PlayerTaskType;
                 if (type == PlayerTaskType.CHOOSE) active.Row.ChoiceCount++;
@@ -319,7 +333,7 @@ internal static partial class TurnValueExperiment
             if (game.State != State.COMPLETE || active == null) return;
             try
             {
-                if (!IsTurn(active, game)) Capture(game, captureLedger: false);
+                if (!IsTurn(active, game)) Capture(game);
             }
             catch (Exception error) when (error is not OutOfMemoryException)
             {
@@ -875,7 +889,8 @@ internal static partial class TurnValueExperiment
                     var saved = JsonSerializer.Deserialize(JsonSerializer.Serialize(item, AutoJson), WorkerJson.Default.AutoDuelGame);
                     Require(saved.GumbelFallbacks?.SequenceEqual(fallbacks) == true &&
                         fallbacks.All(i => times[i].Turn > 0 && times[i].LegalCount > 1), "Lost or misplaced Gumbel fallback.");
-                    var replay = ReplayDuel(run, saved, probes: probes);
+                    bool views = seat == 2;
+                    var replay = ReplayDuel(run, saved, probes: probes, decisionViews: views);
                     string summary = probes.ToString().Trim();
                     Require(summary.StartsWith($"PROBE duel={seed} seat={seat} roots=") &&
                         !summary.Contains("roots=0 ") && !summary.EndsWith("attempts=0"), "Missing duel root probes.");
@@ -883,8 +898,25 @@ internal static partial class TurnValueExperiment
                     Require(actual.Length > 0 && actual.Length == replay.Length, "Missing duel turns.");
                     foreach (var row in actual) row.V7LethalHitThisTurn = row.LethalBoostThisTurn = null;
                     for (int i = 0; i < actual.Length; i++)
-                        Require(JsonSerializer.Serialize(actual[i], AutoJson) == JsonSerializer.Serialize(replay[i], AutoJson),
-                            $"Replay differs at turn {i}.");
+                    {
+                        var row = replay[i];
+                        string json = JsonSerializer.Serialize(row, AutoJson);
+                        Require(json.Contains("\"DecisionViews\":") == views, "Unexpected decision view format.");
+                        if (views && row.ActionCount > 0)
+                        {
+                            var first = row.DecisionViews[0];
+                            Require(first.Mana == row.StartMana && first.OwnEffHp == row.StartOwnEffHp &&
+                                first.OppEffHp == row.StartOppEffHp && first.OppHandCount == row.StartOppHandCount &&
+                                first.OwnHandCardIds.SequenceEqual(row.StartOwnHandCardIds) &&
+                                first.OwnBoard.SequenceEqual(row.StartOwnBoard) && first.OppBoard.SequenceEqual(row.StartOppBoard),
+                                $"Opening view differs at turn {i}.");
+                        }
+                        if (views) json = JsonSerializer.Serialize(row with { DecisionViews = null }, AutoJson);
+                        Require(JsonSerializer.Serialize(actual[i], AutoJson) == json, $"Replay differs at turn {i}.");
+                    }
+                    if (views)
+                        Require(replay.Any(row => row.DecisionViews.Skip(1).Any(v => v.Mana != row.StartMana ||
+                            !v.OwnHandCardIds.SequenceEqual(row.StartOwnHandCardIds))), "No changed view within a turn.");
                     int omitted = replay.First(r => r.Turn > 1 && r.ActionCount > 0).Turn;
                     var incomplete = replay.Where(r => r.Turn != omitted).ToArray();
                     try { CheckReplayTurns(item, incomplete); throw new InvalidOperationException("Missing decisions accepted."); }

@@ -30,6 +30,9 @@ internal static partial class TurnValueExperiment
 
         bool hasVisitProbe = options.ContainsKey("verify_unvisited") || options.ContainsKey("verify_unusual");
         bool verifyAllRoots = Flag("verify_all_roots");
+        bool decisionViews = Flag("decision_views");
+        if (options.ContainsKey("decision_views") && string.IsNullOrWhiteSpace(options.GetValueOrDefault("turn_log")))
+            throw new InvalidDataException("decision_views requires a complete duel with turn_log.");
         if (Flag("failed_prefix"))
         {
             if (options.ContainsKey("turn_log") || hasVisitProbe || options.ContainsKey("verify_all_roots"))
@@ -59,7 +62,8 @@ internal static partial class TurnValueExperiment
                 using (var output = new StreamWriter(file))
                 foreach (var line in File.ReadLines(input))
                 {
-                    foreach (var turn in ReplayDuel(run, ReadDuel(line), probes: verifyAllRoots ? Console.Out : null))
+                    foreach (var turn in ReplayDuel(run, ReadDuel(line), probes: verifyAllRoots ? Console.Out : null,
+                        decisionViews: decisionViews))
                         AutoWrite(output, turn);
                     count++;
                 }
@@ -93,7 +97,7 @@ internal static partial class TurnValueExperiment
     }
 
     private static AutoAutopsyTurn[] ReplayDuel(AutoRun run, AutoDuelGame item, TextWriter failedPrefix = null,
-        TextWriter probes = null)
+        TextWriter probes = null, bool decisionViews = false)
     {
         var (primary, opponent) = run.DeckPair(item.Seed);
         if (item.Seat is not (1 or 2) || item.DecisionTimes is not { Count: > 0 } ||
@@ -102,7 +106,8 @@ internal static partial class TurnValueExperiment
             throw new InvalidDataException("Invalid duel or mismatched decks.");
         var game = CreateGame(primary, opponent, item.Seat, item.Seed, run.Meta);
         var trace = ComboTrace(run, item.Seed, item.Seat, primary, opponent);
-        var tracker = new AutoAutopsyTracker(item.Seed, item.Seat, item.Primary, item.Opponent, trace, null, 4000, 2500);
+        var tracker = new AutoAutopsyTracker(item.Seed, item.Seat, item.Primary, item.Opponent, trace, null, 4000, 2500,
+            decisionViews);
         int[] steps = new int[3];
         int roots = 0, attempts = 0;
         string failure = null;
@@ -154,6 +159,10 @@ internal static partial class TurnValueExperiment
             throw new InvalidDataException($"Duel {item.Seed}/{item.Seat} result mismatch.");
         var rows = tracker.OnGameFinished(item.Winner, item.Turns).ToArray();
         CheckReplayTurns(item, rows, failure);
+        if (decisionViews && (rows.Any(row => row.DecisionViews?.Count != row.ActionCount) ||
+            !rows.SelectMany(row => row.DecisionViews).Select(view => view.ActorSeat)
+                .SequenceEqual(item.DecisionTimes.Where(d => d.Turn > 0).Select(d => d.Seat))))
+            throw new InvalidDataException($"Duel {item.Seed}/{item.Seat} decision views do not match recorded actions.");
         probes?.WriteLine($"PROBE duel={item.Seed} seat={item.Seat} roots={roots} attempts={attempts}");
         return rows;
     }
