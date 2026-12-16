@@ -706,6 +706,11 @@ internal static partial class TurnValueExperiment
             Reject();
             req.OppPlayed = [yeti];
             req.HistoryEvents[^1].SourceCardId = "BE_013";
+            req.OwnHand = [Hand(shieldBlock, 201)];
+            Reject();
+            req.OwnHand = [Hand(shieldBlock, 31)];
+            PostgameDeck(req, req.Type, meta);
+            req.OwnHand = [];
             int batches = 0;
             // 同分会触发旧版打出试算。盾牌格挡会抽一张，此时原余牌和公开前缀已不适用。
             AutoAdvisorChoose(req, meta, primary, null, brain, (states, _) =>

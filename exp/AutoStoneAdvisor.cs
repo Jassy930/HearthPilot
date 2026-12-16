@@ -265,6 +265,9 @@ internal static partial class TurnValueExperiment
              req.ChoiceOptions.Any(c => c == null || c.EntityId <= 0 || TryCard(c.CardId)?.Implemented != true) ||
              req.ChoiceOptions.Select(c => c.EntityId).Distinct().Count() != req.ChoiceOptions.Length))
             throw new InvalidDataException("Unsupported or incomplete postgame choice.");
+        // 普通发现会追加一张新手牌，不能把已有手牌实体当成新副本。
+        if (type == "choose" && req.ChoiceOptions.Any(c => req.OwnHand.Any(h => h.EntityId == c.EntityId)))
+            throw new InvalidDataException("Choosing an existing hand entity is not a postgame discovery.");
         // 先按本人视角去掉隐藏来源，再给职业先验和所有分支使用同一份公开出牌。
         var log = new AutoEventLog(1);
         log.SeedHistory(AdvisorEvents(req), req.Turn);
