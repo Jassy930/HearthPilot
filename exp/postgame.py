@@ -20,6 +20,8 @@ from client.power_log_parser import (CLASS_ENUM_MAP, HERO_CLASS_PREFIX, OLD_GOD_
                                      RE_TAG_CHANGE, normalize_card_id)
 
 POOL = Path(__file__).with_name("standard-decks-v3722.json")
+# SETASIDE 也会临时展示牌库副本和技能按钮。只对照过选择后直接把新牌加入手中的效果。
+PLAIN_DISCOVERIES = {"CORE_BAR_541", "CORE_BT_321", "CORE_ONY_022", "CORE_RLK_066", "CORE_WON_096", "CATA_484"}
 SEARCH = ("search_mode=gumbel rollout_k=16 lethal_k=64 gumbel_m=8 rollout_temp=0.7 eot_eval=neural "
           "q_agg=max q_norm=none lethal_ms=0 mull_draws=4 plan_reuse=0 ev_rerank_top=0").split()
 MODELS = {"exflat": "exflat · 5 万局", "b100": "B · 10 万局",
@@ -169,6 +171,12 @@ def snapshot(tracker, deck, choice_id):
         if req["type"] == "choose" and (req["choiceType"] != "GENERAL" or
                 len(req["choiceOptions"]) < 2 or any(not x["cardId"] for x in req["choiceOptions"])):
             return None, "特殊或不完整选择"
+        if req["type"] == "choose" and (
+                tracker.pending_choice.get("non_setaside_offer")
+                or req["choiceSource"] not in PLAIN_DISCOVERIES
+                or any(tracker.entities[x["entityId"]].tag("ZONE") not in ("", "SETASIDE")
+                       for x in req["choiceOptions"])):
+            return None, "无法按新牌入手还原该选择"
         if tracker.entities[tracker.game_entity_id].itag("TURN") <= 0:
             return None, "回合未知"
         for hero in req["ownHero"], req["enemyHero"]:

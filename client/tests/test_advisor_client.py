@@ -1196,6 +1196,20 @@ class AdvisorClientTests(unittest.TestCase):
         self.assertIsNotNone(req)
         self.assertEqual("choose", req["type"])
 
+    def test_choice_reads_existing_visible_entities_without_new_card_ids(self):
+        self.tracker.player_names["Local"] = 1
+        offer = "GameState.DebugPrintEntityChoices() - "
+        self.tracker.feed_line(offer + "id=55 Player=Local ChoiceType=GENERAL CountMin=1 CountMax=1")
+        self.tracker.feed_line(offer + "Source=[id=80 player=1 cardId=EDR_856]")
+        for i, (zone, owner, cid) in enumerate((("HAND", 1, "CORE_EX1_606"), ("GRAVEYARD", 2, "CATA_581"))):
+            for body in (f"FULL_ENTITY - Creating ID={110 + i} CardID={cid}", f"tag=ZONE value={zone}",
+                         f"tag=CONTROLLER value={owner}"):
+                self.tracker.feed_line("GameState.DebugPrintPower() - " + body)
+            self.tracker.feed_line(offer + f"Entities[{i}]=[id={110 + i} zone={zone} cardId= player={owner}]")
+        req = self.tracker.build_choice_request()
+        self.assertEqual(req["choiceSource"], "EDR_856")
+        self.assertEqual([x["cardId"] for x in req["choiceOptions"]], ["CORE_EX1_606", "CATA_581"])
+
     def test_menu_tracker_decodes_real_hearthstone_deckstring_format(self):
         mt = MenuLogTracker()
         for line in (

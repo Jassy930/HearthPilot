@@ -71,11 +71,11 @@ def choices():
             pre + "TAG_CHANGE Entity=GameEntity tag=STEP value=MAIN_ACTION"]
     discover = [pre + "TAG_CHANGE Entity=32 tag=ZONE value=GRAVEYARD",
                 pre + "TAG_CHANGE Entity=2 tag=RESOURCES_USED value=2",
-                pre + "FULL_ENTITY - Creating ID=72 CardID=CORE_EX1_606", pre + "tag=COST value=2",
-                pre + "FULL_ENTITY - Creating ID=73 CardID=CORE_EX1_391", pre + "tag=COST value=1",
-                pre + "FULL_ENTITY - Creating ID=74 CardID=CATA_581", pre + "tag=COST value=5",
+                pre + "FULL_ENTITY - Creating ID=72 CardID=CORE_EX1_606", pre + "tag=ZONE value=SETASIDE", pre + "tag=COST value=2",
+                pre + "FULL_ENTITY - Creating ID=73 CardID=CORE_EX1_391", pre + "tag=ZONE value=SETASIDE", pre + "tag=COST value=1",
+                pre + "FULL_ENTITY - Creating ID=74 CardID=CATA_581", pre + "tag=ZONE value=SETASIDE", pre + "tag=COST value=5",
                 offer + "id=43 Player=Fixture#1234 ChoiceType=GENERAL CountMin=1 CountMax=1",
-                offer + "Source=[id=71 cardId=EDR_856 player=1]",
+                offer + "Source=[id=71 cardId=CORE_BAR_541 player=1]",
                 offer + "Entities[0]=[id=72 cardId=CORE_EX1_606 player=1]",
                 offer + "Entities[1]=[id=73 cardId=CORE_EX1_391 player=1]",
                 offer + "Entities[2]=[id=74 cardId=CATA_581 player=1]",
@@ -526,11 +526,32 @@ class PostgameTest(unittest.TestCase):
                 self.assertEqual(len(requests), 2)
                 self.assertIn("skip", rows[-1])
             self.log.write_text(base.replace(line, "Entities[2]=[id=74 zone=GRAVEYARD cardId=CATA_581 player=2]"))
-            req = json.loads(review(self.log, 1, code())[0][2])
-            self.assertEqual(req["choiceOptions"][2]["cardId"], "CATA_581")
-        self.log.write_text(text.replace(line, "Entities[2]=[id=31 zone=HAND cardId= player=1]"))
-        req = json.loads(review(self.log, 1, code())[0][2])
-        self.assertEqual(req["choiceOptions"][2]["cardId"], "CORE_EX1_606")
+            self.assertEqual(len(review(self.log, 1, code())[0]), 2)
+
+    def test_only_new_discoveries_can_be_added_to_the_hand(self):
+        line = "Entities[2]=[id=74 cardId=CATA_581 player=1]"
+        cases = [choices().replace(line, "Entities[2]=[" + ref + "]") for ref in (
+            "id=31 zone=HAND cardId= player=1", "id=40 zone=DECK cardId=DINO_401 player=1",
+            "id=40 zone=SETASIDE cardId=DINO_401 player=1", "id=74 zone=DECK cardId=CATA_581 player=1")]
+        cases += [choices().replace("CORE_BAR_541", src) for src in
+                  ("EDR_856", "CORE_DS1_184", "EDR_102t", "CATA_591e", "JAIL_123", "")]
+        cases.append(choices().replace("tag=ZONE value=SETASIDE", "tag=ZONE_POSITION value=0"))
+        send = "GameState.SendChoices() - id=43"
+        move = "GameState.DebugPrintPower() - TAG_CHANGE Entity=74 tag=ZONE value="
+        cases.append(choices().replace(send, move + "HAND\n" + send))
+        cases.append(choices().replace(line, "Entities[2]=[id=74 zone=DECK cardId=CATA_581 player=1]")
+                     .replace(send, move + "SETASIDE\n" + send))
+        for context in (False, True):
+            self.log.write_text(choices())
+            baseline, _ = review(self.log, 1, code(), deck_context=context)
+            self.assertEqual(len(baseline), 3)
+            for i, case in enumerate(cases):
+                with self.subTest(case=i, context=context):
+                    self.log.write_text(case)
+                    reqs, rows = review(self.log, 1, code(), deck_context=context)
+                    self.assertEqual(len(reqs), 2)
+                    self.assertEqual(reqs, baseline[:2])
+                    self.assertIn("skip", rows[-1])
 
     def test_mulligan_and_discover_use_only_matching_choice_ids(self):
         self.log.write_text(choices())
@@ -681,6 +702,6 @@ class PostgameTest(unittest.TestCase):
         rows[1]["models"] = [dict(step=dict(type="ACTIVATE_OLD_GOD", ability=ability))
                              for ability in ("BE_013t1", "BE_013t2")]
         page = render(rows, requests, ["exflat", "r12a"])
-        for label in ("克苏恩的愤怒", "克苏恩的领域", "炽炎战斧", "梦魇之王萨维斯", '"hasCoin":false'):
+        for label in ("克苏恩的愤怒", "克苏恩的领域", "炽炎战斧", "符文宝珠", '"hasCoin":false'):
             self.assertIn(label, page)
         self.assertNotIn(code(), page)

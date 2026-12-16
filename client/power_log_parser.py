@@ -1130,7 +1130,7 @@ class PowerLogTracker:
         ms = RE_CHOICE_SRC.match(body)
         if ms:
             src_raw = ms.group(1)
-            mcid = re.search(r"cardId=(\S+)", src_raw)
+            mcid = RE_CHOICE_CARD.search(src_raw)
             if mcid:
                 self.pending_choice["source_card_id"] = normalize_card_id(mcid.group(1))
             return None
@@ -1180,6 +1180,9 @@ class PowerLogTracker:
         elif choice["type"] == "GENERAL":
             # 选择人不一定是牌主。缺少当次亮牌时，只能从本人手牌或公开区补卡号。
             zone = fields.get("zone", entity.tag("ZONE"))
+            # 赛后顾问只会把普通发现当新牌加入手中。保留候选出现时的来源，避免后续移区覆盖。
+            if zone != "SETASIDE" or entity.tag("ZONE") not in ("", "SETASIDE"):
+                choice["non_setaside_offer"] = True
             own = owner == entity.itag("CONTROLLER", owner) == self.local_player_id
             visible = zone == entity.tag("ZONE") and (zone == "GRAVEYARD" or (zone == "HAND" and own))
             # 本次即使给出牌号，也不能拿对方暗区的旧费用和属性填充候选。
