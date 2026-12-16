@@ -95,6 +95,7 @@ def power(*lines):
 
 def hogger_game(draw=77, creator=61):
     text = (choices().replace("TURN value=5", "TURN value=1").replace("STEP value=MAIN_ACTION", "STEP value=BEGIN_DRAW", 1)
+            .replace(power("tag=RESOURCES value=1"), "")
             .replace("tag=RESOURCES value=3", "tag=RESOURCES value=1")
             .replace("ID=31 CardID=CORE_EX1_606", "ID=31 CardID=TLC_602")
             .replace("id=31 cardId=CORE_EX1_606", "id=31 cardId=TLC_602")
@@ -105,8 +106,13 @@ def hogger_game(draw=77, creator=61):
     text += power("TAG_CHANGE Entity=2 tag=PLAYSTATE value=WON", "TAG_CHANGE Entity=GameEntity tag=STATE value=COMPLETE")
     for eid in (22, 32):
         text = text.replace(f"mainEntity=[id={eid}] error=NONE", f"mainEntity=[id={eid}] error=REQ_NOT_ENOUGH_MANA")
-    opening = power("TAG_CHANGE Entity=3 tag=MULLIGAN_STATE value=DONE",
-                    "FULL_ENTITY - Creating ID=96 CardID=", "tag=ZONE value=DECK", "tag=CONTROLLER value=2")
+    opening = power("TAG_CHANGE Entity=3 tag=MULLIGAN_STATE value=DONE")
+    # 通用夹具已有 99 号手牌，后手此时共四张起手牌和一枚币。
+    for eid in range(101, 105):
+        opening += power(f"FULL_ENTITY - Creating ID={eid} CardID=", "tag=ZONE value=HAND",
+                         "tag=CONTROLLER value=2", f"tag=ZONE_POSITION value={eid - 99}")
+    for eid in (96, *range(110, 135)):
+        opening += power(f"FULL_ENTITY - Creating ID={eid} CardID=", "tag=ZONE value=DECK", "tag=CONTROLLER value=2")
     for eid, card in ((60, "EDR_000"), (61, "JAIL_384")):
         opening += power(f"BLOCK_START BlockType=TRIGGER Entity={eid} EffectIndex=3",
                          f"SHOW_ENTITY - Updating Entity={eid} CardID={card}", "tag=ZONE value=DECK",
@@ -164,6 +170,8 @@ class PostgameTest(unittest.TestCase):
                     self.assertEqual(mull["deckCode"], submitted)
                     self.assertNotIn("ownDeckRemaining", mull)
                     self.assertEqual(play["deckCode"], submitted)
+                    self.assertEqual((play["ownHero"]["baseMana"], play["enemyHero"]["baseMana"]), (1, 0))
+                    self.assertEqual((play["enemyHandCount"], play["enemyDeckCount"]), (5, 26))
                     self.assertEqual(Counter(play["ownDeckRemaining"]), expected)
                     self.assertEqual([e["sourceCardId"] for e in play["historyEvents"] if e["eventType"] == 12],
                                      ["EDR_000", "JAIL_384"])
