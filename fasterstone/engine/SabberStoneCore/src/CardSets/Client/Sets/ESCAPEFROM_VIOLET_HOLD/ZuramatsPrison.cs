@@ -30,12 +30,14 @@ namespace SabberStoneCore.CardSets.Client.Sets
                             var chosen = stack.Playables.LastOrDefault();
                             if (chosen != null && chosen.Zone == c.HandZone)
                             {
-                                Card identity = Cards.FromId(chosen.Card.Id);
-                                long before = g.HistoryFacts.Query.Discards().Count();
+                                int before = g.HistoryFacts.Query.Discards().Count();
                                 Generic.DiscardBlock(c, chosen);
-                                if (g.HistoryFacts.Query.Discards().Skip((int)before).Any(f => f.EntityId == chosen.Id))
+                                var discarded = g.HistoryFacts.Query.Discards().Skip(before).FirstOrDefault(f => f.EntityId == chosen.Id);
+                                if (discarded != null)
                                 {
-                                    PayloadRules.StoreCard(s, Discards, identity, PayloadPolicy.Copy);
+                                    // 弃牌事实保留生成配方，手牌临时状态和未揭示的身份不参与重放。
+                                    if (discarded.DefinitionKnown)
+                                        PayloadRules.StoreCard(s, Discards, discarded.Definition.ReadDefinition(), PayloadPolicy.Copy);
                                     new EffectContext(g, c.Id, s.Id).SummonAtLocation("JAIL_887t3");
                                 }
                             }

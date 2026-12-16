@@ -14,6 +14,37 @@ internal static class B16AutoplayPrisonProof
 
         SliceSeededOrder();
         Pinned_ZuramatRandomWithoutReplacement();
+        PrisonPotion();
+    }
+
+    private static void PrisonPotion()
+    {
+        foreach (bool second in new[] { false, true })
+        {
+            var game = LocationProofs.Game();
+            if (second) End(game);
+            var p = game.CurrentPlayer;
+            p.BaseMana = 10;
+            var prison = LocationProofs.Play(p, "JAIL_887");
+            prison[GameTag.DAMAGE] = 2;
+            var first = Cards.FromId("CFM_621t3");
+            var secondPart = Cards.FromId("CFM_621t5");
+            var potion = Generic.DrawCard(p, GeneratedDefinitionRules.Potion(first, secondPart));
+            var victim = Summon(p.Opponent, "CS2_182");
+            LocationProofs.Use(prison);
+            B16AutoplayProof.Answer(game, potion.Id);
+            foreach (var next in B16AutoplayProof.Futures(game))
+            {
+                var owner = next.CurrentPlayer;
+                var host = owner.BoardZone.Single(m => m.Card.Id == "JAIL_887t2");
+                var saved = PayloadRules.Entries(host).Single();
+                Core2026Proof.Check(saved[GameTag.MODULAR_ENTITY_PART_1] == first.AssetId &&
+                    saved[GameTag.MODULAR_ENTITY_PART_2] == secondPart.AssetId, "Prison lost ordered potion ingredients");
+                End(next);
+                Core2026Proof.Check(owner.Hero.Armor == 4 && ((Minion)next.IdEntityDic[victim.Id]).IsFrozen &&
+                    PayloadRules.Entries(host).Length == 0, "Zuramat must resolve both ingredients exactly once");
+            }
+        }
     }
     private static void Pinned_ZuramatRandomWithoutReplacement()
     {
