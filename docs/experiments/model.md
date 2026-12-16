@@ -2324,14 +2324,16 @@ python exp/distill_probe.py --offline-dirs "${dirs50[@]}" --data-index "$idx50" 
 
 ## 2026-12-16 · 无教师 V4-S 的 256 种子自采与接续复核
 
-基于 `2926dd0`，对照集成线 `401969e` 的调用接口。以下为待跑命令。使用 dt 的既有训练环境、同版本原生程序和 Top100，记下实际引擎与 Python 提交。词表只取本地公开卡表及 `Native.cs`、`FairBotState.cs` 定义的全局标记。随机语义码、D1 双项、扁平动作头、公开计数、EOTv3，不加载外来权重、文本向量或教师轨迹。
+采集与更新沿用 `904e633` 的接口。使用 dt 的既有训练环境、同版本原生程序和 Top100，记下实际引擎与 Python 提交。词表只取本地公开卡表及 `Native.cs`、`FairBotState.cs` 定义的全局标记。随机语义码、D1 双项、扁平动作头、公开计数、EOTv3，不加载外来权重、文本向量或教师轨迹。
 
 先用独立随机 V3 跑 K2，仅给首次导出提供公开输入形状。双方由同一个 V4-S 正式采样，K16、斩杀 K64、换牌 4 次、禁用计划复用和私有标签。用 Bash 在仓库根目录执行，`runs` 为已分配的输出父目录。复用现有 `deck_v2`、`policy_server` 和 `check_matchups_zstd`，无需更换 C++ 运行库。
 
 | 无教师复验 | 形状种子 | 第一轮种子 | 第二轮种子 | 每轮训练 / 验证 | 批量 / 步数 |
 |---|---|---|---|---|---|
 | 先设 `mini=1` | 9378999 | 9379000–9379001 | 9379010–9379011 | 2 / 2 局 | 1 / 2 |
-| 默认 512 局 | 9379998–9379999 | 9380000–9380255 | 可在 `rounds` 追加 9381000，再采 256 种子 | 460 / 52 局 | 4 / 115 |
+| 默认 512 局 | 9379998–9379999 | 9380000–9380255 | 9381000–9381255 | 460 / 52 局 | 4 / 115 |
+
+第一轮已完成时，将 `cold_r1` 设为含 `collector.pt`、`update/final.pt` 和 `example/sample.jsonl` 的第一轮绝对目录。重用下面同一段命令，只采第二轮，单次训练到末步，产物写到新目录。FP32 统计用 `99b2d13` 或后续兼容版本，保留首选在目标中的概率差。
 
 ```bash
 set -euo pipefail
@@ -2340,19 +2342,25 @@ bin=$PWD/native/build
 pool=native/hsguru-37.2.2-20261214.tsv
 cold=$(mktemp -d "${runs:?请设置实验输出目录}/cold-v4s.XXXXXX")
 echo "$cold"
-if [[ ${mini:-0} == 1 ]]; then
-    rounds=(9379000 9379010)
-    trace=9378999 shapes=1 count=2 players=2 batch=1 readers=0 stop=1
+count=256 players=8 batch=4 readers=2
+if [[ -n ${cold_r1:-} ]]; then
+    rounds=(9381000)
+    start=(--init "$cold_r1/update/final.pt")
+    example=$cold_r1/example/sample.jsonl
 else
     rounds=(9380000)
-    trace=9379998 shapes=2 count=256 players=8 batch=4 readers=2 stop=50
+    trace=9379998 shapes=2 stop=50
+    if [[ ${mini:-0} == 1 ]]; then
+        rounds=(9379000 9379010)
+        trace=9378999 shapes=1 count=2 players=2 batch=1 readers=0 stop=1
+    fi
+    "$bin/matchups" "$pool" 100 "$trace" "$shapes" > "$cold/shape.json"
+    python exp/random_selfplay.py --worker "$bin/cpp/Experiment" --mask-hand-age --workers 2 --seed 41 \
+        --plan "$cold/shape.json" --out "$cold/shape" > "$cold/shape.log" 2>&1
+    grep -Fxq 'AutoStone opponent hand age: masked' "$cold/shape.log"
+    example=$cold/shape/rollout-0.jsonl
+    start=(--v4-s)
 fi
-"$bin/matchups" "$pool" 100 "$trace" "$shapes" > "$cold/shape.json"
-python exp/random_selfplay.py --worker "$bin/cpp/Experiment" --mask-hand-age --workers 2 --seed 41 \
-    --plan "$cold/shape.json" --out "$cold/shape" > "$cold/shape.log" 2>&1
-grep -Fxq 'AutoStone opponent hand age: masked' "$cold/shape.log"
-example=$cold/shape/rollout-0.jsonl
-start=(--v4-s)
 for first in "${rounds[@]}"; do
     run=$cold/$first
     "$bin/matchups" "$pool" 100 "$first" "$count" > "$run.json"
@@ -2363,16 +2371,24 @@ for first in "${rounds[@]}"; do
     raw=$run/rollout-0.jsonl
     "$bin/check_matchups_zstd" --pack < "$raw" > "$raw.zst.tmp"
     "$bin/check_matchups_zstd" "$run/plan.json" "$raw.zst.tmp" > "$run/checked.json"
+    if grep -q '^GUMBEL_REJECT ' "$run.log" || grep -q '"zero_visit_steps"' "$run/checked.json"; then
+        echo "先检查 $run.log 和 $run/checked.json 中的搜索拒绝或零访问" >&2
+        exit 1
+    fi
     mv "$raw" "$run/original.jsonl"
     mv "$raw.zst.tmp" "$raw.zst"
+    python exp/decision_probe_causality.py --offline-dirs "$run" > "$run/cursors.json"
     python exp/decision_probe_privacy.py --offline-dirs "$run" --frozen-plays > "$run/privacy.json"
     python exp/distill_data.py --offline-dirs "$run" --mask-hand-age --data-index "$run/data.pt" \
         --export-example "$run/example"
     data=(--offline-dirs "$run" --data-index "$run/data.pt" --collector "$run/collector.pt" --mask-hand-age --device cuda)
     train=("${data[@]}" --student multideck --from-collector --out "$run/update" --seed 42 \
            --epochs 1 --batch-games "$batch" --lr 3e-4 --bf16 --workers "$readers" --save-every 50)
-    python exp/train_distill.py "${train[@]}" --max-updates "$stop"
-    python exp/train_distill.py "${train[@]}" --resume
+    if [[ -z ${cold_r1:-} ]]; then
+        python exp/train_distill.py "${train[@]}" --max-updates "$stop"
+        train+=(--resume)
+    fi
+    python exp/train_distill.py "${train[@]}"
     python exp/distill_probe.py "${data[@]}" --all --model "next=$run/update/final.pt" \
         --reference next collector > "$run/fp32.json"
     start=(--init "$run/update/final.pt")
@@ -2386,7 +2402,74 @@ python exp/export_native_policy.py "$run/update/final.pt" "$example" "$run/serve
 - **原始输入。** 引擎开局使用新数组，活局清零后只回填时间特征 `temporal[5:12]`。除日志标记外，采集脚本在网络掩码前逐行检查开局、回合末与决策的 `Dense128[84:89]` 全零，两个对手私有标签须缺失或为 null。原片移出训练文件名范围，压缩片每局一帧。普通原生检查核对排表与双方搜索，`privacy.json` 应无违规且无标签决策数等于全部步骤数。没有私有真值，无法据此核验同游标余牌。
 - **目标与恢复。** 采集时的 `policy.pt` 和更新后的 `serve/policy.pt` 分开留存。每轮用本目录 `collector.pt` 复制学生并冻结采集器，保留其归一化，初始均值 0、标准差 1。索引仅复用偏移与切分。严格模式从冻结采集器重算根值和策略，结合记录的访问量与搜索 Q 恢复目标。学生不提供先验。512 局预热 5 步，在第 50 步中断。最小复验在第 1 步中断。仅同轮追加 `--resume`，要省一次启动可将两条训练命令换成一次不带中断选项的调用。跨轮用上轮末步重新采集，新建索引、输出、AdamW 和调度。同轮用路径、大小和修改时间复核采集器及数据来源。保留原文件，这些信息无法识别刻意保留相同时间和大小的覆盖。FP32 只比较同轮普通验证集相对同一搜索目标的 KL，跨轮目标变化，不能据此判定胜率。
 - **蒸馏后换采集器。** 即使词表相同，`--init` 也不能证明没有教师训练史。R12a 词表的多牌组学生另用现有原生导出和 `native/sample.sh --zstd` 自采，把实际导出的训练检查点原样保存为新目录的 `collector.pt` 再接续。该脚本会保留私有审计标签，使用无特权头及无私有辅助任务的学生。禁用旧轮轨迹配新采集器。确需混轮时用离线 ExIt 的 `--offline-pairs` 逐目录绑定原采集器。t-flat 无牌表，不能使用 `--from-collector`。
-- **复核与成本。** 主线在 dt 验过 `2926dd0` 的原片检查，1 项通过。两轮夹具 `ca96f35` 待运行 `python -m pytest -q -rs exp/test_distill_scale.py -k cold_start_two_compressed`，需有标准库或已有的 backports.zstd。四卡 16 维合成夹具替代原生采样和导出，覆盖两轮压缩、自更新、错轮及同路径误换采集器、恢复和连续训练逐位比较。实际运行另记形状、原生导出与采集、压缩核查、更新及重载时间。上述旧版 512 局使用随机 V3 采集，耗时不能直接外推到 V4-S。相同普通切分和批量 4 时，8,192、50,000、100,000 局单轮分别为 1,843、11,250、22,500 步。
+- **复核与成本。** 主线在 dt 验过 `2926dd0` 的原片检查，1 项通过。两轮压缩合成回归 2 项通过，覆盖冻结采集器、错轮、同路径误换、恢复和连续训练逐位比较。两组各 8 局的[实际接续记录](v4.md#两条自采路线的实际中断恢复)与下述 512 局分开。早期随机 V3 采集的 512 局耗时不能直接外推到 V4-S。相同普通切分和批量 4 时，8,192、50,000、100,000 局单轮分别为 1,843、11,250、22,500 步。
+
+### 随机 V4-S 第一轮与第二轮验证
+
+2026-12-16，主线在 dt RTX 5090 报告种子 42 第一轮 460 训、52 验，第 50 步恢复到 115 步，训练搜索目标 33,375 行。FP32 验证从初始到末步，策略 KL 由 0.011161 降至 0.010687，Top1 由 0.79390 降至 0.56113，回合末 AUC 由 0.45558 升至 0.67770。耗时及本批实际启动版本以主线记录为准。
+
+按引擎 `40c0fb9`、服务 `29541b1`、训练 `02bb2f8` 复核。根请求和决策记录都在动作应用前，使用行动座自己的起始牌表和事件前缀。当前动作在执行后才写入事件流。原生搜索加入 Gumbel 扰动，记录的 Q 截断到 ±12，搜索成功时 `OldLogProb` 固定为零。训练对合法动作取 `softmax(采集器策略 logit + (10 + 最大访问次数) × 0.5 × 补全后的胜率)`。全访时根值不参与，未访项用混合估计。初始模型自己的先验已进入目标，Top1 下降不能单独说明决策变差。轨迹没有完整根策略，异步 BF16 合批、四局 BF16 训练和单局 FP32 复核也可能有舍入差异，无法据此证明逐位复现。
+
+记 P0 为初始采集器，P1 为第一轮末步、第二轮采集器，P2 为第二轮末步。按原始训练环境重建 P0，再核对两份 P1。只有第一轮时，下面的 Python 命令只传 `"$r1"` 即可。上段 `fp32.json` 在第二轮目标下比较 P2 和 P1。下面再固定第一轮目标检查遗忘，读取 `validation.models.p2.delta_kl_vs_p1` 及其 `top1_gap`。两个目标下的 KL 不直接相减。
+
+```bash
+set -euo pipefail
+r1=${cold_r1:?第一轮目录}
+r2=${cold:?第二轮输出父目录}/9381000
+PYTHONPATH=exp python - "$r1" "$r2" <<'PY'
+import sys, torch
+from dataclasses import replace
+from pathlib import Path
+from distill_curve import read_run
+from distill_data import data_files, file_stamp
+from random_selfplay import public_vocab
+from train_autostone import load_checkpoint
+from train_distill import initialize_tokens, random_model
+
+vocab = public_vocab()
+prior = random_model(len(vocab) + 1, 42, True, action_head="flat", public_history="public_counts")
+initialize_tokens(prior, "both")
+prior.config = replace(prior.config, mask_hand_age=True)
+for root in map(Path, sys.argv[1:]):
+    path = root / "collector.pt"
+    model, ids = load_checkpoint(path, "cpu")
+    assert ids == vocab and model.config == prior.config and model.unknown_card_id_start is None
+    torch.testing.assert_close(model.state_dict(), prior.state_dict(), rtol=0, atol=0)
+    settings, history = read_run(root / "update", final_key="from_collector")
+    assert settings["from_collector"] and settings["collector"] == file_stamp(path)
+    assert settings["source"]["files"] == data_files([root])[1] and not settings["source"]["held"]
+    assert [settings[k] for k in ("seed", "lr", "epochs", "batch_games", "bf16")] == [42, 3e-4, 1, 4, True]
+    assert [history[-1][k] for k in ("train_games", "val_games", "step")] == [460, 52, 115]
+    prior, ids = load_checkpoint(root / "update/final.pt", "cpu")
+    assert ids == vocab and prior.config == model.config and prior.unknown_card_id_start is None
+    assert torch.equal(model.dense_mean, prior.dense_mean) and torch.equal(model.dense_std, prior.dense_std)
+    print(root.name, history[-1]["step"], history[-1]["search_policy_steps"])
+PY
+python exp/check_multideck_policy.py "$r1/collector.pt" "$r1/policy.pt" "$r1/example/sample.jsonl" \
+    "$cold/wire-p0" --device cuda
+python exp/distill_probe.py --offline-dirs "$r1" --data-index "$r1/data.pt" --mask-hand-age --device cuda --all \
+    --collector "$r1/collector.pt" --model "p1=$r2/collector.pt" --model "p2=$r2/update/final.pt" \
+    --reference p1 collector --reference p2 p1 > "$r2/fp32-on-first.json"
+
+export HEARTHPILOT_DECK_PREP=0 HEARTHPILOT_DECK_GRAPHS=0
+p0=$r1/policy.pt p1=$r2/policy.pt p2=$r2/serve/policy.pt
+run_cold_duel() {
+    local dest=$1 candidate=$2 baseline=$3
+    shift 3
+    bash native/sample.sh --duel "$candidate" "$baseline" "$dest" 100 9382000 256 8 6
+    python exp/duel_report.py "$dest/plan.json" "$@" --primary "$dest"/primary-*.jsonl \
+        --opponent "$dest"/opponent-*.jsonl > "$dest/report.json"
+}
+plans=("$r1/plan.json" "$r2/plan.json")
+run_cold_duel "$cold/p2-p1" "$p2" "$p1" --training "${plans[@]}"
+# 增做相同对手的配对差
+run_cold_duel "$cold/p1-p0" "$p1" "$p0" --training "$r1/plan.json"
+run_cold_duel "$cold/p2-p0" "$p2" "$p0" --training "${plans[@]}" --compare-run "$cold/p1-p0"
+```
+
+`check_multideck_policy.py` 用第一轮训练样例核对 P0 的 BF16 前向和导出包，并写出请求与预期回包。若已启动加载同一包的原生服务，追加 `--port "$port"` 才核对实际服务回包。此项只能检验给定批形。
+
+仅使用开发种子 9382000–9382255，预热 9381999 不计。先跑 P2 对 P1 的 1,024 局，按 256 个种子聚类。两边换座并交换持牌，固定 Top100、K16/K64、换牌 4 次、关闭根噪声，按原生对战默认复用计划。报告 `total` 的胜负和与区间，和局不计胜。再加 2,048 局，用 `p2-p0/report.json` 的 `paired.total` 看对同一个 P0 的胜率差。两代训练曝光不同，只比较总胜率。直接对局与固定对手方向一致且区间分别高于 50% 和 0，才报告本次对照支持改进。单一训练种子不证明跨种子稳定性，也不能推断对 R12a 的胜率。
 
 ### 已蒸馏的 V4-S 自采两轮
 
