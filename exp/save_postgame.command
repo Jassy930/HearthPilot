@@ -11,11 +11,10 @@ from pathlib import Path
 import sys
 sys.path.insert(0, "exp")
 from postgame import read_code, save_latest
-from client.hs_config import find_logs_root
 
 folder = Path("data/postgame")
 try:
-    game = save_latest(find_logs_root(), folder)
+    game = save_latest(None, folder)
     print("已将最新一局保存在本机", game.resolve())
     source = folder / "我的套牌.txt"
     if not source.exists():
@@ -23,7 +22,7 @@ try:
     code = read_code(source)
     with (game / "own.txt").open("x", encoding="utf-8") as f:
         f.write(code + "\n")
-    print("已保存这一局的套牌代码。请核对它确实是本局使用的套牌。")
+    print("已解析并保存标准套牌。请核对启动时间和牌码确属这局。")
 except (OSError, ValueError) as exc:
     raise SystemExit(str(exc))
 print("没有上传文件或运行模型。可以回到本次对话开始赛后复盘。")

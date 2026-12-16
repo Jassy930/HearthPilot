@@ -85,8 +85,8 @@ def _registry_install_dirs():
     return dirs
 
 
-def find_logs_root(custom_path=None):
-    """Find Hearthstone's Logs directory containing Hearthstone_YYYY_MM_DD_*/Power.log."""
+def log_roots(custom_path=None):
+    """Yield existing log directories in client preference order."""
     candidates = []
     if custom_path:
         p = Path(custom_path)
@@ -115,10 +115,11 @@ def find_logs_root(custom_path=None):
             ):
                 candidates.append(Path(f"{drive}/{rel}"))
 
-    for c in candidates:
-        if c.exists() and c.is_dir():
-            return c
-    return None
+    return (c for c in candidates if c.is_dir())
+
+
+def find_logs_root(custom_path=None):
+    return next(log_roots(custom_path), None)
 
 
 def find_hs_install_dir(logs_root=None, platform=None):

@@ -12,7 +12,7 @@ import tempfile
 from deck_pool import decode_deck
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from client.hs_config import find_latest_session_dir
+from client.hs_config import find_latest_session_dir, log_roots
 from client.power_log_parser import (CLASS_ENUM_MAP, HERO_CLASS_PREFIX, OLD_GOD_CARD_IDS, PowerLogTracker,
                                      RE_OPTION, RE_OPTIONS, RE_OPTION_TARGET, RE_POWER, RE_TAG_CHANGE)
 
@@ -57,11 +57,22 @@ def read_code(path):
              if s.strip() and not s.lstrip().startswith("#")]
     if len(codes) != 1:
         raise ValueError("请只保存一副牌。支持一行套牌代码或带 # 注释的游戏导出文本")
+    try:
+        deck = decode_deck(codes[0])
+    except ValueError as exc:
+        raise ValueError(f"本项目无法解析这副牌，请核对牌码与游戏版本（{exc}）") from exc
+    if deck.format != 2:
+        raise ValueError("这轮只接受标准模式套牌")
     return codes[0]
 
 
 def save_latest(logs_root, folder):
-    session = find_latest_session_dir(logs_root)
+    roots = log_roots() if logs_root is None else [logs_root]
+    sessions = {path.resolve() for root in roots if (path := find_latest_session_dir(root))}
+    session = max(sessions, key=lambda path: path.name, default=None)
+    if len(sessions) > 1 and (any(not p.name.startswith("Hearthstone_") for p in sessions)
+                              or sum(p.name == session.name for p in sessions) > 1):
+        raise ValueError("多个日志目录无法区分最新启动，请保留原目录并核对启动时间")
     if not session or not (session / "Power.log").is_file():
         raise ValueError("最新游戏会话未生成 Power.log。请确认完全重启过游戏并已正常结算")
     lines = closed_game(session / "Power.log", None)

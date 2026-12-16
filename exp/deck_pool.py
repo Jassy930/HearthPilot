@@ -161,7 +161,7 @@ def decode_deck(code: str) -> Deck:
                 sides[owner, child] += count
     if marker not in (0, 1) or next(stream, None) is not None:
         raise ValueError("Unexpected deck extension")
-    if not 1 <= main.total() <= 100 or sides.total() > 100:
+    if not 1 <= sum(main.values()) <= 100 or sum(sides.values()) > 100:
         raise ValueError("Invalid deck counts")
     for child, owner in bundles.items():
         if owner in main:

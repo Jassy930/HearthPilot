@@ -115,6 +115,26 @@ class PostgameTest(unittest.TestCase):
         note.write_text(code() + "\n" + code())
         with self.assertRaises(ValueError):
             read_code(note)
+        note.write_text("a single unrelated line")
+        with self.assertRaisesRegex(ValueError, "无法解析"):
+            read_code(note)
+
+    def test_other_installation_can_have_newer_session_without_power_log(self):
+        a, b = (self.log.parent / d for d in ("a", "b"))
+        old, new = a / "Hearthstone_1", b / "Hearthstone_2"
+        old.mkdir(parents=True)
+        new.mkdir(parents=True)
+        (old / "Power.log").write_text(fixture().replace("Fixture#", "Older#"))
+        out = self.log.parent / "archive"
+        with patch("postgame.log_roots", return_value=[a, b]):
+            with self.assertRaisesRegex(ValueError, "未生成"):
+                save_latest(None, out)
+            (new / "Power.log").write_text(fixture())
+            dest = save_latest(None, out)
+            self.assertEqual((dest / "Power.log").read_text(), fixture())
+            (a / new.name).mkdir()
+            with self.assertRaisesRegex(ValueError, "无法区分"):
+                save_latest(None, out)
 
     def test_only_prefix_and_no_player_names_or_private_cards(self):
         original, rows = review(self.log, 1, code())
