@@ -2389,11 +2389,14 @@ def reverse_policy_kl(logp, anchor_logp, mask):
     return (logp.exp() * mask * (logp - anchor_logp)).sum(-1).mean()
 
 
-def training_cost(model, device):
-    cost = {"params": sum(p.numel() for p in model.parameters())}
-    if torch.device(device).type == "cuda":
-        cost["peak_cuda_bytes"] = torch.cuda.max_memory_allocated(device)
-    return cost
+def cuda_cost(device, previous_peak=0):
+    if torch.device(device).type != "cuda":
+        return {}
+    return {"peak_cuda_bytes": max(previous_peak, torch.cuda.max_memory_allocated(device))}
+
+
+def training_cost(model, device, previous_peak=0):
+    return {"params": sum(p.numel() for p in model.parameters()), **cuda_cost(device, previous_peak)}
 
 
 def online_update(model, anchor, rollout_policy, optimizer, group, vocab, args, group_adv, kl_weight,
@@ -3545,6 +3548,7 @@ def train_exit_offline(args):
     if save_every or args.resume:
         settings = offline_resume_settings(args, pairs)
     first, updates, history, best = 1, [], [], math.inf
+    previous_peak = 0
     if args.resume:
         saved = torch.load(resume, map_location="cpu", weights_only=True)
         if saved.get("settings") != settings or saved["vocab"] != vocab:
@@ -3554,6 +3558,9 @@ def train_exit_offline(args):
         optimizer.load_state_dict(saved["optimizer"])
         first, ids, updates = saved["epoch"], saved["ids"], saved["updates"]
         pre, best, history = saved["pre"], saved["best"], saved["history"]
+        previous_peak = saved.get("peak_cuda_bytes", 0)
+        if cuda and not previous_peak:
+            previous_peak = max((json.loads(line).get("peak_cuda_bytes", 0) for line in history), default=0)
         rng.setstate(saved["shuffle_rng"])
         torch.set_rng_state(saved["rng"])
         if cuda:
@@ -3581,10 +3588,12 @@ def train_exit_offline(args):
                                              prior_keys=[entry.prior_key for entry in entries],
                                              prior_models=prior_models))
                 if save_every and (len(updates) % save_every == 0 or len(updates) * args.batch_games >= len(ids)):
+                    # 末批恢复后可能只剩验证，须在这里保留训练进程的分配峰值。
                     save_checkpoint(resume, model, vocab, settings=settings, save_every=save_every,
                                     optimizer=optimizer.state_dict(), epoch=epoch, ids=ids, updates=updates,
                                     pre=pre, best=best, history=history, shuffle_rng=rng.getstate(),
-                                    rng=torch.get_rng_state(), cuda_rng=torch.cuda.get_rng_state(args.device) if cuda else None)
+                                    rng=torch.get_rng_state(), cuda_rng=torch.cuda.get_rng_state(args.device) if cuda else None,
+                                    **cuda_cost(args.device, previous_peak))
             if not sum(u["policy_steps"] for u in updates):
                 raise RuntimeError("No eligible offline policy steps in this epoch")
             post = validate_own_games(model, init_policy, val_index, vocab, args, prior_models=prior_models)
@@ -3619,7 +3628,7 @@ def train_exit_offline(args):
                 metrics.update(val_aux_list_loss=post["val_aux_list_loss"], val_aux_pair_acc=post["val_aux_pair_acc"])
             if args.delta_turn_normalize:
                 metrics["delta_turn_normalize"] = True
-            metrics.update(training_cost(model, args.device))
+            metrics.update(training_cost(model, args.device, previous_peak))
             line = json.dumps(metrics, allow_nan=False)
             log.write(line + "\n")
             log.flush()

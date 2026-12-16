@@ -2610,6 +2610,8 @@ check_update --max-updates 1
 check_update --resume
 ```
 
+**训练预读与末验。** `8c8daa3` 在训练生成器交出最后一批、尚未检查读取结束时启动末验，训练预读进程和末批张量可能一直留到末验结束。改为末步更新后先释放输入，耗尽迭代器并检查额外批，再启动全量验证。中途串行抽查不关闭训练预读。用 `python -m pytest -q exp/test_distill_scale.py -k 'validation_workers_can_change_at_resume or prefetch_rejects'` 核对压缩尾批、跨轮恢复和异常批。比较进程组内存峰值及外层墙钟时须保持预读数相同，训练预读进程退出耗时现在计入末次报告。尚未实测节省量。
+
 ### 2026-12-16 · A′ 单轮只保留恢复和评测权重
 
 基于 `a3122b1`。离线 ExIt 单轮结束时，原版依次保存 `epoch-0001.pt`、`best.pt`、`final.pt`，三次的模型、词表与轮次都一样。用新目录，给现有 A′ 命令追加 `--update-epochs 1 --save-every 1000 --skip-epoch-copies`，仅写 `resume.pt`、`final.pt` 及 `exit-log.jsonl`。按前文每份约 52 MiB，少写并少留约 104 MiB。需要读取 best 或轮次文件的作业仍用原默认设置。
@@ -2617,6 +2619,8 @@ check_update --resume
 恢复时保留 `--skip-epoch-copies` 并追加 `--resume`。末批先原子替换恢复点，再验证和保存成品，若中间停机会重跑末验。拒绝多轮、无恢复点的精简设置及含旧 best 或轮次文件的目录，不清理历史数据。复验用 `python -m pytest -q -rs exp/test_distill_scale.py exp/test_train_autostone.py -k 'skip_epoch_copies or offline_exit_resume'`。沿用前节压缩夹具、种子 42、批量 4，间隔设 3 大于实际的 2 步，用最后 2 局验证尾批落盘、恢复不再更新、日志和权重一致。未实测容量与耗时。
 
 此前按原方式运行、只剩一个滚动恢复点的作业，也可在 `--resume` 时改为精简保存。保存方式和间隔不改变训练身份。夹具另在第 1 步后中断，检查原配方只补 2 局、改学习率仍拒绝。末批恢复点和成品均可用 `load_checkpoint` 加载。前者含采集器路径、优化器、打乱顺序及随机态，且可能早于末次验证。评测和导出只取验证通过后的独立 `final.pt`。主线已在 dt 通过 `a3122b1` 定向 CPU 25 项和 CUDA BF16 1 项、`43c562f` 中断恢复 2 项。
+
+**恢复后的显存口径。** `8c8daa3` 的 A′ 和 exflat 在末批保存后中断，恢复时只重跑验证，轮末日志会丢失前一进程的训练峰值。修正后，CUDA 恢复点保存所选设备的 `peak_cuda_bytes`，续跑日志取已存值与本次 PyTorch 分配峰值中的较大者。旧断点沿用已完成轮次的日志，无法补回从未落盘的峰值。上面的压缩尾批复验同时用模拟读数检查两种学生，CPU 日志与成品权重不加字段。蒸馏用 `distill_curve.py` 的历史最大值。这些数字都不含主机内存和 CUDA 分配器的空闲缓存。
 
 ### 2026-12-16 · 五组各一轮的扩量排期
 

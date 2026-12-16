@@ -281,7 +281,8 @@ def run(args):
             aux_rows = aux_states = 0
         # 与离线 ExIt 一致的无 dropout 对照仍需要梯度，验证后也恢复同一设置。
         model.train(not args.no_dropout)
-        for inputs, targets in training_batches(train[start * args.batch_games:], train_args, vocab, model.config):
+        batches = training_batches(train[start * args.batch_games:], train_args, vocab, model.config)
+        for inputs, targets in batches:
             step += 1
             lr = (args.lr * step / warmup if step <= warmup else
                   auto.schedule(args.lr, args.lr * 0.1, (step - warmup) / (steps - warmup)))
@@ -294,6 +295,11 @@ def run(args):
             count += n
             kl_sum += kl
             complete = step % per_epoch == 0
+            if complete:
+                # 末验会启动自己的预读进程。先耗尽训练迭代器，触发严格批数检查并释放训练批。
+                del inputs, targets
+                if next(batches, None) is not None:
+                    raise ValueError("Unexpected training batch beyond the epoch budget")
             if complete or step == stop or step % args.save_every == 0:
                 if complete and not count:
                     raise ValueError("No visited multi-action policy targets")

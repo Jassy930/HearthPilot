@@ -346,7 +346,7 @@ def test_prefetch_rejects_missing_tail_or_reordered_seats(compressed_tail):
                    for items in auto.batches(val, args.batch_games)]
     swapped = [val[-1], val[-2]]
     assert swapped[0].seed == swapped[1].seed and swapped[0].offset != swapped[1].offset
-    for result in ([first], [first, (swapped, tail[1])], [first, (tail[0], first[1])]):
+    for result in ([first], [first, tail, tail], [first, (swapped, tail[1])], [first, (tail[0], first[1])]):
         with patch.object(torch.utils.data, "DataLoader", return_value=result), pytest.raises(ValueError):
             list(distill_data.training_batches(val, args, VOCAB, config))
 
@@ -409,7 +409,22 @@ def test_validation_workers_can_change_at_resume(tmp_path, compressed_tail, monk
         run("prefetch", "--workers", "1", "--validation-workers", "1", "--max-updates", "1")
         compare()
         run("serial", "--resume")
-        run("prefetch", "--resume", "--workers", "1")
+        # 首轮只剩 2 局，下一轮有 4+2 局。中途抽查保留训练迭代器，末验必须已耗尽。
+        reading = False
+        validate = auto.validate_own_games
+
+        def batches(*args):
+            nonlocal reading
+            reading = True
+            yield from distill_data.training_batches(*args)
+            reading = False
+
+        def check_validation(*args, **kwargs):
+            assert reading == kwargs["probe"]
+            return validate(*args, **kwargs)
+
+        with patch.object(distill, "training_batches", batches), patch.object(auto, "validate_own_games", check_validation):
+            run("prefetch", "--resume", "--workers", "1")
 
         def metrics(name):
             _, rows = read_run(tmp_path / name, final_key="public_history")
@@ -453,6 +468,7 @@ def test_exit_skip_epoch_copies_preserves_tail_recovery_and_evaluation(tmp_path,
     assert (full / "exit-log.jsonl").read_bytes() == (light / "exit-log.jsonl").read_bytes()
     a, b = (torch.load(path / "resume.pt", weights_only=True) for path in (full, light))
     assert len(b["updates"]) == 2 and len(b["ids"]) == 6
+    assert "peak_cuda_bytes" not in b
     for path in [*full.glob("*.pt"), light / "final.pt"]:
         saved = torch.load(path, weights_only=True)
         assert saved["epoch"] == 1 and saved["vocab"] == VOCAB
@@ -492,6 +508,22 @@ def test_exit_skip_epoch_copies_preserves_tail_recovery_and_evaluation(tmp_path,
     for name in ("resume.pt", "final.pt"):
         loaded, _ = auto.load_checkpoint(split / name, "cpu")
         torch.testing.assert_close(loaded.state_dict(), a["state_dict"], rtol=0, atol=0)
+
+    # 在 CPU 夹具中只替换显存读数。先恢复旧格式断点完成尾批，再模拟只重做末验。
+    peak = tmp_path / "peak"
+    peak.mkdir()
+    torch.save(stopped, peak / "resume.pt")
+    cost = auto.cuda_cost
+    with patch.object(auto, "cuda_cost", lambda device, previous=0: cost("cuda:2", previous)), \
+            patch.object(torch.cuda, "max_memory_allocated", return_value=900) as allocated:
+        run("peak", skip, "--resume")
+        assert torch.load(peak / "resume.pt", weights_only=True)["peak_cuda_bytes"] == 900
+        with patch.object(auto, "online_update", side_effect=AssertionError("repeated tail batch")):
+            for current in (500, 1200):
+                allocated.return_value = current
+                run("peak", skip, "--resume")
+                assert json.loads((peak / "exit-log.jsonl").read_text())["peak_cuda_bytes"] == max(900, current)
+    assert "peak_cuda_bytes" not in torch.load(peak / "final.pt", weights_only=True)
 
 
 def test_cold_start_checks_raw_states_before_network_masking():
