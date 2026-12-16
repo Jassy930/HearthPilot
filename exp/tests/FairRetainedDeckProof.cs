@@ -35,6 +35,13 @@ internal static partial class TurnValueExperiment
             (cards[slot], cards[from]) = (cards[from], cards[slot]);
             int twin = Array.FindIndex(cards, c => c.Card.Id == "CS2_029" && c.Id != swapped);
             Require(twin >= 0, "Expected two identical spells after mulligan.");
+            if (!backlog)
+            {
+                // 第一张领回的虚空牌与常规抽牌相同，均被观察后不能再采到第三张。
+                int first = cards.Length - (slot == cards.Length - 1 ? 2 : 1);
+                (cards[first], cards[twin]) = (cards[twin], cards[first]);
+                twin = first;
+            }
             Require(Run(false).SequenceEqual(Run(true)), $"{id}/{seat}: hidden mulligan identity changed a search input.");
 
             List<string> Run(bool reverse)
@@ -103,6 +110,38 @@ internal static partial class TurnValueExperiment
                     rows.Add(next.HandZone.Last().Card.Id);
                 }
                 RecordChoiceSearch(game, trace.ForkReplay(), Legal(game, trace.Steps.Count), rows, prefer: "CS2_231");
+                if (!backlog)
+                {
+                    foreach (bool full in new[] { false, true })
+                    {
+                        var next = Game.LoadSnapshot(game.SaveSnapshot());
+                        var path = trace.ForkReplay();
+                        var recipient = next.CurrentPlayer;
+                        if (full) while (!recipient.HandZone.IsFull) Add(recipient, "CS2_182", Zone.HAND);
+                        FairMove(next, path, t => t is EndTurnTask);
+                        FairMove(next, path, t => t is EndTurnTask);
+                        Require(next.CurrentPlayer == recipient && Entries(recipient).Length == slots - 2 &&
+                            recipient.HandZone.Count(c => c.Card.Id == "CS2_029") == (full ? 0 : 2),
+                            $"Unexpected void returns for seat {seat}, full={full}.");
+                        var after = GumbelTemplate(next, seat, path);
+                        var restored = GumbelTemplate(Game.LoadSnapshot(next.SaveSnapshot()), seat, path);
+                        var fork = GumbelTemplate(next.CloneExact(history: true), seat, path);
+                        foreach (int seed in new[] { 2, 17, 37 })
+                        {
+                            var remaining = new List<string>();
+                            path.Ledger(seat).Sample(next, recipient, seed, remaining);
+                            Require(remaining.Count == slots - 2, $"Void samples include retired entries for seat {seat}.");
+                            var world = after.Instantiate(seed).FingerprintGame.CurrentPlayer;
+                            var ids = Entries(world).Select(c => c.Card.Id).ToArray();
+                            Require(ids.Length == remaining.Count && (full || !ids.Contains("CS2_029")),
+                                $"Observed spell returned to the void for seat {seat}.");
+                            foreach (var copy in new[] { restored, fork })
+                                Require(ids.SequenceEqual(Entries(copy.Instantiate(seed).FingerprintGame.CurrentPlayer).Select(c => c.Card.Id)),
+                                    $"Void returns changed on clone or reload for seat {seat}.");
+                            rows.AddRange(ids);
+                        }
+                    }
+                }
                 return rows;
             }
 

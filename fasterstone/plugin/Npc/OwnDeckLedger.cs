@@ -122,6 +122,9 @@ internal sealed class OwnDeckLedger
             visibleSnapshots.Add(id);
             if (entered)
             {
+                if (arrival.EntryKind == HistoryHandEntryKind.Generated && !string.IsNullOrEmpty(name) &&
+                    player.AppliedEnchantments?.Any(e => e.Id == arrival.SourceId && e.Card.Id == "JAIL_719e2") == true)
+                    frozen[arrival.Sequence] = name;
                 var departure = deckMoves[id].LastOrDefault(f => !f.Entered && f.Sequence < arrival.Sequence);
                 if (departure != null && !string.IsNullOrEmpty(name) && !frozen.ContainsKey(departure.Sequence))
                     frozen.Add(departure.Sequence, name);
@@ -321,6 +324,7 @@ internal sealed class OwnDeckLedger
         }
         int copy = 0;
         var prepared = new List<DeckOperation>(operations.Count);
+        List<int> voidExits = null;
         // The owner sees whether its own observed cards were created; unobserved cards never read an origin.
         bool Original(int entity) => game.HistoryFacts.Query.KnownOrigin(entity, player.Id) == true;
         foreach (var operation in operations)
@@ -367,9 +371,40 @@ internal sealed class OwnDeckLedger
             bool departed = departure != null && Original(move.EntityId);
             bool known = (observed || moveDefinitions.ContainsKey(move.Sequence)) && departure != null;
             // 暂存只对应最后一次离库，不能靠当前实体反推它曾被换回或洗回。
-            bool retained = destination == null && game.IdEntityDic.TryGetValue(move.EntityId, out var actor)
-                && actor.Zone == player.SetasideZone && SabberStoneCore.Actions.PayloadRules.IsStored(actor);
+            bool retained = false;
+            if (destination == null && game.IdEntityDic.TryGetValue(move.EntityId, out var actor)
+                && actor.Zone == player.SetasideZone && PayloadRules.IsStored(actor))
+            {
+                retained = true;
+                if (actor[PayloadRules.Owner] == 0) (voidExits ??= new List<int>()).Add(prepared.Count);
+            }
             prepared.Add(new DeckOperation(DeckOperationKind.Remove, new Slot(known ? departure : null, departed), retained));
+        }
+        if (voidExits != null)
+        {
+            // 虚空领回的是复制品。原件的存储标记永久保留，不能据此判定还有几张待领。
+            var hosts = player.AppliedEnchantments?.Where(e => e.Card.Id == "JAIL_719e2").ToArray() ?? Array.Empty<Enchantment>();
+            int delivered = voidExits.Count - hosts.Sum(e => PayloadRules.Entries(e).Length);
+            int firstExit = voidExits[0], after = voidExits[voidExits.Count - 1] + 1;
+            // 只在同一次连续离库中按本人见过的牌面扣除。满手损失及来源不明的牌仍匿名。
+            bool single = hosts.Length == 1 && after - firstExit == voidExits.Count;
+            var received = single ? facts.OfType<HandEnteredFact>()
+                .Where(f => f.ControllerId == player.Id && f.SourceId == hosts[0].Id && moveDefinitions.ContainsKey(f.Sequence))
+                .Select(f => moveDefinitions[f.Sequence]).ToArray() : Array.Empty<string>();
+            for (int i = 0; i < delivered; i++)
+            {
+                var slot = prepared[voidExits[i]].Slot;
+                if (i < received.Length && slot.Definition == null) slot = new Slot(received[i], false);
+                prepared[voidExits[i]] = new DeckOperation(DeckOperationKind.Remove, slot, false);
+            }
+            // 若紧接着抽到了唯一幸存牌，先从同一袋中扣掉它，避免虚空再次采到这张牌。
+            if (single && after < prepared.Count && prepared[after].Kind == DeckOperationKind.Remove &&
+                prepared[after].Slot.Definition != null)
+            {
+                var survivor = prepared[after];
+                prepared.RemoveAt(after);
+                prepared.Insert(firstExit, survivor);
+            }
         }
         var druidPool = !effects.ContainsValue(DeckOperationKind.Transform) ? null : OfflineCardPools.Candidates(game, player.BaseClass,
             new OfflinePoolFilter(classMode: PoolClassMode.Exact, exactClass: CardClass.DRUID), 116495);
