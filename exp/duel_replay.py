@@ -1,12 +1,12 @@
 """将 autostone-duel 的 out 和 turn_log 按种子、主座合并成可离线浏览的回放。"""
 
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 import json
 from pathlib import Path
 import re
 
-from duel_report import rewind_transition
+from duel_report import rewind_transition, timed_result
 
 
 def read(path):
@@ -80,7 +80,21 @@ def replay(games, turns, seed, candidate, baseline):
                 or not seq[-1]["terminal"] or any(t and t["terminal"] for t in seq[:-1])
                 or len(steps) != g["Steps"] + g["OpponentSteps"]):
             raise ValueError(f"缺少完整回合或先手不符，主座 {seat}")
-        matches.append(dict(seat=seat, turns=seq, winner=None if not g["Winner"] else int(g["Winner"] != seat)))
+        match = dict(seat=seat, turns=seq, winner=None if not g["Winner"] else int(g["Winner"] != seat))
+        if "GumbelFallbacks" in g:
+            budget = g.get("ScheduledTurnMs", 0)
+            if type(budget) is not int or budget < 0:
+                raise ValueError("回合时限无效")
+            late = timed_result(g, seat, budget or float("inf"), defaultdict(list), defaultdict(Counter))
+            match.update(budget=budget, timeout=int(late != seat) if late else None)
+            # 回退下标含换牌，画面只展示换牌后的动作。按原始顺序关联，不能用回合号合并重来前后。
+            fallbacks = set(g["GumbelFallbacks"])
+            clock = (dict(ms=d["Ms"], stopped=d.get("StoppedForTime", False), fallback=i in fallbacks)
+                     for i, d in enumerate(g["DecisionTimes"]) if d["Turn"])
+            for t in seq:
+                if t:
+                    t["clock"] = [next(clock) for _ in t["actions"]]
+        matches.append(match)
     return dict(seed=seed, models=[candidate, baseline],
                 decks=[by_seat[1]["Primary"], by_seat[1]["Opponent"]], matches=matches)
 
@@ -112,7 +126,8 @@ def render(data):
     # 只嵌入这两局用到的译名，避免复制整个卡牌库。
     raw = json.dumps(data, ensure_ascii=False)
     used = {k: v for k, v in labels.items() if k in raw and len(k) > 1}
-    used.update({k: names[k] for k in ids | set(re.findall(r"[A-Za-z0-9]+(?:_[A-Za-z0-9]+)+", raw)) if k in names})
+    ids.update(re.findall(r"[A-Za-z0-9]+(?:_[A-Za-z0-9]+)+", raw))
+    used.update({k: names[k] for k in sorted(ids) if k in names})
     payload = json.dumps(dict(data, names=used), ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
     return Path(__file__).with_suffix(".html").read_text(encoding="utf-8").replace("/*REPLAY*/null", payload)
 

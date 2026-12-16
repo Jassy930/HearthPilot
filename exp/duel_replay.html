@@ -32,6 +32,8 @@ article.gap>:not(.caption){display:none}
 .focus{color:var(--acting)}ol{padding:0;list-style:none;counter-reset:idx;margin:10px 0 3px}
 li{counter-increment:idx;display:flex;gap:10px;padding:5px 0}
 li:before{content:counter(idx,decimal-leading-zero);flex:none;color:var(--acting);font-size:14px;font-weight:600}
+.clock{display:block;font-size:13px}.flag{color:var(--b);font-weight:600}
+@media(min-width:560px){li>span{flex:1;display:flex;align-items:baseline;flex-wrap:wrap;gap:0 12px}li .clock{margin-left:auto}}
 summary{cursor:pointer;color:var(--sub);font-size:14px}
 .raw{white-space:pre-wrap;font:13px/1.5 monospace}.outcome{font-weight:600;text-align:center;margin-top:12px}
 footer{margin:18px 0}#at{font-weight:600}
@@ -50,7 +52,7 @@ footer{margin:18px 0}#at{font-weight:600}
     <p id="caption" class="caption" hidden></p>
     <div id="versus" class="versus"></div>
     <div class="rule"><div class="row"><h2 id="focus" class="focus"></h2><span id="mana"></span></div><div id="hand" class="pieces"></div></div>
-    <div class="rule"><h2>实际行动顺序</h2><ol id="moves"></ol>
+    <div class="rule"><h2>实际行动顺序</h2><p id="budget" class="note" hidden></p><ol id="moves"></ol>
       <p id="end" class="note"></p>
       <details><summary>核对原始动作</summary><div id="raw" class="raw"></div></details>
     </div>
@@ -132,13 +134,24 @@ function frame(run,index,i){
   part("focus").textContent=run.models[t.actor]+(t.rewinder!==undefined?" · 回合方手牌":" · 手牌")
   part("mana").textContent="可用法力 "+t.mana
   part("hand").replaceChildren(...t.hand.map(c=>element("span",piece(c))))
-  part("moves").replaceChildren(...t.actions.map((a,j)=>element("li",
-    t.rewinder!==undefined&&j===t.actions.length-1?run.models[t.rewinder]+" 选择重来，回到第 "+(t.turn-1)+" 回合":action(a))))
+  part("budget").hidden=!t.clock
+  if(t.clock)part("budget").textContent=(g.budget?"按每回合 "+g.budget+" 毫秒调度":"固定搜索")+
+    "　·　本段决策合计 "+t.clock.reduce((n,c)=>n+c.ms,0).toFixed(1)+" 毫秒"
+  part("moves").replaceChildren(...t.actions.map((a,j)=>{
+    const label=t.rewinder!==undefined&&j===t.actions.length-1?run.models[t.rewinder]+" 选择重来，回到第 "+(t.turn-1)+" 回合":action(a)
+    const line=element("li"), body=element("span",label), c=t.clock?.[j]
+    if(c)body.append(element("small",(c.ms<.01?"不足 0.01":c.ms.toFixed(2))+" 毫秒"+
+      (c.stopped?" · 提前停搜":"")+(c.fallback?" · 策略回退":""),c.stopped||c.fallback?"clock flag":"clock"))
+    line.append(body)
+    return line
+  }))
   if(!t.actions.length) part("moves").append(element("li","回合结算时结束，无主动操作"))
   part("end").textContent=t.rewinder!==undefined&&t.rewinder!==t.actor?"本段由另一方回答重来。上方手牌仅供赛后复盘。":
     t.end?"点结束回合前　行动方 "+t.end[0]+" 血甲　对方 "+t.end[1]+" 血甲":""
   part("raw").textContent=t.actions.join("\n")
   part("outcome").textContent=t.terminal?(g.winner===null?"和局":run.models[g.winner]+" 获胜"):""
+  if(t.terminal&&g.budget)part("outcome").append(element("small",g.timeout===null?"双方均未超时":
+    run.models[g.timeout]+" 最先超时，按时限规则判负","clock"))
 }
 function sameStart(a,b){
   return a&&b&&["turn","actor","mana","hp","board","hand","count"].every(k=>JSON.stringify(a[k])===JSON.stringify(b[k]))
@@ -186,6 +199,7 @@ function select(){
 }
 data.matches.forEach((g,i)=>$("game").add(new Option("第 "+(i+1)+" 局　"+(data.comparison&&!g.turns[0].actor?"候选":data.models[g.turns[0].actor])+" 先手",i)))
 $("meta").textContent="开发排表种子 "+data.seed+"　·　仅作打法复盘，不计入天梯或独立胜率。"
+if(series.some(run=>run.matches.some(g=>g.budget!==undefined)))$("meta").textContent+=" 耗时含并发等待。提前停搜时仍可能采用搜索结果，策略回退表示本步改用策略网络。终局先显示正常结算，有时限时另列首个超时方（含换牌）。"
 if(data.comparison)$("meta").textContent+=" 对比仅核对行动方、法力、血甲、场面、行动方手牌和对方手牌数。其他状态可能不同，不能用终局判定单步优劣。"
 $("game").onchange=select
 $("seek").oninput=()=>{stop();draw()}

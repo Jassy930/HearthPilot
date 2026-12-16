@@ -59,6 +59,24 @@ class ReplayTest(unittest.TestCase):
         self.assertIsNone(data["matches"][0]["turns"][1])
         self.assertIn(",null,", render(data))
 
+    def test_clock_keeps_original_indices_and_settlement(self):
+        for g in self.games:
+            g.update(ScheduledTurnMs=10, GumbelFallbacks=[2], DecisionTimes=[
+                dict(Seat=s, Turn=t, Ms=ms, LegalCount=2, LegalIndex=0, StoppedForTime=bool(t))
+                for s, t, ms in [(2, 0, 1), (1, 0, 1), (1, 1, 11)]])
+        self.games[0]["GumbelFallbacks"] = []
+        frames = replay(self.games, self.turns, 4, "X", "Y")["matches"]
+        for side, game in enumerate(frames):
+            self.assertEqual((game["budget"], game["timeout"], game["winner"]), (10, side, side))
+            self.assertEqual(game["turns"][0]["clock"], [dict(ms=11, stopped=True, fallback=not side)])
+        self.games[0]["ScheduledTurnMs"] = -1
+        with self.assertRaisesRegex(ValueError, "时限"):
+            replay(self.games, self.turns, 4, "X", "Y")
+        self.games[0]["ScheduledTurnMs"] = 10
+        self.games[0]["GumbelFallbacks"] = [1]
+        with self.assertRaisesRegex(ValueError, "fallback"):
+            replay(self.games, self.turns, 4, "X", "Y")
+
     def test_rewind_preserves_both_visits_to_the_same_turn(self):
         times = [dict(Turn=t, Seat=s, LegalCount=2, LegalIndex=0) for t, s in [(1, 1), (2, 1), (1, 1), (2, 2)]]
         game = self.games[1] | dict(Turns=2, Steps=3, OpponentSteps=1, DecisionTimes=times)
