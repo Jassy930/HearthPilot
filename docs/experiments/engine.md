@@ -1404,3 +1404,12 @@ Mac 只核对公开卡表、声明与代码，未跑模型或引擎。`BE_EVENT_
 复验时，在执行原动作前用 `AutoFilterActions` 和 `GumbelTemplate` 建根。两个世界分别使用 `Salt(seed, actor, turn)` 和 `Salt(seed, actor, turn, 1)`。对筛后根动作执行 `Apply(BotAction.From(task))`，用 `AutoSearchTasks` 取下一层。先测 `ApplyLegal`，再从同一根重建分支，核对下标对应相同的 `BotAction`，测 `ApplyConsumable(move, true, true)`。世界 0 两种调用都在 `DiscoverRealRules.RetainMap → ResidenceId` 抛出 `Private historical residence is unavailable in a fair view.`，世界 1 均通过。两种调用是同一路径的对照，不能把它们累计为原搜索的拒绝次数。
 
 `CORE_WON_145` 自动打出标准卡包。地图在 `RetainMap` 中先排除反座私选，再查所选手牌驻留。`TLC_515` 还会查未选原件的牌库驻留，`TLC_464` 的未选项为生成牌。投影中的匿名牌没有可查询的驻留身份。这次探针没有记录出错的是哪一个对象或完整的随机卡包，不能据此判定具体地图、全部拒绝来源或补齐预算后的首选。后续复验应只记录触发卡、查询区和是否匿名，保留对私有历史的拒绝。
+
+## 2026-12-16 · 9410773 僵尸兽双战吼的第二次发现
+
+第十四批 5 万局训练的 base 对 R12a 交换轮，种子 9410773、主座 1，第 24 回合座 2 的两次 K64 搜索分别有 46 和 49 访，均未回退。两次搜索的首错位置与防守复盘都能触发同一种规则错误，涉及不同的合成配对。实局选的是 `TIME_601 + TIME_046`，主座 1 这场第 25 回合座 1 获胜。
+
+- `TIME_064` 提供额外战吼，`BE_044` 满足另一台机械的条件。`TLC_EVENT_400` 生成的 `ICC_828t` 以 `CORE_LOE_039` 为首组件。搜索反例的第二组件是 `BE_193`，防守分析的是 `TIME_046`。首轮同步发现已排入手牌选择，组合配方再次进入 `RunEffect` 时被已有选择拦下。
+- 仅当本次重复遇到同源的入手发现、对方无待选、僵尸兽只有首件的同步任务且两件都无需抉择，才用干净的组件栈再次执行原供体，沿用 `NextChoice` 排队。保留可暂停效果的重入保护。模拟中从打出前建根可自行产生两组，首组已展示后才建根则遮住预抽的第二组，待展示后重新决策。
+- 北京时间 17:28–17:33、17:41–17:49，dt 核 24，nice 19，2,000 MiB，禁交换和 CUDA，.NET 10.0.402。使用 `ad0cfcf` 与仅叠本项的引擎，不调用模型。用 `autostone-replay-verify` 按原排表和合法动作下标复放。在 `DecisionTimes` 下标 117、118 以 `Salt(9410773, 2, 24)` 实例化公平根，从筛后动作 1、0 用 `Apply` 开始，用 `AutoSearchTasks` 及 `ApplyLegal` 枚举后续选项及打出动作，分别至深度 6、5。旧版均复现 `Cannot start a suspendable effect over an existing choice`，防守复盘因同错缺失回合分析。修后同一探针检查 979 和 453 个节点均无错，两座原动作与结局通过，产出 45 行回合记录。枚举数不代表模型访问，未逐一还原 33 个旧拒绝或估算重搜胜率。
+- `EngineProof --b18-t-generated-only` 用 black-empire、种子 1、投影盐 37，双座各测两种配对。默认 violet-hold 未启用 `BE_193`，读档也必须带同一牌池。改用已有牌池夹具后旧版同栈失败，修后两组选牌、无其他机械、无额外战吼、克隆和快照均通过。另过 `--snapshot-schema-ids-only`、`--effect-frames-only` 和 `--effect-context-only`，含 18 条可暂停分支、36 个断点和 108 个传统拼兽场景。

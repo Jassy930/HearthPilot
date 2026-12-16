@@ -205,6 +205,20 @@ namespace SabberStoneCore.Actions
             return steps.ToArray();
         }
 
+        // 僵尸兽仅有一个同步战吼时，供体的传统发现由 NextChoice 排队，不能重入可暂停的组合配方。
+        internal static bool TryRepeatQueuedDiscover(Controller c, IPlayable source, IPlayable target)
+        {
+            if (source.Card.Id != "ICC_828t" || c.Opponent.Choice != null || c.Choice.SourceId != source.Id ||
+                c.Choice.ChoiceAction != ChoiceAction.HAND || c.Choice.HistoryDiscoverId == 0) return false;
+            var parts = Parts(source.Card).ToArray();
+            if (parts.Length != 2 || parts[0].ChooseOne || parts[1].ChooseOne ||
+                parts[0].Power?.PowerTask is not CustomTask task || parts[1].Power?.PowerTask != null) return false;
+            var stack = new TaskStack();
+            ResetStack(c.Game, c, source, target, stack);
+            task.Process(c.Game, c, source, ComponentTarget(parts[0], source, target), stack);
+            return true;
+        }
+
         private static void ResetStack(Game g, Controller c, IEntity s, IPlayable t, TaskStack stack)
         {
             stack.Number = stack.Number1 = stack.Number2 = stack.Number3 = stack.Number4 = 0;

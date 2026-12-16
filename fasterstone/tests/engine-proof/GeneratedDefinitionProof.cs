@@ -1,6 +1,7 @@
 using System.Reflection;
 using HsSim;
 using SabberStoneCore.Actions;
+using SabberStoneCore.CardSets.Client;
 using SabberStoneCore.CardSets.Client.Sets;
 using SabberStoneCore.Config;
 using SabberStoneCore.Enums;
@@ -17,6 +18,7 @@ internal static class GeneratedDefinitionProof
     internal static void Run()
     {
         PotionRecipes();
+        ZombeastDiscover();
         CreationLifecycle();
         CompositeCost();
         MixedAuraAndTargeting();
@@ -54,6 +56,65 @@ internal static class GeneratedDefinitionProof
             if (first == "CFM_621t3" || second == "CFM_621t3") Check(p.Hero.Armor == armor+4,"Stonescale effect executes");
             if (definition.MustHaveTargetToPlay) Check(p.Opponent.Hero.Health == hp-3,"Heart of Fire targets once");
             if (first == "CFM_621t5" || second == "CFM_621t5") Check(enemy.IsFrozen,"Icecap freezes enemy minion");
+        }
+    }
+
+    private static void ZombeastDiscover()
+    {
+        foreach (int seat in new[] { 1, 2 })
+        foreach (string second in new[] { "BE_193", "TIME_046" })
+        {
+            var g = KnownMetaProofFixture.BlackEmpireGame(CardClass.HUNTER);
+            if (seat == 2) End(g);
+            var p = g.CurrentPlayer;
+            PoolPilotProof.EmptyHand(p);
+            p.BaseMana = 10;
+            Check(BuildABeast.StormCandidates(g, p, PoolScope.Standard, true).Any(x => x.Id == "CORE_LOE_039")
+                && BuildABeast.StormCandidates(g, p, PoolScope.Wild, false).Any(x => x.Id == second),
+                "两个组件分别属于 TLC_EVENT_400 的首选池和关键词池");
+            var deios = Summon(p, "TIME_064");
+            var definition = Card.CreateZombeastCard(Cards.FromId("CORE_LOE_039"), Cards.FromId(second), true, true);
+            var beast = Generic.DrawCard(p, definition);
+            var alone = g.CloneExact(history: true);
+            PlayEntity(alone, alone.CurrentPlayer, alone.IdEntityDic[beast.Id]);
+            Check(alone.CurrentPlayer.Choice == null, "没有另一台机械时两次战吼都不发现");
+            Summon(p, "BE_044");
+            var single = g.CloneExact(history: true);
+            Kill(single, (Minion)single.IdEntityDic[deios.Id]);
+            PlayEntity(single, single.CurrentPlayer, single.IdEntityDic[beast.Id]);
+            Check(single.CurrentPlayer.Choice?.Choices.Count == 3 && single.CurrentPlayer.Choice.NextChoice == null,
+                "没有额外战吼时只生成一组发现");
+            var root = FairBotState.CreateTemplate(g, seat, DeckStyle.Value, new FairOptions()).Instantiate(37);
+            var branch = root.ApplyLegal(root.Actions.First(a => a.Source == beast.Id));
+            Check(branch.Actions.Length == 3 && branch.HasPendingChoice, "投影打出合成牌可回答首组发现");
+            branch = branch.ApplyLegal(branch.Actions[0]);
+            Check(branch.Actions.Length == 3 && branch.HasPendingChoice, "模拟分支另有第二组发现");
+            Check(!branch.ApplyLegal(branch.Actions[1]).HasPendingChoice, "两次模拟选择后继续对局");
+            Check(p.Choice == null && beast.Zone == p.HandZone, "模拟分支未改实局");
+            PlayEntity(g, p, beast);
+            var first = FairBotState.CreateTemplate(g, seat, DeckStyle.Value, new FairOptions()).Instantiate(37);
+            var queued = first.ApplyLegal(first.Actions[0]);
+            var projected = queued.FingerprintGame;
+            Check(!queued.CanExpand && queued.HasPendingChoice && projected.CurrentPlayer.Choice.Choices
+                .All(id => projected.IdEntityDic[id] is Unknown), "首选根不能读取预抽的第二组实牌");
+            PoolPilotProof.Resume(g, next => {
+                var owner = next.CurrentPlayer;
+                for (int n = 0; n < 2; n++)
+                {
+                    var choice = owner.Choice;
+                    Check(choice?.SourceId == beast.Id && choice.Choices.Count == 3
+                        && choice.Choices.All(id => next.IdEntityDic[id].Card.IsRace(Race.MECHANICAL)),
+                        "两次发现都来自原僵尸兽且提供三张机械");
+                    int pick = choice.Choices[n];
+                    B18GeneratedProof.Answer(next, pick);
+                    Check(owner.HandZone.Count == n + 1 && next.IdEntityDic[pick].Zone == owner.HandZone,
+                        "每次只获得当组选中的实体");
+                    if (n == 0)
+                        Check(FairBotState.CreateTemplate(next, seat, DeckStyle.Value, new FairOptions()).Instantiate(37)
+                            .Actions.Length == 3, "新根能看到刚展示的第二组发现");
+                }
+                Check(owner.Choice == null && !next.Resolution.HasSuspendedEffect, "双战吼无残留选择");
+            });
         }
     }
 
