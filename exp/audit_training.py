@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 
 from check_matchups import check, offline_rollout_shards, read_shard
+from decision_probe_own_deck import audit as review_deck
 from decision_probe_privacy import inspect_game, peak_prior, population
 from deck_pool import read_plan
 
@@ -16,17 +17,30 @@ def _report():
     return dict(coverage=Counter(), violations=Counter(), review=Counter(), first={}, max_prior_error=0.)
 
 
-def _check_shard(task, *, decks, candidates):
+def _check_shard(task, *, decks, candidates, deck_review):
     path, plan = task
     counts, report = Counter(), _report()
     inspect = partial(inspect_game, decks=decks, prior=peak_prior(candidates), report=report, frozen_plays=True)
     unvisited, unusual = [], []
     summary = check(plan, read_shard(path), 1, audit=counts, inspect=inspect, unvisited=unvisited,
                     unusual_visits=unusual)
+    if deck_review is not None:
+        if not report["coverage"]["paired_eot"]:
+            raise ValueError(f"No same-cursor deck labels in {path.name}")
+        # 两次检查共用 paired_decks。仅在分片有差异时重读原文，保留逐卡明细和原始复放行。
+        keys = ("deck_alias", "deck_excess")
+        if any(report["review"][key] for key in keys):
+            stem = path.name.split(".", 1)[0]
+            with (deck_review / f"{stem}.csv").open("x", newline="", encoding="utf-8") as details, \
+                    (deck_review / f"{stem}.jsonl").open("x", encoding="utf-8") as replay:
+                observed = review_deck([path], details, replay)["counts"]
+            if (observed["paired_eot"] != report["coverage"]["paired_eot"]
+                    or any(observed[key] != report["review"][key] for key in keys)):
+                raise ValueError(f"Deck review differs from full audit in {path.name}")
     return summary, counts, report, unvisited, unusual
 
 
-def audit(directory, expected, workers=1):
+def audit(directory, expected, workers=1, *, deck_review=None):
     decks = {}
     plan = directory / "plan.json"
     pairs = read_plan(plan, decks)
@@ -42,7 +56,9 @@ def audit(directory, expected, workers=1):
         start, end = i * len(pairs) // n, (i + 1) * len(pairs) // n
         part = dict(raw, First=raw["First"] + start, Pairs=raw["Pairs"][start:end])
         tasks.append((paths[f"rollout-{i}"], part))
-    run = partial(_check_shard, decks=decks, candidates=candidates)
+    if deck_review is not None:
+        deck_review.mkdir()
+    run = partial(_check_shard, decks=decks, candidates=candidates, deck_review=deck_review)
     if workers == 1:
         results = list(map(run, tasks))
     else:
@@ -83,10 +99,11 @@ if __name__ == "__main__":
     parser.add_argument("directory", type=Path)
     parser.add_argument("--population", type=Path, required=True, help="独立指定的公开牌池")
     parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--deck-review", type=Path, help="新建目录，仅为同游标余牌差异分片写逐卡 CSV 和原局 JSONL")
     args = parser.parse_args()
     if args.workers < 1:
         parser.error("Expected positive --workers")
-    result = audit(args.directory, args.population, args.workers)
+    result = audit(args.directory, args.population, args.workers, deck_review=args.deck_review)
     print(json.dumps(result, ensure_ascii=False, allow_nan=False))
     if result["privacy"]["violations"]:
         raise SystemExit("Public input check failed")

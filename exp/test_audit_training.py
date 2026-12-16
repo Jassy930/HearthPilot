@@ -40,6 +40,24 @@ def test_shards_match_both_independent_checks_and_reject_cross_shard_duplicates(
     assert expected["first"]["frozen_plays"]["seed"] == 31
     for workers in (1, 2):
         assert audit(tmp_path, pool, workers) == dict(summary=stats, other=other, privacy=expected)
+    clean = tmp_path / "clean"
+    audit(tmp_path, pool, deck_review=clean)
+    assert not list(clean.iterdir())
+    with pytest.raises(FileExistsError):
+        audit(tmp_path, pool, deck_review=clean)
+    for i, card in ((2, "JAIL_EVENT_100t"), (5, "other")):
+        game = json.loads(lines[i])
+        game["Steps"][3]["OppDeckCounts"][0]["Id"] = card
+        lines[i] = json.dumps(game) + "\n"
+    paths[1].write_text("".join(lines[2:]))
+    expected = audit(tmp_path, pool)
+    assert expected["privacy"]["review"] == {"deck_alias": 1, "deck_excess": 1}
+    for workers in (1, 2):
+        review = tmp_path / f"review-{workers}"
+        assert audit(tmp_path, pool, workers, deck_review=review) == expected
+        assert sorted(p.name for p in review.iterdir()) == ["rollout-1.csv", "rollout-1.jsonl"]
+        assert (review / "rollout-1.jsonl").read_text() == lines[2] + lines[5]
+        assert len((review / "rollout-1.csv").read_text().splitlines()) == 3
     for i in (0, 5):
         game = json.loads(lines[i])
         forced, choice = game["Steps"][:2]
