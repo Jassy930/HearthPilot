@@ -52,6 +52,7 @@ footer{margin:18px 0}#at{font-weight:600}
   <div id="frames">
   <article>
     <p id="caption" class="caption" hidden></p>
+    <p id="moment" class="note" hidden></p>
     <div id="versus" class="versus"></div>
     <div class="rule"><div class="row"><h2 id="focus" class="focus"></h2><span id="mana"></span></div><div id="hand" class="pieces"></div></div>
     <div class="rule"><h2>实际行动顺序</h2><p id="budget" class="note" hidden></p><ol id="moves"></ol>
@@ -61,7 +62,7 @@ footer{margin:18px 0}#at{font-weight:600}
     <p id="outcome" class="outcome" aria-live="polite"></p>
   </article>
   </div>
-  <footer>每段展示首次决策时的血量加护甲、场面和回合方手牌。站位从 0 开始，随行动更新。换牌阶段未展示。终局时显示胜负。<br><span id="meta"></span></footer>
+  <footer>整段查看时展示首次决策前的局面。逐步看时按标注的时点显示血甲、场面和回合方手牌。站位从 0 开始。换牌阶段未展示。终局时显示胜负。<br><span id="meta"></span></footer>
 </main>
 <script>
 const data=/*REPLAY*/null
@@ -119,6 +120,11 @@ function frame(run,index,i){
   }
   article.style.setProperty("--acting",t.actor?"var(--b)":"var(--a)")
   const actions=t.actions.slice(0,pos<i?Infinity:shown), more=actions.length<t.actions.length
+  const at=shown===Infinity?0:Math.min(actions.length,t.actions.length-1)
+  const view=t.views?.[at]||t
+  part("moment").hidden=shown===Infinity
+  part("moment").textContent=view===t?(t.actions.length?"仅记录本段开始时的局面":"结算时的局面"):
+    (more?"第 "+(at+1)+" 步操作前":"本段动作已揭晓，保留最后一步操作前的局面")
   caption.style.color=t.rewinder===undefined?"":t.rewinder?"var(--b)":"var(--a)"
   caption.hidden=series.length===1&&!segmented
   const label=t.rewinder!==undefined&&!more?run.models[t.rewinder]+" 选择重来":
@@ -126,17 +132,17 @@ function frame(run,index,i){
   caption.textContent="第 "+t.turn+" 回合　·　"+(pos<i?"本局已结束":label)
   part("versus").replaceChildren(...run.models.map((name,j)=>{
     const side=Number(j!==t.actor), section=document.createElement("section")
-    section.append(element("h2",name),element("div",run.decks[j],"label"),element("span",t.hp[side],"hp"),
-      element("span"," 血甲合计　"+(side?t.count:t.hand.length)+" 张手牌","label"))
+    section.append(element("h2",name),element("div",run.decks[j],"label"),element("span",view.hp[side],"hp"),
+      element("span"," 血甲合计　"+(side?view.count:view.hand.length)+" 张手牌","label"))
     const board=element("div","","pieces")
-    for(const s of t.board[side]) board.append(element("span",piece(s)))
+    for(const s of view.board[side]) board.append(element("span",piece(s)))
     if(!board.childElementCount) board.append(element("small","空场"))
     section.append(board)
     return section
   }))
   part("focus").textContent=run.models[t.actor]+(t.rewinder!==undefined?" · 回合方手牌":" · 手牌")
-  part("mana").textContent="可用法力 "+t.mana
-  part("hand").replaceChildren(...t.hand.map(c=>element("span",piece(c))))
+  part("mana").textContent="可用法力 "+view.mana
+  part("hand").replaceChildren(...view.hand.map(c=>element("span",piece(c))))
   part("budget").hidden=!t.clock||!actions.length
   if(t.clock)part("budget").textContent=(g.budget?"按每回合 "+g.budget+" 毫秒调度":"固定搜索")+
     (more?"　·　已显示决策合计 ":"　·　本段决策合计 ")+t.clock.slice(0,actions.length).reduce((n,c)=>n+c.ms,0).toFixed(1)+" 毫秒"
@@ -168,7 +174,7 @@ function draw(){
   const pending=games.some(g=>g.turns[i]?.actions.length>shown)
   $("reveal").disabled=!pending
   if(shown!==Infinity)$("progress").textContent=(pending?(shown?"已揭晓第 "+shown+" 步":"先想好你的第一步，再点「下一步」"):
-    "本段已全部显示")+"。手牌和场面固定在本段开始时。"
+    "本段已全部显示")+"。"
   series.forEach((run,j)=>frame(run,j,i))
   const [a,b]=games.map(g=>g.turns[i])
   if(a===null||b===null)$("active").textContent="无决策记录的回合不比较"
@@ -216,13 +222,13 @@ if(series.some(run=>run.matches.some(g=>g.budget!==undefined)))$("meta").textCon
 if(data.comparison)$("meta").textContent+=" 对比仅核对行动方、法力、血甲、场面、行动方手牌和对方手牌数。其他状态可能不同，不能用终局判定单步优劣。"
 $("game").onchange=select
 $("seek").oninput=()=>{stop();jump($("seek").value)}
-$("steps").onclick=()=>{
+function stepMode(on){
   stop()
-  const on=$("reveal").hidden
   $("steps").setAttribute("aria-pressed",String(on))
   $("reveal").hidden=$("progress").hidden=!on
   jump($("seek").value)
 }
+$("steps").onclick=()=>stepMode($("reveal").hidden)
 $("reveal").onclick=()=>{stop();advance()}
 $("prev").onclick=()=>{stop();jump($("seek").valueAsNumber-1)}
 $("next").onclick=()=>{stop();jump($("seek").valueAsNumber+1)}
@@ -234,11 +240,12 @@ $("play").onclick=()=>{
 }
 document.addEventListener("visibilitychange",()=>{if(document.hidden)stop()})
 function followLink(){
-  const start=/^#g([12])-t([1-9]\d*)$/.exec(location.hash)
+  const start=/^#g([12])-t([1-9]\d*)(-steps)?$/.exec(location.hash)
   const linked=start && series.some(run=>Number(start[2])<=run.matches[Number(start[1])-1].turns.length)
   $("game").selectedIndex=linked?Number(start[1])-1:0
   select()
   if(linked) jump(Number(start[2])-1)
+  if(linked&&start[3]) stepMode(true)
 }
 window.addEventListener("hashchange",followLink)
 followLink()

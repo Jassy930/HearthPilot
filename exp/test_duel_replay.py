@@ -36,6 +36,24 @@ class ReplayTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 compare_replays(a, b | change)
 
+    def test_decision_views_follow_original_actors_and_exclude_private_fields(self):
+        self.games[1].update(Steps=1, OpponentSteps=1,
+                             DecisionTimes=[dict(Turn=1, Seat=s) for s in (1, 2)])
+        turn = self.turns[0]
+        start = {k[5:]: v for k, v in turn.items() if k.startswith("Start")}
+        first = dict(start, ActorSeat=1)
+        second = dict(start, ActorSeat=2, Mana=0, OwnHandCardIds=[], OppHandCardIds=["not-for-view"],
+                      OwnBoard=["CORE_UNG_809 1/2"])
+        turn.update(Actions=["Play", "Seat 2: CHOOSE"], DecisionViews=[first, second])
+        data = replay(self.games, self.turns, 4, "X", "Y")
+        self.assertEqual(data["matches"][0]["turns"][0]["views"][1]["hand"], [])
+        page = render(data)
+        self.assertIn("火羽精灵", page)
+        self.assertNotIn("not-for-view", page)
+        for views in ([first], [first, second, first], [first, first], [first | dict(Mana=2), second]):
+            with self.assertRaisesRegex(ValueError, "逐手局面"):
+                replay(self.games, [turn | dict(DecisionViews=views), self.turns[1]], 4, "X", "Y")
+
     def test_missing_duplicate_or_mismatched_evidence(self):
         for games, turns in ((self.games[:1], self.turns), (self.games, self.turns[1:]),
                              (self.games, self.turns * 2), (self.games * 2, self.turns)):

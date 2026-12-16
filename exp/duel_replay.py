@@ -15,6 +15,13 @@ def read(path):
             yield json.loads(line)
 
 
+def position(row, prefix=""):
+    # 回合外答复仍展示回合方，只取白名单字段，避免把另一座的私有选择嵌入页面。
+    return dict(mana=row[prefix + "Mana"], hp=[row[prefix + "OwnEffHp"], row[prefix + "OppEffHp"]],
+                board=[row[prefix + "OwnBoard"], row[prefix + "OppBoard"]],
+                hand=row[prefix + "OwnHandCardIds"], count=row[prefix + "OppHandCount"])
+
+
 def replay(games, turns, seed, candidate, baseline):
     by_seat = {}
     for game in games:
@@ -59,13 +66,17 @@ def replay(games, turns, seed, candidate, baseline):
             if i >= len(decisions[seat]) or not rewind_transition(decisions[seat], i):
                 raise ValueError(f"回合倒退缺少重来记录，主座 {seat}")
             seq[-1]["rewinder"] = int(decisions[seat][i - 1]["Seat"] != seat)
+        start = position(t, "Start")
+        seq.append(dict(turn=turn, actor=int(not own), **start, actions=t["Actions"], terminal=t["EndedByTerminal"]))
+        if "DecisionViews" in t:
+            views = t["DecisionViews"]
+            i = consumed[seat]
+            expected = decisions[seat][i:i + len(t["Actions"])]
+            if (len(views) != len(t["Actions"]) or [v["ActorSeat"] for v in views] != [d["Seat"] for d in expected]
+                    or views and position(views[0]) != start):
+                raise ValueError(f"逐手局面与回合或决策记录不符，主座 {seat}，回合 {turn}")
+            seq[-1]["views"] = [position(v) for v in views]
         consumed[seat] += len(t["Actions"])
-        # 一帧只含该回合行动者的手牌。独立的事后求解器及对手的下回合信息不参与展示。
-        seq.append(dict(turn=turn, actor=int(not own), mana=t["StartMana"],
-                        hp=[t["StartOwnEffHp"], t["StartOppEffHp"]],
-                        board=[t["StartOwnBoard"], t["StartOppBoard"]],
-                        hand=t["StartOwnHandCardIds"], count=t["StartOppHandCount"],
-                        actions=t["Actions"], terminal=t["EndedByTerminal"]))
         # 原生遥测在点结束回合前抓取，终局时会清空 End。
         if (not t["EndedByTerminal"] and t["Actions"][-1] == "End Turn"
                 and "EndOwnEffHp" in t and "EndOppEffHp" in t):
@@ -121,8 +132,9 @@ def render(data):
         for t in game["turns"]:
             if t is None:
                 continue
-            ids.update(t["hand"])
-            ids.update(x.split()[0] for army in t["board"] for x in army)
+            for view in t.get("views") or [t]:
+                ids.update(view["hand"])
+                ids.update(x.split()[0] for army in view["board"] for x in army)
     # 只嵌入这两局用到的译名，避免复制整个卡牌库。
     raw = json.dumps(data, ensure_ascii=False)
     used = {k: v for k, v in labels.items() if k in raw and len(k) > 1}
