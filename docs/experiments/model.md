@@ -2480,3 +2480,71 @@ check_update --resume
 恢复时保留 `--skip-epoch-copies` 并追加 `--resume`。末批先原子替换恢复点，再验证和保存成品，若中间停机会重跑末验。拒绝多轮、无恢复点的精简设置及含旧 best 或轮次文件的目录，不清理历史数据。待主线运行 `python -m pytest -q -rs exp/test_distill_scale.py exp/test_train_autostone.py -k 'skip_epoch_copies or offline_exit_resume'`。沿用前节压缩夹具、种子 42、批量 4，间隔设 3 大于实际的 2 步，用最后 2 局验证尾批落盘、恢复不再更新、日志和权重一致。未实测容量与耗时。
 
 此前按原方式运行、只剩一个滚动恢复点的作业，也可在 `--resume` 时改为精简保存。保存方式和间隔不改变训练身份。夹具另在第 1 步后中断，检查原配方只补 2 局、改学习率仍拒绝。末批恢复点和成品均可用 `load_checkpoint` 加载。前者含采集器路径、优化器、打乱顺序及随机态，且可能早于末次验证。评测和导出只取验证通过后的独立 `final.pt`。主线已在 dt 运行 `a3122b1` 定向 CPU 25 项通过，CUDA BF16 1 项待测。
+
+### 2026-12-16 · 五组各一轮的扩量排期
+
+截至 `43c562f`，只按已公开的历史计时外推，不含本节候选的预读收益。dt RTX 5090，37.2.2 Top100，训练种子 42，批量 4，BF16，每 1,000 步保存。普通全池前缀从 9000000 开始，5 万局 45,000 训、5,000 验，10 万局 90,000 训、10,000 验。各自从原起点训练，11,250 / 22,500 步，不重复小规模前缀。蒸馏预热 562 / 1,125 步，随后余弦降至峰值十分之一。A′ 单轮固定学习率。五组均用采集时的 R12a 恢复搜索目标。
+
+| 模型 | 主干 / 新分支峰值 | 8,192 局墙钟秒 | 5 万 / 10 万分钟 | 末段可能重做秒 | 恢复点与成品合计 MiB |
+|---|---|---:|---:|---:|---:|
+| C，public_counts | 3e−4 | 128.65 | 11.8 / 23.5 | 153 / 306 | 143 |
+| lexquery，词袋、近期事件 | 3e−4 | 105.88 | 10.2 / 20.3 | 111 / 223 | 151 |
+| readquery，迁移 | 3e−6 / 3e−5 | 108.14 | 10.4 / 20.8 | 106 / 213 | 151 |
+| A′，单轮 ExIt | 3e−6 | 186.19 | 18.9 / 37.9 | 末验单独重跑 | 153 / 155 |
+| t-flat，迁移 | 3e−6 / 3e−5 | 96.67 | 9.2 / 18.4 | 102 / 204 | 170 |
+
+- C 取[第三批 8f27289](v4-batch3-training.csv)的 multideck，当时尚未复用单教师验证输入。其余取第六批 [110a695](v4-batch6-lead-training.csv) 和 [289ded4](v4-batch6-flat-training.csv)。这些历史批仅作排期参考。四组蒸馏按前文预算公式算到末次报告，A′ 按整轮墙钟随局数线性换算。未计采集、审计、独立 FP32 复核、导出与实战。五组串行合计约 **60.6 / 120.9 分钟**。另按旧 8,192 局四进程索引 53.60 秒估约 5.5 / 10.9 分钟。末段耗时含末验，实际停机代价取决于中断位置及磁盘速度。
+- 间隔 500 改为 1,000，蒸馏每组中间抽查从 22 / 44 次降到 11 / 22 次，初验和末验不动。A′ 中途只存盘。每组恢复点原子覆盖，蒸馏共写 13 / 24 次，A′ 共 12 / 23 次。估算五组累计写入从 12.6 / 24.3 GiB 降到 6.7 / 12.6 GiB。四组分别按总参数 P、固定语义表 S=2,837,760，成品 4(P+S)、恢复点 4(3P+S) 字节估算。AdamW 未更新的参数可能不建动量，词表和容器还有额外开销。A′ 用前文精简后约 152 MiB 加步记录增长估算。
+- 按[第十批](v4.md#第十批-8192-局与变体的牌库记账)每 8,192 局 287,977,034 字节，逐局压缩约 **1.64 / 3.27 GiB**，对应原文 37.46 / 74.93 GiB。索引每份约 0.9 / 1.8 MiB。两规模共用同一批的前缀分片，保留五组各自的两份权重，两规模合计约 **4.78 GiB**，单组顺序保存再留一份临时恢复点约 122 MiB。另给排表、样例、导出包、原教师及其他作业预留空间。前缀在第 25,000 个种子处分片，短片仍需 424 个双座种子，第二段同样处理，不能把跨过边界的完整片直接加入小规模索引。
+
+**按本批重估。** 给出同机完整 8,192 局单轮、无重启、每 500 步保存的 5 个参照目录和 A′ 实际墙钟秒 `aprime_s`，目录无需改名。只读计时、切分计数和文件大小。用原始 JSONL 核对未取整的学习率。蒸馏预算拒用混合验证并发的曲线。估算 A′ 扩量仍需另加步记录增长，下面的保留字节数仅按参照文件。
+
+```bash
+PYTHONPATH=exp python - "$c8" "$lex8" "$read8" "$flat8" "$aprime8" "$aprime_s" <<'PY'
+import json, math, sys
+from pathlib import Path
+from distill_budget import estimate
+c, lex, read, flat, a = map(Path, sys.argv[1:6])
+wall = float(sys.argv[6])
+assert math.isfinite(wall) and wall > 0
+log = json.loads((a / "exit-log.jsonl").read_text())
+assert (log["epoch"], log["train_games"], log["val_games"], log["lr"]) == (1, 7372, 820, 3e-6)
+assert not log.get("holdout_games")
+for total in (50000, 100000):
+    seconds = wall * total / 8192
+    kept = sum((a / f).stat().st_size for f in ("resume.pt", "final.pt"))
+    print(total, "A′", round(seconds), "s", kept, "B")
+    for folder, lr in ((c, 3e-4), (lex, 3e-4), (read, 3e-6), (flat, 3e-6)):
+        first = json.loads((folder / "metrics.jsonl").read_text().splitlines()[0])
+        assert (first["train_games"], first["val_games"], first["holdout_games"]) == (7372, 820, 0)
+        row = estimate(folder, total * 9 // 10, total // 10, 1000, lr=lr)
+        seconds += row["to_final_report_s_est"]
+        kept += row["retained_bytes_est"]
+        print(folder.name, json.dumps(row))
+    print(total, round(seconds / 60, 1), "min", round(kept / 2**20), "MiB")
+PY
+```
+
+**五组命令。** `dirs` 为已审核的同批全池分片目录数组，`index` 为对应已建索引，`out` 为新父目录。实际命令在主线批准的独占时段执行。按组依次启动，先保留串行验证。使用原冻结入口时，去掉 A′ 的 `--skip-epoch-copies`。
+
+```bash
+set -euo pipefail
+test -s "$index"
+fit=(--offline-dirs "${dirs[@]}" --data-index "$index" --seed 42 --mask-hand-age --batch-games 4
+     --device cuda --bf16 --save-every 1000)
+student=(python exp/train_distill.py "${fit[@]}" --collector "$r12a" --workers 3 --epochs 1)
+transfer=(--init-v3 "$r12a" --lr 3e-6 --branch-lr-scale 10 --no-dropout)
+"${student[@]}" --student multideck --public-history public_counts --lr 3e-4 --out "$out/c"
+"${student[@]}" --student multideck --action-head query --public-history recent \
+    --token-init both --card-init lexical --lr 3e-4 --out "$out/lexquery"
+"${student[@]}" --student multideck "${transfer[@]}" --action-head query --public-history recent \
+    --deck-readout-init --out "$out/readquery"
+python exp/train_autostone.py exit "${fit[@]}" --init "$r12a" --lr 3e-6 --update-epochs 1 \
+    --no-omniscient-critic --eot-mask-version 3 --skip-epoch-copies --out "$out/aprime"
+"${student[@]}" --student base "${transfer[@]}" --action-head flat --out "$out/t-flat"
+```
+
+**停机与恢复。** 各规模、种子及模型独立输出。保留按固定顺序列出的同版本 `plan.json`、每局一帧的压缩分片、对应 `data.pt`、实际采集器与初始权重，冻结源代码、运行目录和参数。C 与 lexquery 用本规模训练集统计，A′、readquery 和 t-flat 保留 R12a 统计。只有同轮同配方按原命令、原目录加 `--resume`，跨源码目录运行 A′ 时还要显式保留原 `--worker` 路径。不要复用旧规模的索引或保留清单。
+
+- 蒸馏计划停机用 `--max-updates` 限制本次新增步数，恢复时移除此项。优先停在保存间隔处，避免额外抽查。中断时用最近原子替换成功的 `resume.pt`，训练日志落后时由恢复逻辑重写。末验前中断可能重做上表末段。A′ 没有此步数选项，以已落盘的步数为准。末批不足 4 局仍计一次完整更新，按实际训练局数向上取整，不能丢尾或重复填充。
+- 没有完整恢复点时，保留故障目录，另用新目录从原起点重跑。`.tmp` 不能当断点。每轮完成保留 `resume.pt`、`final.pt`、`metrics.jsonl` 或 `exit-log.jsonl`，核对更新数和有效策略目标数后再评估。蒸馏可用 `distill_curve.read_run(folder, final_key="action_head")` 核对末步。A′ 用日志与断点的 `ids`、`updates` 核对，并比较两份权重。不要用原生 `policy.pt` 续训。
