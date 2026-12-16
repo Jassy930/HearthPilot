@@ -14,13 +14,14 @@ from unittest.mock import Mock, patch
 import trace_duel_rpc as trace
 
 
-def request(role, op, turn=1, step=0, n=1, *, burn=False):
+def request(role, op, turn=1, step=0, n=1, *, history=()):
     prefix = struct.pack("<5i", 1, 2, 1, 0, 1) + bytes(128) if role == "candidate" else b""
     dense = bytearray(512)
     struct.pack_into("<f", dense, 4, turn/10)
     struct.pack_into("<f", dense, 428, step/10)
     tok = struct.pack("<3i", 0, 0, 1) + bytes(212)
-    ev = struct.pack("<i", 1) + bytes(8) + bytes([13,1,0,0,turn]) + bytes(24) if burn else bytes(4)
+    ev = struct.pack("<i", len(history)) + bytes(8 * len(history))
+    ev += b"".join(bytes([kind, 1, 0, 0, t]) for kind, t in history) + bytes(24 * len(history))
     moves = b"" if op == 2 else struct.pack("<i", 2) + bytes(68)
     head = struct.pack("<BBH", op | (128 if prefix else 0), 0, 0 if op == 1 else n)
     return head + (prefix + dense + tok + ev + moves)*n
@@ -48,7 +49,7 @@ def fixture(path):
         for role in roles[::-1]:
             calls.append([role, request(role, 2, 0, n=8)])
         for op in (1,3,2):
-            calls.append([roles[0], request(roles[0], op, step=1, burn=True)])
+            calls.append([roles[0], request(roles[0], op, step=1, history=[(13, 1)])])
     for call in calls:
         call.append(answer(call[1], public=call[0] == "candidate"))
     path.mkdir()
@@ -136,6 +137,56 @@ class Trace(unittest.TestCase):
         (self.b / "plan.json").write_text(json.dumps(dict(First=42, Decks=["Y", "X"], Pairs=[[0, 1]])))
         with self.assertRaisesRegex(ValueError, "牌池"):
             trace.compare(self.a, self.b)
+
+    def test_saturated_root_requires_complete_unfiltered_history(self):
+        def step(role, history, turn=17):
+            req = request(role, 1, turn=turn, step=15, history=history)
+            return trace.Call(0, role, req, answer(req)).decode().step
+
+        prior = [(1, 16)] * 69
+        self.assertEqual(step("baseline", prior + [(1, 17)] * 15), 15)
+        self.assertEqual(step("baseline", prior + [(5, 17)] * 16 + [(13, 17)]), 16)
+        self.assertIsNone(step("baseline", prior + [(1, 17)] * 14))
+        self.assertIsNone(step("candidate", [(1, 17)] * 15))
+        self.assertIsNone(step("baseline", [(1, 17)] * 256))
+        self.assertIsNone(step("baseline", [(1, 30)] * 15, 30))
+
+    def test_later_clipped_root_cannot_hide_previous_search(self):
+        g = self.games[1]
+        g["OpponentSteps"] = 16
+        g["DecisionTimes"][2:] = [dict(g["DecisionTimes"][2], Turn=17, LegalCount=10) for _ in range(16)]
+        self.calls[9][1] = request("baseline", 1, turn=17, step=4, history=[(1, 17)] * 4)
+        for path, action, step in [(self.a, 9, 11), (self.b, 5, 15)]:
+            g["DecisionTimes"][8]["LegalIndex"] = action
+            branch = request("baseline", 3, turn=17, step=action)
+            end = request("baseline", 1, turn=17, step=step, history=[(1, 17)] * step)
+            tail = [branch, end, request("baseline", 2, turn=17)]
+            write(path, self.games, self.calls + [["baseline", r, answer(r)] for r in tail])
+        result = trace.compare(self.a, self.b)
+        self.assertEqual((result["unplaced"], result["cutoff"]), (0, {}))
+        self.assertEqual([key for key, _ in trace.anchored(self.b, self.games)][-2:], [(2, 17), (2, 17)])
+        seat = result["seats"][2]
+        self.assertEqual(seat["action"]["frames"], [0, 0])
+        self.assertEqual(seat["action"]["index"], 8)
+        self.assertEqual(seat["previous_root"]["index"], 6)
+        self.assertEqual(seat["previous_root"]["same_requests"], 3)
+        self.assertEqual(seat["previous_root"]["changed_replies"], 0)
+        self.assertEqual(seat["previous_root"]["first_request_diff"]["left"]["rpc"], 12)
+        self.assertEqual(seat["first_request_diff"]["index"], 6)
+
+    def test_unknown_later_public_root_preserves_earlier_comparison(self):
+        g = self.games[0]
+        g["Steps"] = 16
+        g["DecisionTimes"].extend([g["DecisionTimes"][2]] * 15)
+        self.calls[4][2] = answer(self.calls[4][1], value=1.)
+        req = request("candidate", 1, step=15, history=[(1, 1)] * 15)
+        self.calls.insert(7, ["candidate", req, answer(req)])
+        write(self.b, self.games, self.calls)
+        result = trace.compare(self.a, self.b)
+        self.assertEqual(result["cutoff"], {1: 1})
+        self.assertEqual(result["cutoff_index"], {1: 3})
+        self.assertTrue(result["seats"][1]["action"]["unaligned"])
+        self.assertEqual(result["seats"][1]["first_values"]["index"], 2)
 
     def test_repeated_shape(self):
         call = trace.Call(0, *self.calls[4]).decode()

@@ -67,9 +67,14 @@ class Call:
                 self.turn = round(struct.unpack_from("<f", self.request, dense + 4)[0] * 10)
                 step = round(struct.unpack_from("<f", self.request, dense + 107*4)[0] * 10)
                 meta = pos - events * 29
-                burns = sum(self.request[j] == 13 and self.request[j+4] == self.turn
-                            for j in range(meta, meta + events*5, 5))
-                self.step = None if step >= 15 or self.turn >= 30 else step - burns
+                current = [self.request[j] for j in range(meta, meta + events*5, 5)
+                           if self.request[j+4] == self.turn]
+                # 仅 R12a 原始根帧保留全部动作。牌表帧会过滤事件，满窗也不能排除前缀缺失。
+                if step == 15 and tag == 1 and events < 256 and len(current) >= 15:
+                    step = len(current)
+                elif step >= 15:
+                    step = None
+                self.step = None if step is None or self.turn >= 30 else step - current.count(13)
             actions.append(0 if self.op == 2 else skip(34))
             self.widths = list(map(max, self.widths, (start, deck, played, tokens, events, actions[-1])))
         require(pos == len(self.request), "请求尾部多余")
@@ -176,6 +181,9 @@ def anchored(path, pair, expected=None):
             turn = [i for i, t in enumerate(g["DecisionTimes"]) if t["Turn"] == c.turn]
             require(c.step is None or 0 <= c.step < len(turn), f"根请求步号错位 {c.number}")
             index = None if c.step is None else turn[c.step]
+            if index is None:
+                # groupby 会预读下一个根，不能因此丢掉已定位的同回合前缀。
+                c.cutoff_index = max(last + 1, turn[0] if turn else 0)
             root = c.role
         else:
             require(c.role == root, "根与分支模型错位")
@@ -198,6 +206,8 @@ def windows(path, pair, summary):
                 if call.op == 1:
                     seat = key[0]
                     summary["cutoff"][seat] = min(call.turn, summary["cutoff"].get(seat, call.turn))
+                    bounds = summary["cutoff_index"]
+                    bounds[seat] = min(call.cutoff_index, bounds.get(seat, call.cutoff_index))
             else:
                 yield key, call
 
@@ -220,30 +230,44 @@ def compare(left, right):
     plans = [json.loads((p / "plan.json").read_bytes()) for p in (left, right)]
     require(dict(plans[0], Pairs=plans[0]["Pairs"][:1]) == dict(plans[1], Pairs=plans[1]["Pairs"][:1]),
             "牌池或首种子配对不同")
-    result = dict(unplaced=0, cutoff={}, seats={}, counts=[(x["client"], x["service"]) for x in (a, b)])
+    result = dict(unplaced=0, cutoff={}, cutoff_index={}, seats={}, counts=[(x["client"], x["service"]) for x in (a, b)])
     x, y = games(left), games(right)
     one, two = windows(left, x, result), windows(right, y, result)
     for g, h in paired(x, y):
         s = result["seats"][g["Seat"]] = dict(action=None, same_requests=0, changed_replies=0)
+        previous = {}
         for i, (u, v) in enumerate(zip_longest(g["DecisionTimes"], h["DecisionTimes"])):
             lhs, rhs = next(one) if u else [], next(two) if v else []
             if s["action"]:
                 continue
             if u != v:
                 s["action"] = dict(index=i, left=u, right=v, frames=[len(lhs), len(rhs)])
-            cutoff = result["cutoff"].get(g["Seat"])
-            if cutoff is not None and max(t["Turn"] for t in (u, v) if t) >= cutoff:
+            cutoff = result["cutoff_index"].get(g["Seat"])
+            if cutoff is not None and i >= cutoff:
+                if s["action"]:
+                    s["action"]["unaligned"] = True
                 continue
+            if not lhs and not rhs:
+                if u and v and u != v and (u["Turn"], u["Seat"]) == (v["Turn"], v["Seat"]):
+                    s["previous_root"] = previous.get((u["Turn"], u["Seat"]))
+                continue
+            root = dict(index=i, role=(lhs or rhs)[0].role, frames=[len(lhs), len(rhs)],
+                        rpc=[a[0].number if a else None for a in (lhs, rhs)], same_requests=0, changed_replies=0)
+            if u == v and u["Turn"]:
+                previous[u["Turn"], u["Seat"]] = root
             for p, q in zip_longest(lhs, rhs):
                 if p is None or q is None or p.request != q.request or p.role != q.role:
                     mismatch = dict(index=i, left=p and p.info(), right=q and q.info())
+                    root["first_request_diff"] = mismatch
                     s.setdefault("first_request_diff", mismatch)
                     if s["action"]:
                         s["at_action_request_diff"] = mismatch
                     break  # 下一根重新对齐，不能把错位后的响应当成数值差。
                 s["same_requests"] += 1
+                root["same_requests"] += 1
                 if p.reply != q.reply:
                     s["changed_replies"] += 1
+                    root["changed_replies"] += 1
                     delta = difference(p.scores, q.scores)
                     where = dict(index=i, left=p.info(), right_rpc=q.number, **delta)
                     if p.op == 2 and p.turn == 0:
