@@ -1,6 +1,7 @@
 using HsSim;
 using SabberStoneCore.Actions;
 using SabberStoneCore.Auras;
+using SabberStoneCore.CardSets.Client.Sets;
 using SabberStoneCore.Enchants;
 using SabberStoneCore.Enums;
 using SabberStoneCore.Model;
@@ -16,7 +17,7 @@ internal static class CombatProof
     {
         var failures = new List<string>();
         foreach (bool history in new[] { false, true })
-        foreach (var test in new Action<bool>[] { DamageInstrumentation, AttackingImmunity, MegaWindfury, HeroAura, Outgoing, FireImmunity, Cleave, Unpinned_HeroReplacement, TargetProtection, ReplacementPrevention, DeclaredPools, RedirectedOutgoing })
+        foreach (var test in new Action<bool>[] { DamageInstrumentation, AttackingImmunity, MegaWindfury, HeroAura, Outgoing, FireImmunity, WatfinFireImmunity, Cleave, Unpinned_HeroReplacement, TargetProtection, ReplacementPrevention, DeclaredPools, RedirectedOutgoing })
         {
             try { test(history); Console.WriteLine($"PASS combat {test.Method.Name} history={history}"); }
             catch (Exception e) { failures.Add($"{test.Method.Name} history={history}: {e.Message}"); }
@@ -110,6 +111,47 @@ internal static class CombatProof
         Core2026Proof.Check(target.Damage == 1 && !target.IsImmune, "non-Fire damage and attacks remain legal");
         new DestroyTask(EntityType.TARGET).Process(g,p.Opponent,friendlyFire,target); g.DeathProcessingAndAuraUpdate();
         Core2026Proof.Check(target.Zone==p.Opponent.GraveyardZone,"friendly Fire-source destroy bypasses damage immunity");
+    }
+
+    private static void WatfinFireImmunity(bool history)
+    {
+        var xml = KnownMetaProofFixture.BlackEmpireCatalog();
+        var members = xml.Root.Element("Members");
+        members.ReplaceNodes(members.Elements("Card").Where(e => (string)e.Attribute("cardId") == "FIR_959").ToArray());
+        var pool = OfflinePoolFixtures.Manifest(xml);
+        foreach (int seat in new[] { 1, 2 })
+        {
+            var game = HistoryFactsProof.Fixture(history);
+            if (seat == 2) End(game);
+            var player = game.CurrentPlayer;
+            var enemy = player.Opponent;
+            game.RestoreOfflinePools(pool);
+            game.SetRandomSeed(1);
+            var generated = Watfin.Offers(game, enemy, enemy.Hero, new()).Single();
+            var target = (Minion)Entity.FromCard(enemy, generated, zone: enemy.BoardZone);
+            target.Damage = 2;
+            var ordinary = Summon(enemy, "CS2_182");
+            ordinary.Damage = 1;
+            var torch = Add(player, "CATA_585");
+            var root = FairBotState.CreateTemplate(game, seat, DeckStyle.Control, new FairOptions()).Instantiate(37);
+            Core2026Proof.Check(target.Card.Id == DiscoverRealRules.WatfinAnswer &&
+                root.FingerprintGame.IdEntityDic[target.Id].Card.Id == "FIR_959", "Expected a redacted Watfin variant.");
+            var actions = root.Actions.Where(a => a.Source == torch.Id).ToArray();
+            Core2026Proof.Check(actions.Single().Target == ordinary.Id, "Only the ordinary damaged minion is a Fire target.");
+            foreach (var live in new[] { game, game.CloneExact(), Game.LoadSnapshotWithPools(game.SaveSnapshot(), pool) })
+            {
+                var fire = live.IdEntityDic[torch.Id];
+                var body = (Minion)live.IdEntityDic[target.Id];
+                Core2026Proof.Check(live.CurrentPlayer.Options().Where(t => t.Source?.Id == torch.Id)
+                    .Select(BotAction.From).SequenceEqual(actions) && !fire.IsValidPlayTarget(body),
+                    "Watfin Fyrakk must not gain an enemy Fire target before projection.");
+                body.TakeDamage(fire, 1);
+                Core2026Proof.Check(body.Damage == 2, "Watfin Fyrakk lost Fire immunity.");
+                body.Silence();
+                Core2026Proof.Check(fire.IsValidPlayTarget(body) && body.TakeDamage(fire, 1) == 1,
+                    "Silence must remove the variant's immunity.");
+            }
+        }
     }
 
     private static void Cleave(bool history)

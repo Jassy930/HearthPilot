@@ -51,6 +51,7 @@ namespace SabberStoneCore.Model.Zones
 			if (_count == _entities.Length && !IsFull) Array.Resize(ref _entities, Capacity);
 			var from=entity.Zone?.Type ?? Zone.INVALID;
             base.MoveTo(entity, zonePosition);
+            SwapRules.SyncOptions(entity);
 			Game.Facts.HandEntered(entity,from);
 		}
 
