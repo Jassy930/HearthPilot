@@ -395,9 +395,12 @@ def duel_conditions(folder, plan=None):
     return fields
 
 
-def check_paired_inputs(plan_path, directory, files=()):
+def check_paired_inputs(plan_path, directory, files=(), *, frozen_plan=None):
     # 未抽到的牌表也可能进入搜索先验。旧实验两轮分目录，另核对分片旁的排表和公开候选。
     expected = json.loads(plan_path.read_text(encoding="utf-8"))
+    if (frozen_plan is not None and frozen_plan != plan_path
+            and json.loads(frozen_plan.read_text(encoding="utf-8")) != expected):
+        raise ValueError("Different preregistered evaluation plan")
     pool = population(plan_path.parent)
     conditions = duel_conditions(plan_path.parent, expected)
     reference = directory.resolve() if directory else None
@@ -406,6 +409,8 @@ def check_paired_inputs(plan_path, directory, files=()):
         folders.add(reference)
     for folder in folders:
         other = folder / "plan.json"
+        if frozen_plan is not None and folder != plan_path.resolve().parent and not other.is_file():
+            raise ValueError(f"Missing evaluation plan in {folder}")
         if (folder == reference or other.exists()) and json.loads(other.read_text(encoding="utf-8")) != expected:
             raise ValueError("Different evaluation plan")
         if population(folder) != pool:
@@ -467,6 +472,7 @@ def compare_run(directory, plan, train, decks, current, budget, *, mode=None, op
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("plan", type=Path)
+    parser.add_argument("--frozen-plan", type=Path, help="核对预注册的完整原生排表及同目录可选的 population.json")
     parser.add_argument("--training", type=Path, nargs="+", required=True, help="完整采样排表，排除 Seed %% 10 == 0")
     parser.add_argument("--holdout-seeds", type=Path, help="须与训练时的留出种子文件相同")
     parser.add_argument("--turn-budget-ms", type=float, help="另报双方每回合相同毫秒预算下先超时者判负的结果")
@@ -477,15 +483,22 @@ def main():
     files = args.primary + args.opponent
     if len({p.resolve() for p in files}) != len(files):
         parser.error("Repeated duel file")
-    # 旧的手工对局允许分目录。sample.sh 已给出两轮的完整目录与分片名。
+    # 冻结验收即使没有 duel.json，也要按原生分片名区分两轮。旧的手工对局允许分目录。
     folder = args.plan.resolve().parent
-    if any((d / "duel.json").is_file() for d in {folder, *(p.resolve().parent for p in files)}):
+    if args.frozen_plan or any((d / "duel.json").is_file() for d in {folder, *(p.resolve().parent for p in files)}):
         for prefix, paths in (("primary", args.primary), ("opponent", args.opponent)):
             if {p.resolve() for p in paths} != {p.resolve() for p in folder.glob(f"{prefix}-*.jsonl")}:
                 raise ValueError(f"Expected the complete {prefix} round from {folder}")
     held = read_holdout(args.holdout_seeds)
-    if args.compare_run or held or (folder / "duel-run.tsv").is_file():
-        check_paired_inputs(args.plan, args.compare_run, files)
+    if args.frozen_plan or args.compare_run or held or (folder / "duel-run.tsv").is_file():
+        check_paired_inputs(args.plan, args.compare_run, files, frozen_plan=args.frozen_plan)
+    if args.frozen_plan:
+        if (args.frozen_plan.samefile(args.plan)
+                or args.compare_run and args.frozen_plan.samefile(args.compare_run / "plan.json")):
+            raise ValueError("Expected a separate preregistered evaluation plan")
+        prior = population(args.frozen_plan.parent)
+        if prior is not None and prior != population(folder):
+            raise ValueError("Different preregistered public population")
     decks = {}
     plan = read_plan(args.plan, decks)
     train = training_pairs(args.training, decks, plan, held, directory=args.plan.parent)
