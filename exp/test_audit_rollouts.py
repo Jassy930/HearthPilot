@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from audit_scale import summarize
+from audit_rollouts import summarize
 from test_audit_search_logs import write_shard
 from test_deck_pool import encode
 
@@ -33,6 +33,7 @@ def test_split_by_seed_and_distinguish_games_decisions_and_actions(tmp_path):
     assert result["validation"] == dict(games=2, rejected_games=1, actions=5, worlds=0,
                                         unusual_steps=2, unvisited_steps=0)
     assert result["totals"]["visits"] == 123 and result["decks"] == 2
+    assert result["totals"]["flagged_steps_without_logged_rejection"] == 0
     for dirs in ([a, a], [b, a], [a]):
         with pytest.raises(ValueError, match="Expected"):
             summarize(dirs, 19, 4)
@@ -44,6 +45,11 @@ def test_no_silent_drop_of_unmatched_anomalies_or_corrupt_checks(tmp_path):
     assert summarize([p], 21, 2)["totals"]["flagged_steps_without_logged_rejection"] == 2
     path = p / "audit.json"
     original = path.read_text()
+    data = json.loads(original)
+    data["other"]["zstd"] = 53
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="Compressed size"):
+        summarize([p], 21, 2)
     for key, value in (("violations", {"hand_age": 1}), ("frozen_rows", 11),
                        ("at16", 4), ("index", 0), ("seed", 22), ("games", 8)):
         a = json.loads(original)

@@ -9,7 +9,7 @@ from deck_pool import read_plan
 
 
 def summarize(directories, first, games):
-    totals = Counter()
+    totals = Counter(flagged_steps_without_logged_rejection=0)
     splits = {name: Counter(games=0, rejected_games=0, actions=0, worlds=0,
                             unusual_steps=0, unvisited_steps=0) for name in ("train", "validation")}
     decks = {}
@@ -36,6 +36,8 @@ def summarize(directories, first, games):
                 or summary["steps"] != coverage["Steps"]
                 or coverage["frozen_rows"] != coverage["Steps"] + coverage["Turn0Samples"] + coverage["EotSamples"]):
             raise ValueError(f"Invalid public input audit in {folder}")
+        if "zstd" in other and other["zstd"] != sum(p.stat().st_size for p in folder.glob("rollout-*.jsonl.zst")):
+            raise ValueError(f"Compressed size differs from the input audit in {folder}")
         unusual = report.get("unusual_visits", [])
         empty = report.get("unvisited", [])
         if (len(empty) != summary.get("zero_visit_steps", 0)
