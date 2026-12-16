@@ -46,21 +46,23 @@ def exposure(train, keys):
 class Cell:
     def __init__(self):
         self.seeds = defaultdict(int)
+        self.games_by_seed = Counter()
         self.games = self.draws = 0
 
     def add(self, seed, winner, candidate):
         self.seeds[seed] += int(winner == candidate)
+        self.games_by_seed[seed] += 1
         self.draws += winner == 0
         self.games += 1
 
     def report(self):
-        # 有向矩阵的非镜像格每种子两局，镜像格四局。同一格内每种子的局数相同。
         n, wins = len(self.seeds), sum(self.seeds.values())
         rate = wins / self.games
         ci = None
         if n > 1:
-            per_seed = self.games // n
-            ss = sum((w / per_seed - rate) ** 2 for w in self.seeds.values())
+            # 同职业或同流派对局贡献四局，其余贡献两局。按实际局数算每个种子的残差。
+            per_seed = self.games / n
+            ss = sum(((w - self.games_by_seed[s] * rate) / per_seed) ** 2 for s, w in self.seeds.items())
             half = NormalDist().inv_cdf(0.975) * math.sqrt(ss / (n - 1) / n)
             ci = [max(0., rate - half), min(1., rate + half)]
         return dict(seeds=n, games=self.games, wins=wins, draws=self.draws, losses=self.games - wins - self.draws,
@@ -269,7 +271,9 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_se
                     else:
                         side = "both"
                     buckets.append((name + "_unseen_side", side))
-            buckets.extend((name, keys[a], keys[b]) for name, keys in matrices.items())
+            for name, keys in matrices.items():
+                buckets.append((name, keys[a], keys[b]))
+                buckets.append(("candidate_" + name.removesuffix("_matrix"), keys[a]))
             for key in buckets:
                 cells[key].add(*result)
                 if turn_budget_ms is not None:

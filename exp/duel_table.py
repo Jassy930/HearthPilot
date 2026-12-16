@@ -52,7 +52,7 @@ def matrix(reports, kind, budget=False):
 def groups(name, report, budget=False):
     run = summary(name, report, budget)
     data = report["turn_budget"] if budget else report
-    for kind in ("exact", "similar", "archetype", "initiative", "order_rule",
+    for kind in ("exact", "similar", "archetype", "initiative", "order_rule", "candidate_class", "candidate_archetype",
                  "exact_unseen_side", "similar_unseen_side", "archetype_unseen_side"):
         if kind not in report:
             continue
@@ -73,7 +73,7 @@ if __name__ == "__main__":
     parser.add_argument("runs", type=Path, nargs="+", help="含 report.json 的对战目录")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--matrix", choices=("class", "archetype"))
-    mode.add_argument("--groups", action="store_true", help="按牌组与训练集的关系、实际先手和先手规则分组")
+    mode.add_argument("--groups", action="store_true", help="按训练曝光、先手及候选持牌的职业和流派分组")
     parser.add_argument("--budget", action="store_true", help="按首次超时判负，保留真实调度与事后计时的区别")
     args = parser.parse_args()
     reports = {p.name: json.loads((p / "report.json").read_text()) for p in args.runs}

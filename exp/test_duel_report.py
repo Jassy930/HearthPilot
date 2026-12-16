@@ -114,6 +114,24 @@ class DuelReportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "inconsistent class games"):
             list(matrix({"student": report}, "class"))
 
+    def test_holder_rates_cluster_two_and_four_game_seeds(self):
+        self.plan[1] = ("A #1", "A #1")
+        for row in self.primary + self.swapped:
+            if row["Seed"] == 1:
+                row["Opponent"] = "A #1"
+        self.swapped[0]["Winner"] = 1
+        self.primary[2]["Winner"] = 1
+        report = self.run_report()
+        mage = report["candidate_class"]["MAGE"]
+        self.assertEqual(mage, report["candidate_archetype"]["A"])
+        self.assertEqual((mage["games"], mage["wins"], mage["seeds"]), (6, 4, 2))
+        # 3/4 与 1/2 的种子总胜数残差为 ±1/3，聚类标准误为 1/9。
+        self.assertAlmostEqual(mage["ci95"][0], 4 / 6 - 1.95996398454 / 9)
+        self.assertIsNone(report["candidate_class"]["DRUID"]["ci95"])
+        by_class = [r for r in groups("student", report) if r["group"] == "candidate_class"]
+        self.assertEqual(sum(r["games"] for r in by_class), 8)
+        self.assertEqual(sum(r["draws"] for r in by_class), 1)
+
     def test_ordinary_decks_must_alternate_initiative_within_each_seed(self):
         for row in self.primary + self.swapped:
             row["FirstSeat"] = 1
@@ -415,6 +433,7 @@ class DuelReportTests(unittest.TestCase):
         report = self.run_report()
         self.assertNotIn("archetype", report["exposure"])
         self.assertNotIn("archetype_matrix", report)
+        self.assertNotIn("candidate_archetype", report)
         self.assertIn("class_matrix", report)
 
     def test_mulligan_trial_uses_candidate_hand_in_both_directions(self):
@@ -496,6 +515,7 @@ class DuelReportTests(unittest.TestCase):
         self.assertEqual(scheduled["baseline"]["search_stops"], 1)
         self.assertEqual(scheduled["total"], clocks["total"])
         self.assertEqual(scheduled["class_matrix"]["MAGE"]["DRUID"]["wins"], 1)
+        self.assertEqual(scheduled["candidate_class"]["MAGE"], scheduled["class_matrix"]["MAGE"]["DRUID"])
         self.assertEqual(scheduled["archetype_matrix"]["B"]["A"]["wins"], 3)
         fixed = summary("fixed", report, budget=True)
         self.assertEqual((fixed["search"], fixed["scoring"], fixed["draws"]), ("fixed", "posthoc", 0))
