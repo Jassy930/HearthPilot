@@ -73,10 +73,7 @@ internal static partial class TurnValueExperiment
                 : deckByName.GetValueOrDefault(req.DeckName ?? "", decks[0]);
             if (type == "mulligan")
             {
-                var offered = req.Offered.Select(c => new MulliganCard(c.EntityId, c.CardId, c.Cost)).ToArray();
-                int mullSeed = unchecked(131 * offered.Length + (req.HasCoin ? 7 : 3));
-                var keeps = model.ChooseMulligan(offered, req.HasCoin, primary.Main.Select(c => c.Id).ToArray(),
-                    primary.Hero.Class, ParseCardClass(req.OpponentClass), mullSeed, drawsPerMask: mullDraws).ToHashSet();
+                var keeps = AutoAdvisorMulligan(req, primary, model, mullDraws);
                 return new
                 {
                     ok = true, type = "mulligan",
@@ -226,6 +223,17 @@ internal static partial class TurnValueExperiment
                 posterior, warnings = warnings.Distinct().ToArray()
             };
         }
+    }
+
+    private static HashSet<int> AutoAdvisorMulligan(AdvisorRequest req, ImportedDeck primary, IAutoStoneEvaluator model, int mullDraws)
+    {
+        var offered = req.Offered.Select(c => new MulliganCard(c.EntityId, c.CardId, c.Cost)).ToArray();
+        int mullSeed = unchecked(131 * offered.Length + (req.HasCoin ? 7 : 3));
+        // 默认名和未匹配时的首项都不能证明本人选过该备牌。
+        var ids = !string.IsNullOrEmpty(req.DeckCode) || (req.HasExplicitDeckName && req.DeckName == primary.Label)
+            ? AutoMulliganPool(primary) : primary.Main.Select(c => c.Id).ToArray();
+        return model.ChooseMulligan(offered, req.HasCoin, ids, primary.Hero.Class,
+            ParseCardClass(req.OpponentClass), mullSeed, drawsPerMask: mullDraws).ToHashSet();
     }
 
     private sealed record LiveTurnPlan(FairBotState NextRoot, BotAction[] Actions, int MatchId, int Turn,
