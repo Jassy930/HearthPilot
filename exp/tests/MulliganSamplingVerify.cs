@@ -171,8 +171,18 @@ internal static partial class TurnValueExperiment
         {
             var player = Seat(game, seat);
             var rest = pool.ToList();
-            foreach (var card in player.HandZone.Where(c => c.Card.Id != coin))
-                Check(rest.Remove(card.Card.Id), "Unexpected opening card.");
+            var hand = player.HandZone.Select(c => c.Card.Id).Where(id => id != coin).ToList();
+            // MainBegin 会拆开起手牌。两片都在手时才按一张母牌扣库。
+            foreach (var card in player.HandZone)
+                if (card.Card.Shatter is { } family && card.Card.Id == family.FirstHalfId)
+                {
+                    Check(hand.Remove(family.FirstHalfId) && hand.Remove(family.SecondHalfId),
+                        $"Opening seat {seat} missing a half of {family.ParentId}.");
+                    hand.Add(family.ParentId);
+                }
+            foreach (string id in hand)
+                Check(rest.Remove(id), $"Unexpected opening card {id} on seat {seat}.");
+            Check(rest.Count == player.DeckZone.Count, $"Opening deck size mismatch on seat {seat}.");
             var expected = AutoCounts(rest);
             var ledger = trace.Ledger(seat);
             var known = ledger.Known(game, player);
@@ -256,6 +266,9 @@ internal static partial class TurnValueExperiment
                     trace.BeforeDecision(game);
                 }
                 Check(owner.DeckZone.Count == 36 && owner.Opponent.DeckZone.Count == 26, "Physical opening sizes changed.");
+                if (seat == 2 && seed == 1)
+                    Check(owner.HandZone.Any(c => c.Card.Id == "CATA_479t") && owner.HandZone.Any(c => c.Card.Id == "CATA_479t2"),
+                        "Expected both halves of Flight Maneuvers after the second-seat mulligan.");
                 CheckLedger(game, trace, seat, expanded, extra);
                 CheckLedger(game, trace, 3 - seat, ordinary);
             }
