@@ -71,6 +71,7 @@ static void training(element game) {
         require(next == steps.end(), "Missing action in event history");
     }
     require(game["Turns"].get_uint64().value() > 0, "Invalid turn count");
+    array<double, 2> initiative{};
     for (string_view name : {"Turn0Samples", "EotSamples", "Steps"}) {
         auto samples = game[name].get_array().value();
         require(samples.size() > 0, "Empty training samples");
@@ -83,6 +84,11 @@ static void training(element game) {
             require(state["Turn"].is_int64(), "Missing state turn");
             features(state["Dense128"], 128);
             auto dense = state["Dense128"].get_array().value();
+            double first = dense.at(33).get_double().value();
+            if (name == "Turn0Samples") {
+                require(first == 0 || first == 1, "Invalid opening initiative");
+                initiative[seat - 1] = first;
+            } else require(first == initiative[seat - 1], "Inconsistent seat initiative");
             for (size_t k = 84; k < 89; ++k)
                 require(dense.at(k).get_double().value() == 0, "Unmasked opponent hand age");
             require(dense.at(98).get_double().value() == 0, "Private Aya coin in model input");
@@ -154,7 +160,10 @@ static void training(element game) {
                 public_card(a["TargetCardId"]);
             }
         }
-        if (name == "Turn0Samples") require(samples.size() == 2 && seats == 3, "Missing opening seat");
+        if (name == "Turn0Samples") {
+            require(samples.size() == 2 && seats == 3, "Missing opening seat");
+            require(initiative[0] != initiative[1], "Invalid opening initiative");
+        }
     }
 }
 

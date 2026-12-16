@@ -55,18 +55,27 @@ def _training_history(game, stats):
                 if event["TargetSide"] == 5 and event["TargetCardId"]:
                     raise ValueError(f"Private hand target at {where}")
 
+    initiative = {}
     for field in ("Turn0Samples", "EotSamples", "Steps"):
         for sample in game[field]:
             seat = sample["Seat"]
-            if sample["State"]["Dense128"][84:89] != [0] * 5:
+            dense = sample["State"]["Dense128"]
+            if type(seat) is not int or seat not in (1, 2):
+                raise ValueError("Invalid sample seat")
+            if len(dense) != 128 or type(dense[33]) not in (int, float):
+                raise ValueError(f"Invalid initiative in {field} for seed {game['Seed']}")
+            if dense[84:89] != [0] * 5:
                 raise ValueError(f"Unmasked hand age in {field} for seed {game['Seed']}")
-            if sample["State"]["Dense128"][98]:
+            if dense[98]:
                 raise ValueError("Private Aya coin in model input")
             _check_bindings(sample["State"]["Tokens"])
             if any(c["Id"] == WATFIN_ANSWER for c in chain(sample["State"]["OwnDeck"], sample["State"]["OppPlayed"])):
                 raise ValueError("Watfin answer in model input")
             if field == "Turn0Samples":
+                initiative[seat] = dense[33]
                 continue
+            if dense[33] != initiative[seat]:
+                raise ValueError(f"Inconsistent seat initiative in {field} for seed {game['Seed']}")
             history = game[f"EventsSeat{seat}"]
             i = sample["EventCursor"]
             if not 0 <= i <= len(history) or (i and history[i-1]["Turn"] > sample["Turn"]):
@@ -77,6 +86,8 @@ def _training_history(game, stats):
                 if not isinstance(sample.get("OppHandIds"), list) or not isinstance(sample.get("OppDeckCounts"), list):
                     raise ValueError(f"Missing training labels for seed {game['Seed']}")
                 stats["privileged_both"] += 1
+        if field == "Turn0Samples" and (len(game[field]) != 2 or set(initiative.values()) != {0, 1}):
+            raise ValueError(f"Invalid opening initiative for seed {game['Seed']}")
     check_cursors(game)
 
 

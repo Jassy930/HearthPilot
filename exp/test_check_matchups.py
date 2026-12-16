@@ -29,24 +29,57 @@ class CheckMatchups(unittest.TestCase):
 
     def training_games(self):
         token = dict(CardId="H", Zone=1, Slot=0, Attrs=[0] * 44, CompIds=["A"], CompRoles=[1])
-        state = dict(Turn=1, Dense128=[0] * 128, OwnDeck=[dict(Id="C", Count=1)], OppPlayed=[],
-                     Tokens=[token, dict(token, Zone=2)])
+
+        def state(seat):
+            dense = [0] * 128
+            dense[33] = int(seat == 1)
+            return dict(Turn=1, Dense128=dense, OwnDeck=[dict(Id="C", Count=1)], OppPlayed=[],
+                        Tokens=[token, dict(token, Zone=2)])
+
         event = dict(Turn=0, TurnStep=0, EventType=12, IsOwn=True, SourceCardId="", TargetCardId="",
                      TargetSide=0, Delta6=[0] * 6)
         action = dict(ActionType=5, SourceTokenIdx=-1, TargetTokenIdx=-1, Position=-1, ChooseOne=-1,
                       SourceCardId="", TargetCardId="", HasTarget=False, TargetIsOwnHero=False,
                       TargetIsEnemyHero=False, IsMinionPlayWithBoard=False)
-        turn = dict(State=state, Turn=1, OwnHp=30, OppHp=30)
+        turn = dict(Turn=1, OwnHp=30, OppHp=30)
 
         def history(seat):
             return [dict(event, IsOwn=seat == 1), *(dict(event, Turn=1, EventType=6, IsOwn=i == seat) for i in (1, 2))]
 
         return [dict(game, Turns=2, EventsSeat1=history(1), EventsSeat2=history(2),
-                     Turn0Samples=[dict(Seat=seat, State=state) for seat in (1, 2)],
-                     EotSamples=[dict(turn, Seat=1, EventCursor=2)],
-                     Steps=[dict(step, **turn, EventCursor=step["Seat"], OldLogProb=-1, OldValueProb=.5, OppHandIds=[], OppDeckCounts=[],
+                     Turn0Samples=[dict(Seat=seat, State=state(seat)) for seat in (1, 2)],
+                     EotSamples=[dict(turn, Seat=1, State=state(1), EventCursor=2)],
+                     Steps=[dict(step, **turn, State=state(step["Seat"]), EventCursor=step["Seat"],
+                                 OldLogProb=-1, OldValueProb=.5, OppHandIds=[], OppDeckCounts=[],
                                  Actions=[action, dict(action, ActionType=3)]) for step in game["Steps"]])
                 for game in self.games[::2]]
+
+    def test_training_initiative_follows_opening_seat(self):
+        binary = Path(__file__).resolve().parents[1] / "native/build/check_matchups"
+        with tempfile.TemporaryDirectory() as tmp:
+            plan, shard = Path(tmp) / "plan.json", Path(tmp) / "rollout-0.jsonl"
+            plan.write_text(json.dumps(self.plan))
+            for field, seat, value in ((None, 0, 0), ("all", 2, 0), ("all", 1, 1), ("all", 1, .5),
+                                       ("Steps", 1, 1), ("EotSamples", 2, 0)):
+                games = self.training_games()
+                game = games[0]
+                game["EventsSeat1"], game["EventsSeat2"] = game["EventsSeat2"], game["EventsSeat1"]
+                for stage in ("Turn0Samples", "Steps", "EotSamples"):
+                    for row in game[stage]:
+                        row["Seat"] = 3 - row["Seat"]
+                        if row["Seat"] == seat and field in ("all", stage):
+                            row["State"]["Dense128"][33] = value
+                if field:
+                    with self.assertRaisesRegex(ValueError, "initiative"):
+                        check(self.plan, map(json.dumps, games), 1, audit=Counter())
+                else:
+                    check(self.plan, map(json.dumps, games), 1, audit=Counter())
+                if binary.exists():
+                    shard.write_text("\n".join(map(json.dumps, games)))
+                    result = subprocess.run([binary, plan, "--training", shard], capture_output=True)
+                    self.assertEqual(result.returncode == 0, field is None, result.stderr)
+                    if field:
+                        self.assertIn(b"initiative", result.stderr)
 
     def test_rewind_coverage_counts_both_orders_and_single_capped_score(self):
         games = self.training_games()

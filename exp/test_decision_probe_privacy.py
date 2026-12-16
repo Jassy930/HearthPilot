@@ -17,6 +17,7 @@ def fixture():
         for row in g[key]:
             state = row["State"]
             dense = [0.] * 128
+            dense[33] = float(row["Seat"] == 2)
             dense[127] = 4 / 14
             dense[95] = .5 if state["Turn"] else 0.
             hero = dict(Zone=2, CardId="HERO_08", Attrs=[0.] * 44)
