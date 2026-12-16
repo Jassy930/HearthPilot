@@ -182,7 +182,8 @@ class _ActionBlock:
 
 
 class PowerLogTracker:
-    def __init__(self, deck_name="防战", own_deck_cards=None, deck_code="", *, beatrix_card=""):
+    def __init__(self, deck_name="防战", own_deck_cards=None, deck_code="", *, beatrix_card="", pad_unknown_deck=True):
+        self.pad_unknown_deck = pad_unknown_deck
         self.set_deck(deck_name, own_deck_cards, deck_code, beatrix_card=beatrix_card)
         self.reset()
 
@@ -1915,14 +1916,11 @@ class PowerLogTracker:
             for cid in own_deck_generated:
                 rem[cid] += 1
             own_deck_remaining = [cid for cid, cnt in sorted(rem.items()) for _ in range(cnt)]
-            if own_deck_count > len(own_deck_remaining):
-                own_deck_remaining.extend(["CS2_182"] * (own_deck_count - len(own_deck_remaining)))
-        elif own_deck_count > 0:
-            own_deck_remaining = sorted(own_deck_known)
-            if own_deck_count > len(own_deck_remaining):
-                own_deck_remaining.extend(["CS2_182"] * (own_deck_count - len(own_deck_remaining)))
         else:
-            own_deck_remaining = []
+            own_deck_remaining = sorted(own_deck_known)
+        # 旧客户端需要补齐张数。赛后只传有来源的牌，不能按牌名区分真牌与占位。
+        if self.pad_unknown_deck and own_deck_count > len(own_deck_remaining):
+            own_deck_remaining.extend(["CS2_182"] * (own_deck_count - len(own_deck_remaining)))
 
         own_board = self._build_board_dtos(own_pid)
         enemy_board = self._build_board_dtos(opp_pid)

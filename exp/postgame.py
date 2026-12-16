@@ -188,7 +188,7 @@ def snapshot(tracker, deck, choice_id):
         remaining = req["ownDeckRemaining"]
         size = sum(e.tag("ZONE") == "DECK" and e.itag("CONTROLLER") == local
                    for e in tracker.entities.values())
-        if len(remaining) != size or remaining.count("CS2_182") > deck.main["CS2_182"]:
+        if len(remaining) != size or any(cid in ("", "INVALID", "UNKNOWN", "UNKNOWN_SECRET") for cid in remaining):
             return None, "余牌不符或疑似占位"
         req["matchId"] = 0
     return req, None
@@ -340,7 +340,8 @@ def review(path, number, code="", answers=(), *, deck_context=False):
         raise ValueError("需要核实本人实际牌码和完整日志才能使用起始牌表与公开历史")
     deck = submitted_deck(code) if code else None
     beatrix = next((card for owner, card in deck.sideboards if owner == "JAIL_397"), "") if deck else ""
-    tracker = PowerLogTracker("own", deck.main.elements() if deck else [], code, beatrix_card=beatrix)
+    tracker = PowerLogTracker("own", deck.main.elements() if deck else [], code, beatrix_card=beatrix,
+                              pad_unknown_deck=False)
     options = {}
     incomplete = False
     sent = set()

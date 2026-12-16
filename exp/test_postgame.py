@@ -231,6 +231,26 @@ class PostgameTest(unittest.TestCase):
         self.log.write_text(fixture().replace("ID=32 CardID=CORE_EX1_606", "ID=32 CardID=UNKNOWN"))
         self.assertEqual(review(self.log, 1, code())[0], [])
 
+    def test_generated_card_is_not_the_clients_deck_placeholder(self):
+        power = "GameState.DebugPrintPower() - "
+        marker = "GameState.DebugPrintOptions() - id=16"
+        for cid in ("", "UNKNOWN", "INVALID", "UNKNOWN_SECRET", "CS2_182"):
+            generated = (f"{power}FULL_ENTITY - Creating ID=95 CardID={cid}\n"
+                         f"{power}tag=ZONE value=DECK\n{power}tag=CONTROLLER value=1\n"
+                         f"{power}tag=CREATOR value=31\n")
+            self.log.write_text(choices().replace(marker, generated + marker))
+            for context in (False, True):
+                with self.subTest(card=cid, context=context):
+                    requests, rows = review(self.log, 1, code(), deck_context=context)
+                    if cid == "CS2_182":
+                        self.assertEqual(len(requests), 3)
+                        for req in map(json.loads, requests[1:]):
+                            self.assertEqual(len(req["ownDeckRemaining"]), 29)
+                            self.assertEqual(req["ownDeckRemaining"].count(cid), 1)
+                    else:
+                        self.assertEqual(len(requests), 1)
+                        self.assertTrue(all("skip" in row for row in rows[1:]))
+
     def test_confirmed_deck_preserves_the_full_visible_prefix_only(self):
         power = "GameState.DebugPrintPower() - "
         attack = power + "BLOCK_START BlockType=ATTACK Entity=20 EffectCardId= EffectIndex=-1 Target=21 SubOption=-1\n"
