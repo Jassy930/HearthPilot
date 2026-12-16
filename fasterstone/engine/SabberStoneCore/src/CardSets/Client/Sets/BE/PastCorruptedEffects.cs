@@ -15,8 +15,6 @@ namespace SabberStoneCore.CardSets.Client.Sets
 {
     internal static class PastCorruptedEffects
     {
-        private static readonly OfflinePoolFilter Secret = OfflinePoolFilter.Discover(type: CardType.SPELL, keyword: GameTag.SECRET);
-
         internal static void Configure(Card card)
         {
             card.Implemented = true;
@@ -56,9 +54,9 @@ namespace SabberStoneCore.CardSets.Client.Sets
                     break;
                 case "DMF_105t":
                     card.Power = new Power { PowerTask = new DecisionSpellTask("client/DMF_105t/v1",
-                        new DiscoverThenContinueTask(Secret, recipeDbfId: card.AssetId),
+                        new DiscoverThenContinueTask(BEPools.DiscoverSecret(), recipeDbfId: card.AssetId),
                         CastChosenSecret,
-                        new DiscoverThenContinueTask(Secret, recipeDbfId: card.AssetId),
+                        new DiscoverThenContinueTask(BEPools.DiscoverSecret(), recipeDbfId: card.AssetId),
                         CastChosenSecret) };
                     break;
                 case "DMF_117t":
