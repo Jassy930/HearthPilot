@@ -22,6 +22,8 @@ class RecentDuel(unittest.TestCase):
         original = Path(__file__).with_name("sample.sh").read_text()
         script = driver(original)
         subprocess.run(["bash", "-n"], input=script, text=True, check=True)
+        self.assertNotIn("HEARTHPILOT_COMPACT_DECK_CACHE", script)
+        self.assertIn('"HEARTHPILOT_COMPACT_DECK_CACHE=$HEARTHPILOT_COMPACT_DECK_CACHE"', driver(original, True))
         self.assertIn('policy_server="$BASELINE_SERVER" start_server "$baseline"', script)
         self.assertEqual(script.count('if [[ $run == "$MEASURE" ]]'), 2)
         self.assertEqual(script.count('"$PROBE" snapshot'), 3)
@@ -79,6 +81,33 @@ class RecentDuel(unittest.TestCase):
             f.write_text('{"games":2,"seconds":1}\n' + bad)
             with self.assertRaises(ValueError):
                 client_counts(self.run_dir, "primary", 2)
+
+    def test_storage(self):
+        log = self.run_dir / "server.log"
+        snapshots = [(4, "1 2 1 2 0 0 0 0 100"), (10, "1 4 2 5 0 1 40 80 140"), (20, "1 5 3 8 1 1 40 80 120")]
+        text = "READY 11\n" + "".join(f"Deck prepared rows={n}\nDeck storage {s}\n" for n, s in snapshots)
+        log.write_text(text)
+        stats = [dict(candidate=dict(rows=n, batches=b, ties=0, graphs=0, fallback=n))
+                 for n, b in [(4, 2), (10, 4), (20, 5)]]
+        rounds = service_counts(self.run_dir, "candidate", "B", stats, True)
+        self.assertEqual(rounds["primary"]["storage"]["saved_bytes"], 80)
+        self.assertEqual(rounds["opponent"]["storage"], dict(calls=1, misses=1, encoded=3, clears=1,
+                         copies=0, copied_bytes=0, saved_bytes=0, retained_bytes=120))
+        with self.assertRaises(ValueError):
+            service_counts(self.run_dir, "candidate", "A", stats, True)
+        for bad in ("0 5 3 8 1 1 40 80 120", "1 6 3 8 1 1 40 80 120", "1 5 3 8 0 1 40 80 120",
+                    "1 5 3 8 1 1 40 80 67108865", "1 5 3 8 1 1 40 80"):
+            log.write_text(text.replace(snapshots[-1][1], bad))
+            with self.assertRaises(ValueError):
+                service_counts(self.run_dir, "candidate", "B", stats, True)
+
+    def test_scheduled(self):
+        def records(paths):
+            return [dict(Seed=3, Seat=1, FirstSeat=2, ScheduledTurnMs=500,
+                         DecisionTimes=[dict(Turn=1, Seat=1, Ms=480, StoppedForTime=True)])]
+        with self.assertRaises(ValueError):
+            games(self.run_dir, records)
+        self.assertTrue(games(self.run_dir, records, 500)["primary", 3, 1, 2]["DecisionTimes"][0]["StoppedForTime"])
 
     def test_profile(self):
         # 一轮有两个策略请求、一个估值请求。策略缺一副牌表，按原批量重算。

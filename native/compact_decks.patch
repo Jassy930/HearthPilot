@@ -1,0 +1,75 @@
+diff --git a/native/inference.h b/native/inference.h
+--- a/native/inference.h
++++ b/native/inference.h
+@@ -254,6 +254,11 @@
+     std::map<std::pair<int64_t, int64_t>, std::map<Deck, Encoded>> deck_cache{};
+     size_t deck_bytes = 0;
++    // 本实验只允许同步的 deck_v2 服务。控制帧和前向都在主线程。
++    bool compact_decks = false;
++    size_t deck_calls = 0, deck_misses = 0, deck_encoded = 0, deck_clears = 0;
++    size_t deck_copies = 0, deck_copied = 0, deck_saved = 0;
+
+     Encoded encode_decks(const std::map<Deck, int64_t>& decks, int64_t width) {
++        ++deck_calls;
+         // BF16 的舍入随去重后的批量和填充宽度变化。缺一行也按原形状整批计算。
+         const int64_t count = decks.size();
+@@ -264,4 +269,6 @@
+             auto it = cached.find(deck);
+             if (it == cached.end()) {
++                ++deck_misses;
++                deck_encoded += count;
+                 auto cards = at::zeros({count, width, 4}, at::kLong);
+                 for (const auto& [key, row] : decks)
+@@ -273,5 +280,31 @@
+                 size_t bytes = data.nbytes() + mask.nbytes();
+                 if (bytes <= limit) {
++                    if (compact_decks && count > 1 && !cached.empty()) {
++                        // 只紧凑保存新行。本次响应仍用完整输出，缺一行也不缩批重算。
++                        std::vector<std::pair<const Deck*, int64_t>> missing;
++                        for (const auto& [key, row] : decks)
++                            if (!cached.contains(key)) missing.emplace_back(&key, row);
++                        size_t keep = bytes / decks.size() * missing.size();
++                        if (keep < bytes && deck_bytes + keep <= limit) {
++                            memory.clear();
++                            masks.clear();
++                            for (const auto& entry : missing) {
++                                memory.push_back(data[entry.second]);
++                                masks.push_back(mask[entry.second]);
++                            }
++                            auto fresh = at::stack(memory), valid = at::stack(masks);
++                            if (fresh.storage().nbytes() + valid.storage().nbytes() != keep)
++                                throw std::runtime_error("Unexpected compact deck storage");
++                            for (size_t i = 0; i < missing.size(); ++i)
++                                cached.try_emplace(*missing[i].first, fresh[i], valid[i]);
++                            deck_bytes += keep;
++                            ++deck_copies;
++                            deck_copied += keep;
++                            deck_saved += bytes - keep;
++                            return {data, mask};
++                        }
++                    }
+                     if (deck_bytes + bytes > limit) {
++                        ++deck_clears;
+                         deck_cache.clear();
+                         deck_bytes = 0;
+diff --git a/native/policy_server.cpp b/native/policy_server.cpp
+--- a/native/policy_server.cpp
++++ b/native/policy_server.cpp
+@@ -147,4 +147,8 @@
+         return vocab;
+     if (command == R"({"op":"stats"})") {
++        cerr << "Deck storage " << engine.compact_decks << ' ' << engine.deck_calls << ' '
++             << engine.deck_misses << ' ' << engine.deck_encoded << ' ' << engine.deck_clears << ' '
++             << engine.deck_copies << ' ' << engine.deck_copied << ' ' << engine.deck_saved << ' '
++             << engine.deck_bytes << '\n';
+         if (engine.prepared != deck_inputs::Mode::off)
+             cerr << "Deck prepared rows=" << engine.prepared_rows << '\n';
+@@ -168,4 +172,8 @@
+     wire::Masks masks(meta.at("preprocess").empty() ? "3 none " + meta.at("eot_v3") : meta.at("preprocess"));
+     Engine engine{std::move(model), masks, {}};
++    auto compact = getenv("HEARTHPILOT_COMPACT_DECK_CACHE");
++    if (!masks.deck_context || !masks.history || !compact || (string_view(compact) != "0" && string_view(compact) != "1"))
++        throw invalid_argument("Expected deck_v2 and HEARTHPILOT_COMPACT_DECK_CACHE=0 or 1");
++    engine.compact_decks = string_view(compact) == "1";
+     if (auto* value = getenv("HEARTHPILOT_DECK_GRAPHS"))
+         engine.enable_deck_graphs = string_view(value) == "1";

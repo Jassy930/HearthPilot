@@ -2890,3 +2890,44 @@ python -B native/bench_recent_duel.py "$build" "$meter" "$query" "$r12a" "$out/p
 - `ops` 按单行策略、估值、批量策略统计请求数和行数。`forward_ns` 按请求累加所在轮的两段前向，`other_ns` 是其中同轮另一方法的时长。单行和批量策略的 `other_ns` 对应结果已就绪后仍在等估值的请求时间。各请求可能重叠，不能从整局秒数直接扣除。统计包括换牌。
 - `misses` 是需整块重算起始牌表的块数，`encoded` 是实际重算的牌表数，`clears` 是容量清空次数。`miss_ns` 包含这些块的整个原尺寸前向，只能给出该部分可省时间的宽松上界。`deck_host_ns` 为 `encode_decks` 主机调用时间，和前向有重叠，也不能代表 GPU 核函数耗时。
 - Mac 仅做补丁正反应用、恢复文件逐字节比较、构建命令预览和无模型替身。核对了十档分块与三类请求的行数、预处理覆盖及错误统计的拒绝。尚未编译或进行实机诊断。
+
+### V4 起始牌表部分命中时只保存新增行
+
+2026-12-16，待主控实机筛查。主线 `e68ccd4` 的第十三批实战成本表中，A′、readquery、lexquery 和扁平 V4-S 的候选非换牌决策 P95 / P99 依次为 90.22 / 210.92、315.65 / 539.29、299.05 / 514.76 和 287.14 / 500.20 毫秒。三种 V4 都慢，扁平头没有近期事件查询。独立服务的 readquery 在 8 / 32 行策略 P50 为 1.120 / 1.204 毫秒，估值为 0.841 / 0.895 毫秒。该基准反复交替两组输入，不能测出真实多局轮换下缓存到限的代价。原始实战没有记录清空率，仍需核实。
+
+此前单路按整批复用交叉注意力键值、余牌和已出牌，耗时只降 2.07%–2.66%。本次只查更早的静态编码。**假设**是同一批大部分起始牌表命中时，极少数新增行占满缓存，迫使后面的热牌表重复执行编码器。`29541b1` 的 `encode_decks` 按去重数、填充宽度和完整有序牌表查找。缺任何一行都要按原尺寸算整批。原实现只插入新增键，但一行视图仍持有整批存储，累计超过 64 MiB 后清空所有形状。宽度 30、主干 256 维、含起始位和布尔掩码时，每行若为 BF16 / FP32 分别占 15,903 / 31,775 字节。16 副中只缺 1 副时，原来保留 16 行。
+
+[独立补丁](../../native/compact_decks.patch)只接受同步的 `deck_v2`。同一二进制设 `HEARTHPILOT_COMPACT_DECK_CACHE=0` 为 A，设为 1 为 B。B 在部分命中且新行放得下时，分别用 `at::stack` 拷贝新行的编码和掩码，并核对底层存储字节。当前调用仍返回原整批结果。全命中、全缺失、紧凑后仍超限均走原逻辑。保持原键、模型、所有行的顺序和形状、公开历史与动态余牌输入、缓存容量及响应协议。两臂都只在收到 `stats` 时额外向标准错误写累计计数。若实战缓存很少清空，新增查找和拷贝可能净减速。
+
+**核验顺序**。原 run43 服务和 R12a 保持只读。在独立目录用 `29541b1` 的五个源文件和原工具链构建单个候选服务。不要叠加近期事件子图或计时补丁。以下 Bash 由主控在授权机器执行，编译后各阶段在 GPU 空档持锁运行。当前目录使用带训练索引和对战计时的主线源码，`src` 指向单独导出的 `29541b1/native`，`out` 为新目录。模型、排表、分片、训练索引和引擎沿用上一节的第十三批。
+
+```bash
+set -euo pipefail
+mkdir "$out/native"
+cp "$src"/{Makefile,policy_server.cpp,wire.h,inference.h,deck_inputs.h} "$out/native/"
+patch -s -p1 -d "$out" < native/compact_decks.patch
+CUDA_VISIBLE_DEVICES='' make -C "$out/native" -j1 build/policy_server
+target="$out/native/build/policy_server"
+export HEARTHPILOT_DECK_PREP=1 HEARTHPILOT_DECK_GRAPHS=0
+bash native/check_compact_decks.sh "$build/policy_server" "$target" "$query"
+for flag in 0 1; do
+    HEARTHPILOT_COMPACT_DECK_CACHE=$flag python -B native/bench_policy_service.py \
+        "$target" "$shard" "query=$query" --data-index "$index" --reference "$build/policy_server" \
+        --warmup 12 --repeat 100 --batch-drift >"$out/ref-$flag.jsonl" 2>"$out/ref-$flag.log"
+done
+duel=(python -B native/bench_recent_duel.py "$build" "$target" "$query" "$r12a")
+args=(--training "$train1" "$train2" --first 9410000 --seeds 64 --shards 8 --workers 6 --compact-decks --order ABBA)
+"${duel[@]}" "$out/fixed" "${args[@]}" >"$out/fixed.log"
+grep '^STORAGE ' "$out/fixed.log"
+```
+
+固定搜索确认多次清空、重算与耗时下降后，再在同一环境单独执行真实限时。
+
+```bash
+"${duel[@]}" "$out/timed" "${args[@]}" --turn-budget-ms 500 >"$out/timed.log"
+```
+
+- [压力夹具](../../native/check_compact_decks.sh)用同一包和预处理，逐字节比较冻结服务、A、B 各 1,266 帧 21,004 行。先构造 36 副牌表，去重数从 2 到 32，每次换一副。第二遍逆转行序、事件次序并交换策略和估值。最后强制两臂都清空并核对复用、多行缺失、重复行和不同填充宽度。预期 B 首遍计算 8,060 行、保留 1,116 行，第二遍 620 批全命中。此处是特意制造的容量压力。真实同批对照另从训练偏移取样，按 1/8/32/128/256 行核对原服务，任何字节差异都停止。
+- 实战使用 `b5cb9fb` 引擎、第十三批训练种子 42 的 readquery 末步对原 R12a，BF16，Top100 双抽，取已用初筛种子前 64 个，每臂换持牌换座共 256 局，预热 4 局。Gumbel K16、可能斩杀 K64、`lethal_ms=0`、换牌抽样 4、计划复用 1。两轮单独扣除预热。查各臂 `summary.json` 的 `service.candidate` 两轮 `storage`，按 `misses/batches`、`encoded/rows`、`clears` 和实际批量判断。若 A 不清空或 B 未减少重算，停止扩大。`copied_bytes` 和 `saved_bytes` 是紧凑保存时拷贝和少保留的累计逻辑字节，`retained_bytes` 是阶段末存量，三者均不能替代峰值显存。
+- 比较正逆两对的引擎秒数、整程局/时、双方决策及回合 P95/P99、模拟拒绝、整局错误和去时间摘要变化数。固定搜索的 `posthoc` 只在终局后按 500 毫秒计分。加时限参数后，引擎按回合余时在搜索阶段间检查停搜，报告为 `scheduled`，另比双方首次超时、主动停搜及送服行数。限时下搜索量会变化，少算不能当作服务提速。并发组批会影响 BF16，实战摘要也不能替代同批响应核验。
+- Mac 只做轻量无模型验证。补丁在原版副本正反应用后逐字节还原，预览构建命令。10 项检查通过。按 2/4 字节元素分别用合成计数替身核对三阶段，故意改动一帧可检出。使用主线报告程序和 Bash 驱动，固定与真实调度的各一套单种子 ABBA 替身通过，另核对原 P 路径。未编译或运行真实模型，尚无实战提速结论。
