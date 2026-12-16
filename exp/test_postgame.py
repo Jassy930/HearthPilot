@@ -606,6 +606,28 @@ class PostgameTest(unittest.TestCase):
             self.assertEqual(rows[2]["actual"], dict(type="CHOOSE", source=result, target=0) if result else None)
             self.assertIsNone(rows[0]["actual"])
 
+    def test_following_request_counts_a_discover_once_without_the_pick(self):
+        send = "GameState.SendChoices() - id=43"
+        following = ("GameState.DebugPrintEntitiesChosen() - id=43 Player=Fixture#1234\n"
+                     "GameState.DebugPrintOptions() - id=17\n"
+                     "GameState.DebugPrintOptions() - option 0 type=END_TURN mainEntity= error=INVALID errorParam=\n"
+                     "GameState.SendOption() - selectedOption=0 selectedSubOption=-1 selectedTarget=0 selectedPosition=0")
+        for context in (False, True):
+            previous = None
+            for eid, cid in ((73, "CORE_EX1_391"), (74, "CATA_581")):
+                pick = f" m_chosenEntities[0]=[id={eid} zone=SETASIDE cardId={cid} player=1]"
+                self.log.write_text(choices().replace(send, send + pick + "\n" + following))
+                requests, rows = review(self.log, 1, code(), deck_context=context)
+                self.assertEqual([r["kind"] for r in rows], ["mulligan", "advise", "choose", "advise"])
+                self.assertEqual(rows[2]["actual"]["source"], eid)
+                if previous:
+                    self.assertEqual(requests, previous)
+                previous = requests
+                self.assertEqual(json.loads(requests[2])["historyEvents"], [])
+                self.assertEqual(json.loads(requests[3])["historyEvents"], [dict(
+                    turn=5, turnStep=1, eventType=5, isOwn=True, sourceCardId="", targetCardId="",
+                    targetSide=0, delta6=[0] * 6)])
+
     def test_discover_choice_in_the_next_send_line_only_updates_the_observation(self):
         self.log.write_text(choices())
         requests, _ = review(self.log, 1, code())

@@ -179,7 +179,7 @@ class _ActionBlock:
     moved_to_deck: bool = False
     used_prepare: bool = False
     used_trade: bool = False
-    turn_ends: list = field(default_factory=list)
+    following_events: list = field(default_factory=list)
 
 
 class PowerLogTracker:
@@ -208,7 +208,7 @@ class PowerLogTracker:
         self.local_player_id = None  # 1 or 2 (auto-detected from revealed hand cards)
         self.current_entity = None
         self.pending_choice = None
-        self.confirmed_choice = None
+        self.sent_general_choices = set()
         self.input_serial = 0
         self.last_attack = None
         self.last_deck_action = None
@@ -355,6 +355,14 @@ class PowerLogTracker:
                                       secret, before, after))
         self._flush_history()
 
+    def _record_step(self, kind, pid, *details):
+        self.event_turn_step += 1
+        event = (self.event_turn, self.event_turn_step, kind, pid, *details)
+        if self._active_action_block is not None:
+            self._active_action_block.following_events.append(event)
+        else:
+            self._record_event(*event)
+
     def _burn_cause_card(self):
         action = self._active_action_block
         if action is None:
@@ -377,14 +385,7 @@ class PowerLogTracker:
             return
         if self.event_turn < 1:
             return
-        self.event_turn_step += 1
-        event = (self.event_turn, self.event_turn_step, 13, pid, card,
-                 self._burn_cause_card(), pid, 1, False, None, self._event_stats())
-        action = self._active_action_block
-        if action is not None:
-            action.turn_ends.append(event)
-        else:
-            self._record_event(*event)
+        self._record_step(13, pid, card, self._burn_cause_card(), pid, 1, False, None, self._event_stats())
         entity.was_burned = True
 
     def _event_turn_advance(self, turn):
@@ -396,12 +397,7 @@ class PowerLogTracker:
         if action is not None and action.turn == self.event_turn:
             prev = prev or action.source_player or action.source.itag("CONTROLLER")
         if self.event_turn >= 1 and prev in (1, 2):
-            self.event_turn_step += 1
-            event = (self.event_turn, self.event_turn_step, 6, prev)
-            if action is not None:
-                action.turn_ends.append(event)
-            else:
-                self._record_event(*event)
+            self._record_step(6, prev)
         self.last_turn_player_id = next((pid for pid in current if pid != prev or self.event_turn == 0), None)
         self.event_turn = turn
         self.last_chosen_card_id = ""
@@ -607,7 +603,7 @@ class PowerLogTracker:
             return
         self._active_action_block = None
         self._finish_event_block(action)
-        for event in action.turn_ends:
+        for event in action.following_events:
             self._record_event(*event)
 
     def _finish_spell_cast(self, eid, pid, action):
@@ -726,8 +722,16 @@ class PowerLogTracker:
                 self.last_chosen_turn = game.itag("TURN") if game is not None else self.event_turn
         if chosen:
             choice_id = int(chosen.group(1))
-            if self.pending_choice and choice_id == self.pending_choice["id"]:
-                self.confirmed_choice = choice_id
+            choice = self.pending_choice
+            if choice and choice_id == choice["id"]:
+                if ("GameState.SendChoices()" in line and self.event_turn > 0 and self.is_our_main_turn()
+                        and not re.search(r"\bChoiceType=(?!GENERAL\b)", line)
+                        and self.player_names.get(choice["player"]) == self.local_player_id
+                        and (choice["type"], choice["count_min"], choice["count_max"]) == ("GENERAL", 1, 1)
+                        and choice_id not in self.sent_general_choices):
+                    # 只补训练历史中的选择步，候选牌和实际选择不写入公开事件。
+                    self.sent_general_choices.add(choice_id)
+                    self._record_step(5, self.local_player_id)
                 self.pending_choice = None
             self.reading_mulligan_picks = (
                 self.mulligan_offer is not None and choice_id == self.mulligan_offer[0]

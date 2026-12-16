@@ -150,6 +150,32 @@ class LiveHistoryTests(unittest.TestCase):
         self.entity(21, "CATA_139", 2, "PLAY", "MINION")
         self.assertEqual(flags(2), {21: False})
 
+    def test_only_our_sent_single_general_choices_advance_history(self):
+        self.entity(31, "CORE_BAR_541", 1, "HAND", "SPELL")
+        self.begin_turn(5, 1)
+        self.tracker.player_names.update(me=1, enemy=2)
+        offer = "GameState.DebugPrintEntityChoices() - id={} Player={} ChoiceType={} CountMin=1 CountMax={}"
+        feed = self.tracker.feed_line
+        for ident, player, kind, count, sender in (
+                (11, "me", "MULLIGAN", 1, "SendChoices"), (12, "me", "TARGET", 1, "SendChoices"),
+                (13, "enemy", "GENERAL", 1, "SendChoices"), (14, "unknown", "GENERAL", 1, "SendChoices"),
+                (15, "me", "GENERAL", 2, "SendChoices"), (16, "me", "GENERAL", 1, "DebugPrintEntitiesChosen")):
+            feed(offer.format(ident, player, kind, count))
+            feed(f"GameState.{sender}() - id={ident}")
+        feed(offer.format(16, "me", "GENERAL", 1))
+        feed("GameState.SendChoices() - id=16 ChoiceType=MULLIGAN")
+        self.assertEqual(self.history, [])
+        self.start("PLAY", "[id=31 zone=HAND cardId=CORE_BAR_541 player=1]")
+        for ident in (17, 18, 17):
+            feed(offer.format(ident, "me", "GENERAL", 1))
+            feed("GameState.SendChoices() - id=99")
+            feed(f"GameState.SendChoices() - id={ident}")
+            feed(f"GameState.DebugPrintEntitiesChosen() - id={ident}")
+        self.power("BLOCK_END")
+        self.begin_turn(6, 2)
+        self.assertEqual([(e["eventType"], e["turnStep"]) for e in self.history],
+                         [(1, 1), (5, 2), (5, 3), (6, 4)])
+
     def test_be204_target_choice_preserves_enemy_entities_and_effect(self):
         self.tracker.local_player_id = 1
         self.tracker.player_names["me"] = 1
