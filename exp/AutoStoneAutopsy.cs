@@ -28,19 +28,19 @@ internal static partial class TurnValueExperiment
         public int ActorSeat { get; init; }
         public string Deck { get; init; }
         public string OppDeck { get; init; }
-        public int StartMana { get; init; }
-        public int StartBaseMana { get; init; }
-        public int StartOwnEffHp { get; init; }
-        public int StartOppEffHp { get; init; }
+        public int StartMana { get; set; }
+        public int StartBaseMana { get; set; }
+        public int StartOwnEffHp { get; set; }
+        public int StartOppEffHp { get; set; }
         public int StartOwnHandCount => StartOwnHandCardIds.Length;
-        public int StartOppHandCount { get; init; }
+        public int StartOppHandCount { get; set; }
         public int StartOwnBoardCount => StartOwnBoard.Length;
-        public int StartOwnBoardAtk { get; init; }
+        public int StartOwnBoardAtk { get; set; }
         public int StartOppBoardCount => StartOppBoard.Length;
-        public int StartOppBoardAtk { get; init; }
-        public string[] StartOwnHandCardIds { get; init; }
-        public string[] StartOwnBoard { get; init; }
-        public string[] StartOppBoard { get; init; }
+        public int StartOppBoardAtk { get; set; }
+        public string[] StartOwnHandCardIds { get; set; } = [];
+        public string[] StartOwnBoard { get; set; } = [];
+        public string[] StartOppBoard { get; set; } = [];
         public string[] Actions { get; set; } = [];
         public string MissedFreeDamageAction { get; set; }
         public int ActionCount => Actions.Length;
@@ -222,30 +222,41 @@ internal static partial class TurnValueExperiment
         private CapturedTurn active;
         private int seenLethalHits, seenBoostHits;
 
-        private CapturedTurn Begin(Game game, bool captureLedger)
+        private Game Capture(Game game, bool captureLedger)
         {
-            var own = game.CurrentPlayer;
-            var opp = own.Opponent;
-            int actor = own.PlayerId;
-            active = new(new AutoAutopsyTurn
+            if (IsTurn(active, game)) return game.CloneExact(history: true);
+
+            // 首次克隆也可能失败。先按回合归属建行，手牌和会填充惰性缓存的属性只从快照读取。
+            int actor = game.CurrentPlayer.PlayerId;
+            var row = new AutoAutopsyTurn
             {
                 Seed = seed, Seat = seat, Turn = game.Turn, PlayerTurn = ++playerTurns[actor],
                 // 离线回放没有策略实例，不能把未观测的搜索命中写成 false。
                 V7LethalHitThisTurn = learner == null ? null : false,
                 LethalBoostThisTurn = learner == null ? null : false,
-                ActorSeat = actor, Deck = actor == seat ? primary : opponent, OppDeck = actor == seat ? opponent : primary,
-                StartMana = own.RemainingMana, StartBaseMana = own.BaseMana, StartOwnEffHp = AutopsyHp(own),
-                StartOppEffHp = AutopsyHp(opp), StartOwnHandCardIds = own.HandZone.Select(AutoCardId).ToArray(),
-                StartOppHandCount = opp.HandZone.Count, StartOwnBoardAtk = AutopsyAttack(own),
-                StartOppBoardAtk = AutopsyAttack(opp), StartOwnBoard = AutopsyBoard(own), StartOppBoard = AutopsyBoard(opp)
-            });
+                ActorSeat = actor, Deck = actor == seat ? primary : opponent, OppDeck = actor == seat ? opponent : primary
+            };
+            active = new(row);
             turns.Add(active);
+            var snapshot = game.CloneExact(history: true);
+            var own = snapshot.CurrentPlayer;
+            var opp = own.Opponent;
+            row.StartMana = own.RemainingMana;
+            row.StartBaseMana = own.BaseMana;
+            row.StartOwnEffHp = AutopsyHp(own);
+            row.StartOppEffHp = AutopsyHp(opp);
+            row.StartOwnHandCardIds = own.HandZone.Select(AutoCardId).ToArray();
+            row.StartOppHandCount = opp.HandZone.Count;
+            row.StartOwnBoardAtk = AutopsyAttack(own);
+            row.StartOppBoardAtk = AutopsyAttack(opp);
+            row.StartOwnBoard = AutopsyBoard(own);
+            row.StartOppBoard = AutopsyBoard(opp);
             if (captureLedger)
             {
                 active.StartLedger = trace.Ledger(actor);
-                active.Start = game;
+                active.Start = snapshot;
             }
-            return active;
+            return snapshot;
         }
 
         private static bool IsTurn(CapturedTurn entry, Game game) =>
@@ -256,9 +267,7 @@ internal static partial class TurnValueExperiment
             if (game.Step == Step.BEGIN_MULLIGAN) return;
             try
             {
-                // Rendering and reading stats can fill the engine's lazy caches. Read them only on a clone.
-                var snapshot = game.CloneExact(history: true);
-                if (!IsTurn(active, game)) Begin(snapshot, captureLedger: true);
+                var snapshot = Capture(game, captureLedger: true);
                 int actor = task.Controller.PlayerId;
                 bool ownAction = actor == active.Row.ActorSeat;
                 var type = task.PlayerTaskType;
@@ -301,7 +310,7 @@ internal static partial class TurnValueExperiment
             }
             catch (Exception error) when (error is not OutOfMemoryException)
             {
-                if (IsTurn(active, game)) AutopsyError(active.Row, "capture", error);
+                AutopsyError(active.Row, "capture", error);
             }
         }
 
@@ -310,15 +319,15 @@ internal static partial class TurnValueExperiment
             if (game.State != State.COMPLETE || active == null) return;
             try
             {
-                if (!IsTurn(active, game)) Begin(game.CloneExact(history: true), captureLedger: false);
-                active.Row.EndedByTerminal = true;
-                active.Row.End = null;
-                active.BeforeEnd = null;
+                if (!IsTurn(active, game)) Capture(game, captureLedger: false);
             }
             catch (Exception error) when (error is not OutOfMemoryException)
             {
                 AutopsyError(active.Row, "terminal capture", error);
             }
+            active.Row.EndedByTerminal = true;
+            active.Row.End = null;
+            active.BeforeEnd = null;
         }
 
         public IEnumerable<AutoAutopsyTurn> OnGameFinished(int winner, int gameTurns)
@@ -782,6 +791,30 @@ internal static partial class TurnValueExperiment
             static PlayerTask Face(Game game) => Simulation.Legal(game).Single(t =>
                 t.PlayerTaskType == PlayerTaskType.MINION_ATTACK && t.ActionTarget == game.CurrentOpponent.Hero);
 
+            Verify("first_capture_error", () =>
+            {
+                var game = FairFixture();
+                var trace = FairTrace(game);
+                var tracker = new AutoAutopsyTracker(37, 1, "seat1", "seat2", trace, null, 1, 1);
+                tracker.ObserveDecision(game, Simulation.Legal(game), End(game), null);
+                FairMove(game, trace, t => t is EndTurnTask);
+                var legal = Simulation.Legal(game);
+                var end = legal.Single(t => t is EndTurnTask);
+                var before = game.SaveSnapshot();
+                // 未闭合的旧事件会让 CloneExact 在第二回合第一手拒绝复制。
+                game.TaskQueue.StartEvent();
+                try { tracker.ObserveDecision(game, legal, end, null); }
+                finally { game.TaskQueue.EndEvent(); }
+                Require(before.SequenceEqual(game.SaveSnapshot()), "Failed capture changed the live game.");
+                var rows = tracker.OnGameFinished(0, game.Turn).ToArray();
+                Require(rows.Length == 2 && rows[0].TelemetryErrorCount == 0 &&
+                    rows[1] is { Turn: 2, ActorSeat: 2, PlayerTurn: 1, Deck: "seat2", TelemetryErrorCount: 1,
+                        ActionCount: 0, StartOwnHandCount: 0, StartOwnBoardCount: 0, StartOppBoardCount: 0 } &&
+                    rows[1].TelemetryError?.StartsWith("capture: NotSupportedException: Cannot clone while legacy tasks are pending") == true &&
+                    JsonSerializer.Serialize(rows[1], AutoJson).Contains("\"TelemetryErrorCount\":1"),
+                    "Missing, misattributed or unusable capture error.");
+            });
+
             Verify("zero_perturbation", () =>
             {
                 var search = AutoSearch(options, duel: true);
@@ -848,6 +881,14 @@ internal static partial class TurnValueExperiment
                     for (int i = 0; i < actual.Length; i++)
                         Require(JsonSerializer.Serialize(actual[i], AutoJson) == JsonSerializer.Serialize(replay[i], AutoJson),
                             $"Replay differs at turn {i}.");
+                    int omitted = replay.First(r => r.Turn > 1 && r.ActionCount > 0).Turn;
+                    var incomplete = replay.Where(r => r.Turn != omitted).ToArray();
+                    try { CheckReplayTurns(item, incomplete); throw new InvalidOperationException("Missing decisions accepted."); }
+                    catch (InvalidDataException) { }
+                    CheckReplayTurns(item with { DecisionTimes = times.Where(d => d.Turn != omitted).ToList() }, incomplete);
+                    replay[0].TelemetryErrorCount = 1;
+                    try { CheckReplayTurns(item, replay); throw new InvalidOperationException("Telemetry error accepted."); }
+                    catch (InvalidDataException) { }
                     var failed = item with { Winner = -1, Error = "test", DecisionTimes = times.Take(2).ToList() };
                     using var prefix = new StringWriter();
                     var next = times[2];
