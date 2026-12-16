@@ -68,6 +68,19 @@ def value_metrics(outcomes, logits):
                 ece=float(np.abs(np.bincount(bins, weights=p - outcomes)).sum() / len(p)))
 
 
+def actor_strata(actors, pool):
+    # 只在实际出现的牌组上拆分名称，避免为每行保存和排序最长流派名宽度的字符串。
+    decks = {name: i for i, name in enumerate(dict.fromkeys(actors))}
+    ids = np.fromiter(map(decks.__getitem__, actors), dtype=np.intp, count=len(actors))
+    for field, items in (("class", [pool[a].hero_class for a in decks]),
+                         ("archetype", [a.rsplit(" #", 1)[0] for a in decks])):
+        labels, codes = np.unique(items, return_inverse=True)
+        rows = codes[ids]
+        for i, label in enumerate(labels):
+            if label != "unclassified":
+                yield f"{field}_{label}", rows == i
+
+
 @torch.enable_grad()
 def parameter_counts(model, batch):
     # 只计连接到公开策略或价值的整张参数表，冻结的语义表属于 buffer。
@@ -184,10 +197,7 @@ class DistillProbe:
                       deck_16_plus=remaining > 15)
         if self.pool is not None:
             values = {k: v.numpy() for k, v in self.values.items()}
-            for field, items in (("class", [self.pool[a].hero_class for a in self.actors]),
-                                 ("archetype", [a.rsplit(" #", 1)[0] for a in self.actors])):
-                codes = np.asarray(items)
-                strata.update({f"{field}_{s}": codes == s for s in np.unique(codes) if s != "unclassified"})
+            strata.update(actor_strata(self.actors, self.pool))
         results = {}
         for name in self.models:
             kl = data[name, "kl"]

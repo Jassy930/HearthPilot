@@ -8,7 +8,7 @@ import pytest
 import torch
 
 from decision_probe_modules import ModuleProbe
-from distill_probe import DistillProbe
+from distill_probe import DistillProbe, actor_strata
 from distill_repeats import RepeatProbe
 from probe_columns import MetricColumn
 from test_decision_probe_modules import game
@@ -30,6 +30,28 @@ def test_column_copies_only_the_strided_values_and_reads_without_copying():
         col.append(torch.zeros(1, dtype=torch.float32))
     with pytest.raises(ValueError, match="one-dimensional"):
         col.append(values)
+
+
+def test_actor_strata_use_distinct_deck_names_and_preserve_original_masks():
+    names = ["流派甲 #1", "流派甲 #2", "Longer name #3", "unclassified", "Never played"]
+    classes = ["MAGE", "MAGE", "ROGUE", "unclassified", "PRIEST"]
+    pool = {key: SimpleNamespace(hero_class=cls) for key, cls in zip(names, classes, strict=True)}
+    actors = [names[i] for i in (2, 2, 0, 3, 1, 0, 2)]
+    expected = {}
+    for field, items in (("class", [pool[a].hero_class for a in actors]),
+                         ("archetype", [a.rsplit(" #", 1)[0] for a in actors])):
+        codes = np.asarray(items)
+        expected.update({f"{field}_{s}": (codes == s).tolist() for s in np.unique(codes) if s != "unclassified"})
+    reads = []
+
+    class Observed(dict):
+        def __getitem__(self, name):
+            reads.append(name)
+            return super().__getitem__(name)
+
+    actual = [(key, mask.tolist()) for key, mask in actor_strata(actors, Observed(pool))]
+    assert actual == list(expected.items())
+    assert reads == list(dict.fromkeys(actors))
 
 
 def test_reports_and_paired_intervals_match_original_concatenation(monkeypatch):
