@@ -296,6 +296,20 @@ class PostgameTest(unittest.TestCase):
         _, rows = review(self.log, 1, code(), [[dict(good, lethal=True, nodes=2)], [good]])
         self.assertEqual(review_summary(rows)["checked"], [1])
 
+    def test_end_turn_needs_an_alternative_in_the_client_too(self):
+        end = dict(ok=True, type="advise", nodes=16, elapsedMs=5, rootChoices=4,
+                   searchRejected=False, policyFallback=False, line=[dict(type="END_TURN")])
+        log = fixture().replace("selectedOption=3", "selectedOption=0")
+        for options in (log.replace("error=NONE", "error=REQ_ENOUGH_MANA"),
+                        "\n".join(s for s in log.splitlines() if "type=POWER" not in s)):
+            self.log.write_text(options)
+            _, rows = review(self.log, 1, code(), [[end], [end]])
+            self.assertEqual(rows[0]["models"][0]["status"], "客户端只记录到结束回合可选")
+            self.assertEqual(review_summary(rows)["excluded"], [1])
+        self.log.write_text(log)
+        _, rows = review(self.log, 1, code(), [[end], [end]])
+        self.assertEqual(review_summary(rows)["checked"], [1])
+
     def test_summary_compares_only_paired_ordinary_actions(self):
         a = dict(status="首选来源目标一致", step=dict(type="HERO_POWER", sourceEntityId=22), ms=5)
         b = dict(a, step=dict(a["step"], targetEntityId=21), status="首选来源目标分歧", ms=20)

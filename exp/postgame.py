@@ -300,6 +300,9 @@ def compare(tracker, req, played, reply):
         return dict(result, status="搜索零访问")
     if not played:
         return dict(result, status="真人动作不明确")
+    if step["type"] == "END_TURN" and not any(
+            kind == "POWER" and error == "NONE" for (kind, _), (error, _) in tracker.options.items()):
+        return dict(result, status="客户端只记录到结束回合可选")
     # 站位和分支的编码随客户端版本变化。只比较类型、实体和目标，不声称整步相同。
     if (played["type"] == step["type"] == "PLAY_CARD" and played["source"] != step["sourceEntityId"]
             and played["target"] == step["targetEntityId"]
