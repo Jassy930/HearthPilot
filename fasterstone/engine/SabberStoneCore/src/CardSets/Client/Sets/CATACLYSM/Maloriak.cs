@@ -23,7 +23,7 @@ namespace SabberStoneCore.CardSets.Client.Sets
                     // DiscardBlock moves the target to the graveyard before resolving this trigger;
                     // graveyard copies have base stats (Actions/Copy.cs).
                     int position = s is Minion source && source.Zone == c.BoardZone ? source.ZonePosition + 1 : c.BoardZone.SlotCount;
-                    new EffectContext(g, c.Id, s.Id, stack: stack).Summon(t.Card.Id, position);
+                    new EffectContext(g, c.Id, s.Id, stack: stack).Summon(t.Card, position);
                 })
             } };
         }

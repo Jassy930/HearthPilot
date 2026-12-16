@@ -18,10 +18,10 @@ namespace SabberStoneCore.CardSets.Client.Sets
                 var ctx = new EffectContext(g, c.Id, s.Id, stack: stack);
                 // PlayCard records printed SourceCard before the effect; preserve duplicates and order.
                 var minions = c.PlayHistory.Where(p => p.SourceCard.Type == CardType.MINION && p.SourceCard.Cost == 1)
-                    .Select(p => p.SourceCard.Id).ToArray();
-                foreach (var id in minions) {
+                    .Select(p => p.SourceCard).ToArray();
+                foreach (var definition in minions) {
                     if (c.BoardZone.IsFull) break;
-                    ctx.Summon(id);
+                    ctx.Summon(definition);
                 }
             }) };
         }

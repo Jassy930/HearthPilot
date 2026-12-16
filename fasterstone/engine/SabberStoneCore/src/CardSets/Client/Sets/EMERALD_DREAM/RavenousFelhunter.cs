@@ -24,7 +24,7 @@ namespace SabberStoneCore.CardSets.Client.Sets
                 if (pool.Length > 1) g.OnRandomHappened(true);
                 int position = EffectContext.DeathrattlePosition(c, s);
                 var ctx = new EffectContext(g, c.Id, s.Id, stack: stack);
-                int raised = ctx.Summon(selected.Card.Id, position);
+                int raised = ctx.Summon(selected.Card, position);
                 if (raised != 0)
                     new SummonCopyTask(EntityType.TARGET, side: SummonSide.NUMBER)
                         .Process(g, c, s, g.IdEntityDic[raised], new TaskStack { Number = position + 2 });
