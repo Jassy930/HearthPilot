@@ -18,6 +18,7 @@
 | readquery | V4-S 近期历史与动作查询 | 继承 | 8,192 / 42 | R12a | 4,096 | 2,051 / 2,045 / 0 | 50.07% [48.91, 51.24] | 68.43 | 1129 | 41,474 | 1 | 12.26% | 正式筛选 |
 | t-base | V3 | 继承蒸馏 | 8,192 / 42 | R12a | 4,096 | 2,040 / 2,056 / 0 | 49.80% [48.61, 51.00] | 22.41 | 420 | 66,461 | 1 | 50.39% | 正式筛选 |
 | lexquery | V4-S 词法、近期历史与动作查询 | 随机蒸馏 | 8,192 / 42 | R12a | 4,096 | 1,794 / 2,301 / 1 | 43.80% [42.50, 45.09] | 65.36 | 1032 | 44,711 | 1 | 12.62% | 正式筛选 |
+| V4-S | 实体增强与扁平交互 | 随机蒸馏 | 8,192 / 42 | R12a | 4,096 | 1,733 / 2,363 / 0 | 42.31% [41.06, 43.55] | 62.22 | 983 | 46,886 | 1 | 12.40% | 正式筛选 |
 
 各组对局错误率均为 0。A′ 的点估计最高，exflat 相对 A′ 的配对差为 −0.76 个百分点，95% 区间 [−2.02, +0.51]。当前样本不足以断言两者有差异。readquery 相对 A′ 为 −1.64 [−2.95, −0.33] 个百分点。模型筛选有多次比较，尚未作独立验收。
 
@@ -27,6 +28,7 @@
 
 | 模型组 | 汇总 | 分组 | 职业 | 流派 |
 |---|---|---|---|---|
+| A′、exflat、readquery、V4-S | [胜负与时延](v4-batch13-priority-search-matches.csv) | [配对](v4-batch13-priority-search-groups.csv) | [矩阵](v4-batch13-priority-search-class.csv) | [矩阵](v4-batch13-priority-search-archetype.csv) |
 | A′、readquery、lexquery | [胜负与时延](v4-batch13-lead-search-matches.csv) | [配对](v4-batch13-lead-search-groups.csv) | [矩阵](v4-batch13-lead-search-class.csv) | [矩阵](v4-batch13-lead-search-archetype.csv) |
 | A′、exflat、t-base、t-flat | [胜负与时延](v4-batch13-thin-search-matches.csv) | [配对](v4-batch13-thin-search-groups.csv) | [矩阵](v4-batch13-thin-search-class.csv) | [矩阵](v4-batch13-thin-search-archetype.csv) |
 
