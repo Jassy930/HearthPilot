@@ -43,7 +43,36 @@ def check_index(data, files, previous=None):
     return shards, plans, splits, population
 
 
-def training_budget(saved, data, collector, index, expected_step):
+def _two_epoch_counts(saved, per_epoch, sizes):
+    # 训练器在每轮开始清零。一个保存点只更新本轮累计数，不能把中间抽查重复相加。
+    history = saved["history"]
+    if history[0]["step"] != 0:
+        raise ValueError("Missing initial validation in two-epoch history")
+    counts = []
+    previous = -1
+    for row in history:
+        step = row["step"]
+        epoch = math.ceil(step / per_epoch)
+        if (step <= previous or row.get("epoch") != epoch
+                or tuple(row.get(k) for k in ("train_games", "val_games", "holdout_games")) != sizes
+                or ("probe_policy_kl" if step % per_epoch else "val_policy_kl") not in row):
+            raise ValueError("Unexpected checkpoint order, epoch, split or validation in two-epoch history")
+        if step:
+            if previous % per_epoch == 0:
+                counts.append(0)
+            n = row.get("search_policy_steps")
+            if (len(counts) != epoch or row.get("lr") is None or type(n) is not int or n < counts[-1]
+                    or (step % per_epoch == 0 and not n)):
+                raise ValueError("Missing epoch boundary, learning rate or invalid search target count")
+            counts[-1] = n
+        previous = step
+    if (saved.get("train_totals", (None,))[0] != counts[-1] or counts[-1] > counts[0]
+            or (previous == 2 * per_epoch and counts[-1] != counts[0])):
+        raise ValueError("Inconsistent search target count across epochs or resume point")
+    return counts
+
+
+def training_budget(saved, data, collector, index, expected_step, *, two_epochs=False):
     source = data["source"]
     train, val, held = map(len, data["splits"])
     settings = saved["settings"]
@@ -51,8 +80,9 @@ def training_budget(saved, data, collector, index, expected_step):
         # A′、exflat 及单轮自采只允许一个冻结的初值兼采集器。
         record = json.loads(settings)
         opts = record["options"]
-        if (held or opts["mode"] != "exit" or opts["update_epochs"] != 1 or opts["omniscient_critic"] is not False
-                or opts["offline_pairs"] or opts["anchor"] or opts["bc_aux_weight"] or not opts["mask_hand_age"]
+        if (two_epochs or held or opts["mode"] != "exit" or opts["update_epochs"] != 1
+                or opts["omniscient_critic"] is not False or opts["offline_pairs"] or opts["anchor"]
+                or opts["bc_aux_weight"] or not opts["mask_hand_age"]
                 or (opts["gumbel_cvisit"], opts["gumbel_cscale"], opts["q_norm"]) != (10., .5, "none")
                 or list(map(tuple, record["files"])) != [*source["files"], collector, index] or saved["epoch"] != 1):
             raise ValueError("Expected single-collector public ExIt on this training index")
@@ -71,7 +101,9 @@ def training_budget(saved, data, collector, index, expected_step):
         mode = "transfer" if opts.get("from_v3") else "random"
         if opts.get("from_collector"):
             mode = "self"
-        if (opts["source"] != source or opts["collector"] != collector or opts["epochs"] != 1
+        if opts["epochs"] != (2 if two_epochs else 1) or (two_epochs and mode != "random"):
+            raise ValueError("Different distillation epoch budget or non-random two-epoch student")
+        if (opts["source"] != source or opts["collector"] != collector
                 or opts.get("initial_weights") != (collector if mode == "transfer" else None)
                 or (mode == "self" and (opts["student"] != "multideck" or opts.get("from_v3")))
                 or opts.get("privileged_supervision")
@@ -81,12 +113,22 @@ def training_budget(saved, data, collector, index, expected_step):
                 or (last["train_games"], last["val_games"], last["holdout_games"]) != (train, val, held)):
             raise ValueError("Different distillation source, collector, initialization or deferred holdout")
         step, targets = last["step"], last.get("search_policy_steps", 0)
-    total = math.ceil(train / opts["batch_games"])
-    if step != expected_step or not 0 < step <= total or targets <= 0:
+    per_epoch = math.ceil(train / opts["batch_games"])
+    total = per_epoch * (2 if two_epochs else 1)
+    if step != expected_step or not 0 < step <= total:
         raise ValueError(f"Expected step {expected_step} with search targets, got {step}/{total}")
-    # 同一步可能是小规模末步、大规模轮中。单轮 ExIt 恒定，蒸馏按各自完整预算衰减。
+    # 单轮 ExIt 恒定，蒸馏从全局第 1 步到总预算末步只走一次学习率曲线。
     peak = opts.get("lr")
     groups = saved.get("optimizer", {}).get("param_groups", ())
+    extra = {}
+    if two_epochs:
+        if peak is None or not groups:
+            raise ValueError("Missing two-epoch optimizer learning rate")
+        counts = _two_epoch_counts(saved, per_epoch, (train, val, held))
+        targets = sum(counts)
+        extra.update(epochs=2, epoch_search_policy_steps=counts)
+    if targets <= 0:
+        raise ValueError("Expected positive training search target count")
     if peak is not None:
         if mode != "exit":
             for row in saved["history"]:
@@ -99,7 +141,7 @@ def training_budget(saved, data, collector, index, expected_step):
     return dict(mode=mode, seed=opts["seed"], batch_games=opts["batch_games"], bf16=opts["bf16"],
                 peak_lr=peak, step_lrs=sorted({g["lr"] for g in groups}),
                 train_games=train, val_games=val,
-                holdout_games=held, step=step, total_steps=total, search_policy_steps=targets)
+                holdout_games=held, step=step, total_steps=total, search_policy_steps=targets, **extra)
 
 
 def verify(args, models):
@@ -133,11 +175,14 @@ def verify(args, models):
             final = paths[name].name == "final.pt"
             checkpoint = paths[name].with_name("resume.pt") if final else paths[name]
             saved = torch.load(checkpoint, weights_only=True, map_location="cpu", mmap=True)
-            row = training_budget(saved, data, collector, file_stamp(index), step)
+            twice = name in getattr(args, "two_epochs", ())
+            row = training_budget(saved, data, collector, file_stamp(index), step, two_epochs=twice)
             if final:
                 if step != row["total_steps"]:
                     raise ValueError("Incomplete training for final.pt")
-                expected = dict(epoch=1)
+                expected = dict(epoch=2 if twice else 1)
+                if twice:
+                    expected["lr"] = row["peak_lr"]
                 if row["mode"] != "exit":
                     expected.update(step=step, seed=row["seed"], student=saved["settings"]["student"])
                 verify_final(paths[name].parent, saved, expected)
@@ -158,8 +203,11 @@ def verify(args, models):
             common = row["seed"], row["batch_games"], row["bf16"]
             if budgets.setdefault("shared", common) != common:
                 raise ValueError("Different training seed, batch or precision")
-            count = row["search_policy_steps"]
-            if budgets.setdefault((index, step), count) != count:
-                raise ValueError("Different target count at the same step")
+            counts = {step: row["search_policy_steps"]}
+            if twice and step > row["total_steps"] // 2:
+                counts[row["total_steps"] // 2] = row["epoch_search_policy_steps"][0]
+            for point, count in counts.items():
+                if budgets.setdefault((index, point), count) != count:
+                    raise ValueError("Different target count at the same step")
             report[name] = row
     return report
