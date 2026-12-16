@@ -22,8 +22,10 @@ build/test_slot_probe: test_slot_probe.cpp
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -UNDEBUG $< -o $@ $(LDFLAGS) -lgc
 
 build/policy_server: policy_server.cpp inference.h deck_inputs.h wire.h
+build/policy_server_recent: override CXXFLAGS += -DHEARTHPILOT_RECENT_GRAPH
+build/policy_server_recent: policy_server.cpp inference.h recent_graph.h deck_inputs.h wire.h
 build/policy_bench: policy_bench.cpp
-build/policy_server build/policy_bench:
+build/policy_server build/policy_server_recent build/policy_bench:
 	test -d "$(LIBTORCH)/include/torch"
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -pthread -isystem $(LIBTORCH)/include -isystem $(LIBTORCH)/include/torch/csrc/api/include \

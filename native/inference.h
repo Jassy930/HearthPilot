@@ -1,6 +1,9 @@
 #pragma once
 
 #include "deck_inputs.h"
+#ifdef HEARTHPILOT_RECENT_GRAPH
+#include "recent_graph.h"
+#endif
 #include <ATen/cuda/CUDAGraph.h>
 #include <c10/cuda/CUDAGuard.h>
 #include <torch/script.h>
@@ -122,9 +125,13 @@ struct Batch {
         graph.capture_end();
     }
 
-    void run(bool packed_counts = false) {
+    void upload(bool packed_counts) {
         device.copy_(host, true);
         if (packed_counts) gpu.at("event_counts").log1p_();
+    }
+
+    void run(bool packed_counts = false) {
+        upload(packed_counts);
         result.copy_(forward({gpu}).toTensor(), true);
     }
 
@@ -290,6 +297,10 @@ struct Engine {
     }
 
     Mode prepared = Mode::off;
+#ifdef HEARTHPILOT_RECENT_GRAPH
+    bool split_recent = false;
+    recent_graph::Program policy_events{}, value_events{};
+#endif
     std::atomic<int64_t> prepared_rows{0};
     bool enable_deck_graphs = false;
     using DeckShape = std::tuple<Shape, int64_t, int64_t>;
@@ -355,11 +366,22 @@ struct Engine {
         }
 
         if (prepare) s.history = -1;
+        auto fields = prepared;
+#ifdef HEARTHPILOT_RECENT_GRAPH
+        auto& events = s.actions ? policy_events : value_events;
+        at::Tensor summary;
+        if (split_recent && prepare && s.rows <= int(events.slots.size())) {
+            graphs = false;  // 拆图和整图不能共用录制、重放路径。
+            // 同流先发出近期事件计算，CPU 只需准备原计数、重复动作及其余局面。
+            summary = events.start(batch);
+            fields = Mode::counts;
+        }
+#endif
         auto [cached, replay] = graphs ? deck_graph(s, decks.size(), width) : std::pair<Batch*, bool>{};
         std::optional<Batch> cold;
-        Batch& input = cached ? *cached : cold.emplace(model, s, false, true, prepared);
+        Batch& input = cached ? *cached : cold.emplace(model, s, false, true, fields);
         input.pack(batch);
-        if (prepare) input.prepare(batch, prepared);
+        if (prepare) input.prepare(batch, fields);
         input.cpu.at("start_rows").copy_(indices);
         fill_counts(input.cpu.at("event_counts"));
         // 牌表内容和行号每批都可能变化，图不得引用已被淘汰的静态编码。
@@ -372,6 +394,12 @@ struct Engine {
         };
         bind("start_memory", memory);
         bind("start_mask", mask);
+#ifdef HEARTHPILOT_RECENT_GRAPH
+        if (summary.defined()) {
+            input.upload(true);
+            input.result.copy_(events.finish(input.gpu, std::move(summary)), true);
+        } else
+#endif
         if (!replay) {
             if (cached) {
                 c10::cuda::getCurrentCUDAStream().synchronize();
