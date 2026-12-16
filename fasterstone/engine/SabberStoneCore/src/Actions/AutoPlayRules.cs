@@ -30,6 +30,8 @@ namespace SabberStoneCore.Actions
             foreach (int id in choice.Choices.Where(id => id != selected))
             {
                 var option = c.Game.IdEntityDic[id];
+                // 后续模拟发现可能命中匿名槽。耐久已扣，不能复制占位或追查它的绑定。
+                if (option is Unknown && c.Game.HistoryFacts.IsProjected) continue;
                 if (option is HeroPower || option.Card.Type == CardType.ENCHANTMENT || option.Card.Id == "JAIL_319t") continue;
                 var original = option[DiscoverRealRules.BoundEntity] != 0
                     ? c.Game.IdEntityDic[option[DiscoverRealRules.BoundEntity]] : option;
