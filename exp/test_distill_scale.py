@@ -453,6 +453,7 @@ def test_exit_skip_epoch_copies_preserves_tail_recovery_and_evaluation(tmp_path,
     assert (full / "exit-log.jsonl").read_bytes() == (light / "exit-log.jsonl").read_bytes()
     a, b = (torch.load(path / "resume.pt", weights_only=True) for path in (full, light))
     assert len(b["updates"]) == 2 and len(b["ids"]) == 6
+    assert "peak_cuda_bytes" not in b
     for path in [*full.glob("*.pt"), light / "final.pt"]:
         saved = torch.load(path, weights_only=True)
         assert saved["epoch"] == 1 and saved["vocab"] == VOCAB
@@ -492,6 +493,22 @@ def test_exit_skip_epoch_copies_preserves_tail_recovery_and_evaluation(tmp_path,
     for name in ("resume.pt", "final.pt"):
         loaded, _ = auto.load_checkpoint(split / name, "cpu")
         torch.testing.assert_close(loaded.state_dict(), a["state_dict"], rtol=0, atol=0)
+
+    # 在 CPU 夹具中只替换显存读数。先恢复旧格式断点完成尾批，再模拟只重做末验。
+    peak = tmp_path / "peak"
+    peak.mkdir()
+    torch.save(stopped, peak / "resume.pt")
+    cost = auto.cuda_cost
+    with patch.object(auto, "cuda_cost", lambda device, previous=0: cost("cuda:2", previous)), \
+            patch.object(torch.cuda, "max_memory_allocated", return_value=900) as allocated:
+        run("peak", skip, "--resume")
+        assert torch.load(peak / "resume.pt", weights_only=True)["peak_cuda_bytes"] == 900
+        with patch.object(auto, "online_update", side_effect=AssertionError("repeated tail batch")):
+            for current in (500, 1200):
+                allocated.return_value = current
+                run("peak", skip, "--resume")
+                assert json.loads((peak / "exit-log.jsonl").read_text())["peak_cuda_bytes"] == max(900, current)
+    assert "peak_cuda_bytes" not in torch.load(peak / "final.pt", weights_only=True)
 
 
 def test_cold_start_checks_raw_states_before_network_masking():
