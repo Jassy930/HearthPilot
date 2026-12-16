@@ -289,7 +289,8 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_se
                 raise ValueError("Mixed decision timing formats")
             timing_fields = fields
             # 仅旧的单侧摘要用首副牌持有者的内部计时。
-            n, avg = record["Steps"], record["AvgDecisionMs"]
+            # 若另一方在首回合结束对局，未行动方的平均耗时为 null，原生写出会省略该字段。
+            n, avg = record["Steps"], record.get("AvgDecisionMs")
             if type(n) is not int or n < 0 or (n and (avg is None or avg < 0 or not math.isfinite(avg))):
                 raise ValueError(f"Invalid timing {role} {seed}/{seat}")
             if n:

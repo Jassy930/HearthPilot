@@ -95,6 +95,23 @@ class DuelReportTests(unittest.TestCase):
     def run_report(self):
         return analyze(self.plan, self.train, self.decks, self.primary, self.swapped)
 
+    def test_first_turn_loss_before_other_seat_acts(self):
+        self.mulligan_pair()
+        for row in self.primary + self.swapped:
+            del row["MulliganTrial"]
+        row = self.swapped[1]
+        row.update(Turns=1, Steps=0, OpponentSteps=2, Winner=2)
+        del row["AvgDecisionMs"]
+        for step in row["DecisionTimes"][2:]:
+            step["Seat"] = 1
+        report = self.run_report()
+        self.assertEqual(report["total"]["games"], 8)
+        self.assertEqual(report["timing"]["candidate"]["decisions"], 8)
+        self.assertEqual(report["timing"]["baseline"]["decisions"], 4)
+        row["Steps"] = 1
+        with self.assertRaisesRegex(ValueError, "Invalid timing"):
+            self.run_report()
+
     def test_candidate_seat_swaps_but_time_is_always_for_primary(self):
         report = self.run_report()
         self.assertEqual(report["total"], dict(seeds=2, games=8, wins=4, draws=1, losses=3, winrate=.5, ci95=[0, 1]))
