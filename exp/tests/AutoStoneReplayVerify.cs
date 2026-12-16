@@ -153,13 +153,23 @@ internal static partial class TurnValueExperiment
             trace.MissedFreeDamageSeat1 != item.MissedFreeDamageSeat1 || trace.MissedFreeDamageSeat2 != item.MissedFreeDamageSeat2)
             throw new InvalidDataException($"Duel {item.Seed}/{item.Seat} result mismatch.");
         var rows = tracker.OnGameFinished(item.Winner, item.Turns).ToArray();
+        CheckReplayTurns(item, rows, failure);
+        probes?.WriteLine($"PROBE duel={item.Seed} seat={item.Seat} roots={roots} attempts={attempts}");
+        return rows;
+    }
+
+    private static void CheckReplayTurns(AutoDuelGame item, AutoAutopsyTurn[] rows, string failure = null)
+    {
         var failed = rows.FirstOrDefault(t => t.TelemetryErrorCount != 0);
         if (failed != null)
             throw new InvalidDataException($"Duel {item.Seed}/{item.Seat} incomplete turn analysis at turn " +
-                $"{failed.Turn}, actor {failed.ActorSeat}: {failed.TelemetryError}");
+                $"{failed.Turn}, actor {failed.ActorSeat}: {failed.TelemetryError}" +
+                (failure == null ? "" : $" ({failure})"));
         if (failure != null) throw new InvalidDataException($"Duel {item.Seed}/{item.Seat}: {failure}");
-        probes?.WriteLine($"PROBE duel={item.Seed} seat={item.Seat} roots={roots} attempts={attempts}");
-        return rows;
+        // 被接管的回合可能没有决策，回合外答复也仍记在当前回合。只核对逐手所属回合。
+        var expected = item.DecisionTimes.Where(d => d.Turn > 0).Select(d => d.Turn);
+        if (!rows.SelectMany(t => Enumerable.Repeat(t.Turn, t.ActionCount)).SequenceEqual(expected))
+            throw new InvalidDataException($"Duel {item.Seed}/{item.Seat} turn actions do not match recorded decisions.");
     }
 
     private static void ReplayRollout(AutoRun run, AutoRolloutGame item, ImportedDeck primary, ImportedDeck opponent,
