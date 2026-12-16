@@ -44,9 +44,13 @@ namespace SabberStoneCore.CardSets.Client.Sets
             OldGodRules.Branch("engine/old-god/yshaarj/might/v1",1,
                 OldGodRules.Power((g,c,s,t,stack) => {
                     var body = (Minion)s;
-                    var adjacent = body.GetAdjacentMinions().Where(m => !m.IsDead).ToArray();
-                    Generic.AddEnchantmentBlock(g,Cards.FromId("BE_784t2e"),g.IdEntityDic[stack.Number2],body,
-                        adjacent.Sum(m => m.AttackDamage),adjacent.Sum(m => m.Health));
+                    int attack = 0, health = 0;
+                    foreach (var minion in body.GetAdjacentMinions()) {
+                        if (minion.IsDead) continue;
+                        attack = DamageArithmetic.Add(attack, minion.AttackDamage);
+                        health = DamageArithmetic.Add(health, minion.Health);
+                    }
+                    Generic.AddEnchantmentBlock(g,Cards.FromId("BE_784t2e"),g.IdEntityDic[stack.Number2],body,attack,health);
                 })),
             OldGodRules.Branch("engine/old-god/yshaarj/spawn/v1",2,
                 OldGodRules.Power((g,c,s,t,stack) => {

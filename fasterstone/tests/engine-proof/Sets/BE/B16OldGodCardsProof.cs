@@ -15,6 +15,7 @@ internal static class B16OldGodCardsProof
         StandardSetsProof.Case("BE_013",Unpinned_Cthun);
         StandardSetsProof.Case("BE_017",Unpinned_Nzoth);
         StandardSetsProof.Case("BE_784",Unpinned_Yshaarj);
+        Unpinned_YshaarjInfiniteNeighbors();
     }
     private static void Unpinned_NzothSummonTimeDeathrattle()
     {
@@ -84,6 +85,26 @@ internal static class B16OldGodCardsProof
         var count = OfflineCardPools.Candidates(g,p.HeroClass,OfflinePoolFilter.Discover(type:CardType.MINION,minCost:5,keyword:GameTag.DEATHRATTLE),128389).Count;
         Console.WriteLine("B16 N'Zoth bucket=" + count);
     }
+    private static void Unpinned_YshaarjInfiniteNeighbors()
+    {
+        var g = CthunRulesProof.Fixture(); var p = g.Player1;
+        var left = (Minion)Play(g,p,"TIME_024");
+        End(g); End(g);
+        var god = Summon(p,"BE_784");
+        var right = (Minion)Generic.Copy(p,p.Hero,left,Zone.PLAY);
+        new SwapAttackHealthTask(EntityType.TARGET,"EX1_059e").Process(g,p,p.Hero,right);
+        Core2026Proof.Check(god.GetAdjacentMinions().SequenceEqual(new[] { left, right }) &&
+            left.AttackDamage == int.MaxValue && right.AttackDamage > 0 && left.Health > 0 && right.Health == int.MaxValue,
+            "Murozond and its swapped copy exceed both adjacent stat limits");
+        B16OldGodProof.Use(g,god,"BE_784t3");
+        var might = god.AppliedEnchantments.Single(e => e.Card.Id == "BE_784t2e");
+        Core2026Proof.Check(might.ScriptTag1 == int.MaxValue && might.ScriptTag2 == int.MaxValue &&
+            god.AttackDamage == int.MaxValue && god.Health == int.MaxValue, "Might caps both gains in one enchantment");
+        god.Silence();
+        Core2026Proof.Check(god.AppliedEnchantments?.Contains(might) != true &&
+            god.AttackDamage == god.Card.ATK && god.Health == god.Card.Health, "Silence removes saturated Might");
+    }
+
     private static void Unpinned_Yshaarj(Game g, Controller p, string id) {
         // Twenty-one Mana paid on minions; the Old God's own nine reaches thirty.
         foreach(string prior in new[] { "CS2_222","CS2_222","CS2_200","CS2_168" }) { Play(g,p,prior); StandardSetsProof.ParkBoard(p); }
