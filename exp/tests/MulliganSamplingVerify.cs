@@ -182,7 +182,26 @@ internal static partial class TurnValueExperiment
                     var policy = new AutoStoneSeatPolicy(probe, seed, player.PlayerId, ours ? paladin : other,
                         0, 0, default, null, 0, draws);
                     var task = (ChooseTask)policy.Choose(game, legal, recordPolicy: true);
-                    Check(probe.Pool.SequenceEqual(expected), $"Wrong mulligan pool for {player.PlayerId}, seed {seed}.");
+                    var request = new AdvisorRequest
+                    {
+                        Type = "mulligan", HasCoin = player != game.FirstPlayer, DeckCode = ours ? paladinCode : otherCode,
+                        OpponentClass = player.Opponent.BaseClass.ToString(),
+                        Offered = player.HandZone.Where(c => c.Card.Id != coin).Select(c => new LiveMulliganCardDto
+                            { EntityId = c.Id, CardId = c.Card.Id, Cost = c.Card.Cost }).ToArray()
+                    };
+                    var advisor = new MulliganProbe();
+                    var submitted = ours ? paladin : other;
+                    AutoAdvisorMulligan(request, submitted, advisor, 4);
+                    Check(probe.Pool.SequenceEqual(expected) && advisor.Pool.SequenceEqual(expected),
+                        $"Seat {player.PlayerId}, seed {seed}: worker {probe.Pool.Count}, advisor {advisor.Pool.Count}, expected {expected.Length}.");
+                    foreach (var sample in advisor.Samples) CheckDeck(sample, expected, expected.Length - 4);
+                    request.DeckCode = null;
+                    request.DeckName = submitted.Label;
+                    AutoAdvisorMulligan(request, submitted, advisor, 4);
+                    Check(advisor.Pool.SequenceEqual(expected), "Named deck differs from submitted code.");
+                    request.DeckName = "unknown";
+                    AutoAdvisorMulligan(request, submitted, advisor, 4);
+                    Check(advisor.Pool.SequenceEqual(ours ? main : ordinary), "Fallback deck disclosed an unconfirmed selection.");
                     int dealt = player == game.FirstPlayer ? 3 : 4;
                     foreach (var sample in probe.Samples) CheckDeck(sample, expected, expected.Length - 4);
                     if (ours)
