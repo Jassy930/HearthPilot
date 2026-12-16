@@ -5,6 +5,7 @@ using SabberStoneCore.Enums;
 using SabberStoneCore.Model;
 using SabberStoneCore.Model.Entities;
 using SabberStoneCore.Tasks.PlayerTasks;
+using SabberStoneCore.Tasks.SimpleTasks;
 
 internal static partial class TurnValueExperiment
 {
@@ -17,6 +18,7 @@ internal static partial class TurnValueExperiment
         FairTurnStartGear();
         FairHiddenShuffle();
         FairHandBinding();
+        FairNestedDiscard();
         VerifyHandConditions();
         FairMapBinding();
         VerifyBoundActions();
@@ -375,6 +377,62 @@ internal static partial class TurnValueExperiment
         var recorded = trace.Steps.Last();
         Require(recorded.OppHandIds.Length == before + 2 && recorded.State.Tokens.All(t => t.CardId != binding),
             "Opponent hand labels must stay separate from policy inputs.");
+    }
+
+    private static void FairNestedDiscard()
+    {
+        foreach (bool composite in new[] { false, true })
+        {
+            var game = FairFixture(CardClass.HUNTER, ["CS2_182", "CS2_182", "CS2_182", "CS2_182", "CATA_136", "CS2_182"]);
+            var p = game.CurrentPlayer;
+            p.BaseMana = 10;
+            var imp = Add(p, "JAIL_398", Zone.HAND);
+            var body = Add(p, "TLC_603", Zone.HAND);
+            var maluk = Cards.FromId("TIME_042");
+            var source = Entity.FromCard(p, composite
+                ? Card.CreateZombeastCard(maluk, Cards.FromId("CS2_172"), modifyTags: true, eventReward: true)
+                : maluk, zone: p.HandZone);
+            var trace = FairTrace(game);
+            FairMove(game, trace, t => t is PlayCardTask && t.Source == body);
+            Require(p.HandZone.Last().Card.Id == "CATA_136", "Platysaur must draw the last card of the discard batch.");
+
+            // JAIL_398 的伤害击杀 TLC_603，亡语先弃掉抽到的牌，随后才记录 JAIL_398 本身。
+            var before = p.HandZone.Select(c => c.Id).ToArray();
+            var expected = before.Where(id => id != source.Id && id != imp.Id).Append(imp.Id).ToArray();
+            bool Play(PlayerTask t) => t is PlayCardTask && t.Source == source;
+            var move = BotAction.From(Legal(game, trace.Steps.Count).First(Play));
+            var root = SrbFair(game, 1, 37, trace.Ledger(1));
+            var branch = root.ApplyLegal(move);
+            var consumed = SrbFair(game, 1, 37, trace.Ledger(1)).ApplyConsumable(move, true);
+            FairMove(game, trace, Play);
+            foreach (var result in new[] { game, branch.FingerprintGame, consumed.FingerprintGame })
+            {
+                var owner = result.Player1;
+                Require(owner.DiscardedEntities.SequenceEqual(expected) &&
+                    expected.All(id => result.IdEntityDic[id].Zone == owner.GraveyardZone) &&
+                    result.IdEntityDic[body.Id].Zone == owner.GraveyardZone &&
+                    owner.Hero.Damage == 3 && owner.Opponent.Hero.Damage == 3,
+                    $"{source.Card.Id}: nested discard or Impfernal damage resolved incorrectly.");
+                Require(owner.HandZone.Count == 1 && owner.HandZone[0].Card.Id == "TIME_042t" &&
+                    owner.HandZone[0][GameTag.DISPLAYED_CREATOR] == source.Id,
+                    $"{source.Card.Id}: expected exactly one Banana from the played entity.");
+            }
+            var parent = root.FingerprintGame.Player1;
+            Require(parent.DiscardedEntities.Count == 0 && parent.Hero.Damage == 0 &&
+                parent.HandZone.Select(c => c.Id).SequenceEqual(before) && parent.BoardZone.Single().Id == body.Id,
+                "A nested discard mutated the search root.");
+
+            if (composite) continue;
+            var copy = root.FingerprintGame.CloneExact();
+            var hand = copy.Player1.HandZone;
+            var drawn = hand.Last();
+            var tail = hand[0];
+            var stack = new TaskStack { Playables = new[] { copy.IdEntityDic[imp.Id], drawn, tail } };
+            new DiscardTask(EntityType.STACK).Process(copy, copy.Player1, copy.IdEntityDic[source.Id], null, stack);
+            Require(copy.Player1.DiscardedEntities.SequenceEqual(new[] { drawn.Id, imp.Id, tail.Id }) &&
+                hand.Count == before.Length - 3 && copy.IdEntityDic[source.Id].Zone == hand,
+                "A selected discard batch must skip the departed card and continue with its remaining targets.");
+        }
     }
 
     private static void FairMapBinding()

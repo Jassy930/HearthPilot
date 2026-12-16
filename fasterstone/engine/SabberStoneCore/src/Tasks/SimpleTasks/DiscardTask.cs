@@ -31,7 +31,12 @@ namespace SabberStoneCore.Tasks.SimpleTasks
 			in TaskStack stack = null)
 		{
 			foreach (IPlayable p in IncludeTask.GetEntities(Type, in controller, source, target, stack?.Playables))
+			{
+				// A previous discard can resolve a Deathrattle that removes a later card in this batch.
+				if ((Type == EntityType.HAND || Type == EntityType.STACK) && p.Zone != controller.HandZone)
+					continue;
 				Generic.DiscardBlock.Invoke(controller, p);
+			}
 			return TaskState.COMPLETE;
 		}
 	}
