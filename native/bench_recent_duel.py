@@ -43,6 +43,21 @@ def control(port, command):
     return json.loads(answer[1:])
 
 
+def model_info(path):
+    with ZipFile(path) as z:
+        name, = [n for n in z.namelist() if n.endswith("/extra/vocab.json")]
+        meta = json.loads(z.read(name))
+        mode = z.read(name.removesuffix("vocab.json") + "preprocess").split()[1]
+    return meta, mode
+
+
+def deck_preparation(meta, compact):
+    pair = meta["action_head"], meta["public_history"]
+    require(pair == ("query", "recent") or (compact and pair == ("flat", "public_counts")),
+            "候选动作头或公开历史模式不符")
+    return "flat_v1 " + pair[1]
+
+
 def snapshot(run, phase):
     require(phase in PHASES, "未知轮次")
     info = fields(run)
@@ -50,17 +65,15 @@ def snapshot(run, phase):
     for role in ROLES:
         port = info[role + "_port"]
         if phase == "warm":
-            with ZipFile(info[role]) as z:
-                name, = [n for n in z.namelist() if n.endswith("/extra/vocab.json")]
-                meta = json.loads(z.read(name))
-                require(meta == control(port, "vocab"), f"{role} 词表或服务元数据不符")
-                mode = z.read(name.removesuffix("vocab.json") + "preprocess").split()[1]
+            meta, mode = model_info(info[role])
+            require(meta == control(port, "vocab"), f"{role} 词表或服务元数据不符")
             public = role == "candidate"
             require(meta["static_weights"] and meta["mask_hand_age"] and (
-                mode == b"deck_v2" and meta["history_mode"] == "public" and meta["use_deck_context"]
-                and meta["action_head"] == "query" and meta["public_history"] == "recent" if public else
+                mode == b"deck_v2" and meta["history_mode"] == "public" and meta["use_deck_context"] if public else
                 mode == b"none_v2" and meta["history_mode"] == "none" and not meta.get("use_deck_context")
             ), f"{role} 导出包模式不符")
+            if public:
+                deck_preparation(meta, "HEARTHPILOT_COMPACT_DECK_CACHE" in info)
         data[role] = control(port, "stats")
     with (run / f"{phase}.stats").open("x") as output:
         json.dump(data, output)
@@ -233,6 +246,7 @@ def run(args):
     pool = Path("native/hsguru-37.2.2-20261214.tsv").resolve(strict=True)
     compact = args.compact_decks
     require(not compact or set(args.order) <= {"A", "B"}, "存储对照只支持 A/B，禁止叠加其他实验")
+    preparation = deck_preparation(model_info(q)[0], compact)
     budget = args.turn_budget_ms or 0
     mode = "scheduled" if budget else "posthoc"
     limit = ["--turn-budget-ms", str(budget)] if budget else []
@@ -269,7 +283,7 @@ def run(args):
                         first=str(args.first), seeds=str(args.seeds), workers=str(args.workers), shards=str(args.shards),
                         search_mode="gumbel", rollout_k="16", lethal_k="64", lethal_ms="0", mull_draws="4",
                         plan_reuse="1", mulligan_only="0", HEARTHPILOT_DECK_PREP=prep, HEARTHPILOT_DECK_GRAPHS="0",
-                        AUTOSTONE_BENCH_CLIENT_CACHE="1", candidate_preparation="off" if arm == "C" else "flat_v1 recent",
+                        AUTOSTONE_BENCH_CLIENT_CACHE="1", candidate_preparation="off" if arm == "C" else preparation,
                         baseline_preparation="off" if arm == "C" else "unsupported")
         if compact:
             expected["HEARTHPILOT_COMPACT_DECK_CACHE"] = env["HEARTHPILOT_COMPACT_DECK_CACHE"]
