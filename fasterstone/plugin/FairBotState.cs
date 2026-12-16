@@ -1330,7 +1330,8 @@ public sealed class FairBotState
         var choices = copyChooser.Choice?.Choices;
         var visibleChoices = !exact && choices != null ? FairChoiceOrder.For(copyChooser) ?? choices : choices;
         var offered = new HashSet<int>();
-        if (copyChooser.Choice?.SourceId > 0) offered.Add(copyChooser.Choice.SourceId);
+        int choiceSource = copyChooser.Choice?.SourceId ?? 0;
+        if (choiceSource > 0) offered.Add(choiceSource);
         if (choices != null)
         {
             foreach (int id in visibleChoices)
@@ -1423,6 +1424,7 @@ public sealed class FairBotState
             finally { if (choices != null) copyChooser.Choice.Choices = choices; }
         }
 #else
+        const int choiceSource = 0;
         var offered = new HashSet<int>();
         if (options != null && (options.TrackOwnDeck || options.MaterializeOwnDeckTriggers))
             throw new NotSupportedException("Own-deck knowledge requires the source engine history API.");
@@ -1623,8 +1625,10 @@ public sealed class FairBotState
                 if (actor == null) continue;
                 if (privateActors.Contains(actor.Id) && actor.ChooseOnePlayables != null)
                     foreach (var branch in actor.ChooseOnePlayables.Where(branch => branch != null)) privateActors.Add(branch.Id);
+                // 创建者洗回后会单独清除链接，本座打出并正在等待选择的来源仍须结算。
                 if ((actor.Zone?.Type == EngineZone.SETASIDE || actor[GameTag.ZONE] == (int)EngineZone.REMOVEDFROMGAME)
-                    && (privateActors.Contains(actor[GameTag.CREATOR]) || privateActors.Contains(actor[GameTag.PARENT_CARD])))
+                    && (privateActors.Contains(actor[GameTag.PARENT_CARD]) || privateActors.Contains(actor[GameTag.CREATOR])
+                        && !(id == choiceSource && actor.Controller.PlayerId == owner)))
                     privateActors.Add(actor.Id);
             }
         } while (privateCount != privateActors.Count);

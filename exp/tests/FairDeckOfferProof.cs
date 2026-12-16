@@ -15,6 +15,54 @@ internal static partial class TurnValueExperiment
             Require(Copy(seat, 7).SequenceEqual(Copy(seat, 9)), "A private deck gift changed the opponent's search.");
             PutOnTop(seat, "CAP_403");
             PutOnTop(seat, "TLC_521");
+            GeneratedSpell(seat);
+        }
+
+        static void GeneratedSpell(int seat)
+        {
+            var game = FairFixture(CardClass.DRUID,
+                [.. Enumerable.Repeat("CS2_012", 27), "BE_014", "END_006", "EDR_844"], seed: 41);
+            var trace = FairTrace(game);
+            if (seat == 2) FairMove(game, trace, t => t is EndTurnTask);
+            var owner = game.CurrentPlayer;
+            var enemy = owner.Opponent;
+            owner.BaseMana = 5;
+            game.SetRandomSeed(773);
+            var creator = Add(owner, "CATA_614", Zone.HAND);
+            FairMove(game, trace, t => t.Source == creator);
+            var spell = owner.Choice.Choices.Select(id => game.IdEntityDic[id]).Single(c => c.Card.Id == "CAP_403");
+            FairMove(game, trace, t => t is ChooseTask c && c.Choices.Contains(spell.Id));
+            FairMove(game, trace, t => t is EndTurnTask);
+            enemy.BaseMana = 10;
+            var typhoon = Add(enemy, "EDR_232", Zone.HAND);
+            game.SetRandomSeed(2);
+            FairMove(game, trace, t => t.Source == typhoon);
+            FairMove(game, trace, t => t is EndTurnTask);
+            Require(creator.Zone == enemy.DeckZone, "Typhoon must shuffle the spell's creator into the opposing deck.");
+            game.SetRandomSeed(41);
+            FairMove(game, trace, t => t.Source == spell);
+            var legal = Legal(game, 0);
+            Require(legal.Count == 3 && owner.Choice.SourceId == spell.Id && spell[GameTag.CREATOR] == creator.Id,
+                "Expected a pending spell from an earlier offer.");
+            var saved = game.SaveSnapshot();
+            var root = GumbelTemplate(game, seat, trace).Instantiate(41);
+            var view = root.FingerprintGame;
+            var pending = view.IdEntityDic[spell.Id];
+            Require(root.CanExpand && pending.Card.Id == "CAP_403" && pending[GameTag.CREATOR] == 0 &&
+                pending[GameTag.DISPLAYED_CREATOR] == 0 && view.CurrentOpponent.DeckZone.Count(c => c is not Unknown) == 3 &&
+                view.CurrentOpponent.DeckZone.All(c => c is Unknown || c.Card.Id != creator.Card.Id),
+                "The visible spell lost its identity or retained a link to the hidden creator.");
+            foreach (ChooseTask pick in legal)
+            {
+                var after = root.Apply(BotAction.From(pick)).FingerprintGame;
+                Require(after.CurrentPlayer.Choice == null && after.CurrentOpponent.DeckZone.TopCard.Card.Id ==
+                    game.IdEntityDic[pick.Choices.Single()].Card.Id, "A displayed minion could not be put on top.");
+            }
+            var restored = Game.LoadSnapshot(saved);
+            var replay = trace.ForkReplay();
+            RecordChoiceSearch(restored, replay, Legal(restored, 0), []);
+            Require(saved.SequenceEqual(game.SaveSnapshot()) && replay.GumbelFailures(seat, 0) == null,
+                "Projecting the pending spell changed the live game or rejected a branch.");
         }
 
         static List<string> Copy(int seat, int seed)
