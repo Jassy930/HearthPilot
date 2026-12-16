@@ -201,7 +201,8 @@ namespace SabberStoneCore.Model.Events
                     var choice = controller.Choice;
                     bool ordered = EffectFrameRecipes.Resolve(frame.RecipeKey)[frame.NextStep - 1]
                         is SelectEntityThenContinueTask selector && selector.Spec != null;
-                    ResumeEffect(game, ordered && controller[Actions.AutoPlayRules.Active] == 0
+                    // 自动选择只续接自己的效果。外层攻击的待选由攻击结算收尾时打开。
+                    ResumeEffectCore(game, ordered && controller[Actions.AutoPlayRules.Active] == 0
                         ? choice.Choices[0] : choice.Choices.Choose(game.Random));
                 }
             }
@@ -214,6 +215,12 @@ namespace SabberStoneCore.Model.Events
         }
 
         internal void ResumeEffect(Game game, int selected)
+        {
+            ResumeEffectCore(game, selected);
+            Actions.AfterAttackRules.Flush(game);
+        }
+
+        private void ResumeEffectCore(Game game, int selected)
         {
             var frame = SuspendedEffect ?? throw new InvalidOperationException("No suspended effect.");
             game.Facts.AdmitDefinition(game.IdEntityDic[selected].Card);
@@ -242,7 +249,6 @@ namespace SabberStoneCore.Model.Events
             Actions.AutoPlayRules.DrainDiscover(game.ControllerById(frame.ControllerId));
             // Nested frames share the root's source; a parked Outcast play also owns the work it queued.
             Actions.OutcastRules.AfterResume(game, frame.SourceId);
-            Actions.AfterAttackRules.Flush(game);
         }
 
         internal void CancelSuspendedEffect(Game game)
