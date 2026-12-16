@@ -1,4 +1,5 @@
 """仅用合成日志检查两轮实战的成本口径。"""
+from collections import Counter
 from contextlib import redirect_stdout
 import csv
 import io
@@ -9,6 +10,8 @@ import unittest
 from unittest.mock import patch
 
 from duel_costs import main, percentiles, resources, summarize
+from deck_pool import Deck, read_plan
+from duel_report import analyze, records
 
 
 TIME = """\
@@ -43,7 +46,11 @@ class DuelCosts(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.folder = Path(temp.name) / "a.b"
         self.folder.mkdir()
-        self.enterContext(patch("deck_pool.decode_deck", side_effect=lambda code: code))
+
+        def deck(code):
+            return Deck(2, "MAGE", Counter(code), Counter(), Counter())
+
+        self.enterContext(patch("deck_pool.decode_deck", side_effect=deck))
         plan = dict(First=71, Pairs=[[0, 1], [1, 0]], Decks=[dict(Label=x, Code=x) for x in "ab"])
         (self.folder / "plan.json").write_text(json.dumps(plan))
         self.launch = dict(engine="engine", policy_server="svc", candidate="student", baseline="teacher",
@@ -79,6 +86,14 @@ class DuelCosts(unittest.TestCase):
     def save_launch(self):
         with (self.folder / "duel-run.tsv").open("w", newline="") as f:
             csv.writer(f, dialect="excel-tab").writerows(self.launch.items())
+
+    def save_report(self, budget=500):
+        decks = {}
+        plan = read_plan(self.folder / "plan.json", decks)
+        report = analyze(plan, {1: ("a", "b")}, decks, records(self.folder.glob("primary-*.jsonl")),
+                         records(self.folder.glob("opponent-*.jsonl")), budget)
+        (self.folder / "report.json").write_text(json.dumps(report))
+        return report
 
     def test_costs(self):
         self.folder.with_name("a.b.time").write_text(TIME)
@@ -142,26 +157,99 @@ class DuelCosts(unittest.TestCase):
         self.assertEqual([v for k, v in row.items() if "_decision_max_" in k], [""] * 14)
 
     def test_report(self):
-        half = self.native["primary"]
-        clock = dict(mode="posthoc", ms=500,
-                     candidate=dict(decisions=24, avg_decision_ms=7 / 3, turns=24, search_stops=0,
-                                    p50_ms=4, p95_ms=500, p99_ms=500),
-                     baseline=dict(decisions=8, avg_decision_ms=70, turns=16, search_stops=0,
-                                   p50_ms=70, p95_ms=700, p99_ms=700))
-        report = dict(total=dict(seeds=2, **self.native["combined"]), round=dict(candidate=half, baseline=half),
-                      turn_budget=clock, errors=0)
+        report = self.save_report()
+        clock = report["turn_budget"]
+        self.assertEqual(clock["mode"], "posthoc")
+        self.assertEqual(clock["baseline"]["first_timeouts"], 8)
+        self.assertEqual(clock["total"]["wins"], 8)
+        self.assertNotIn("gumbel_fallbacks", report["timing"]["candidate"])
         path = self.folder / "report.json"
-        path.write_text(json.dumps(report))
         row = summarize(self.folder)
         self.assertEqual(row["search"], "fixed")
         self.assertTrue(row["report_checked"])
         self.assertIsNone(row["games_h"])
         self.assertIsNone(row["decisions_per_second"])
         self.assertEqual(json.loads(path.read_text()), report)
+        with patch.dict(clock["baseline"]):
+            del clock["baseline"]["first_timeouts"]
+            path.write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, "首次超时"):
+                summarize(self.folder)
         clock["candidate"]["p99_ms"] = 4
         path.write_text(json.dumps(report))
         with self.assertRaisesRegex(ValueError, "计时"):
             summarize(self.folder)
+
+    def test_fallback_format_and_legacy_reports(self):
+        path = self.folder / "report.json"
+        report = self.save_report(None)
+        legacy = summarize(self.folder)
+        report["timing"]["candidate"].update(gumbel_fallbacks=0, gumbel_fallbacks_with_stop=0)
+        path.write_text(json.dumps(report))
+        with self.assertRaisesRegex(ValueError, "回退字段"):
+            summarize(self.folder)
+        self.save_report(None)
+        for part in self.folder.glob("*.jsonl"):
+            games = [g | {"GumbelFallbacks": []} for g in records([part])]
+            part.write_text("".join(json.dumps(g) + "\n" for g in games))
+        with self.assertRaisesRegex(ValueError, "回退字段"):
+            summarize(self.folder)
+        report = self.save_report(None)
+        self.assertEqual(list(summarize(self.folder).items()), list(legacy.items()))
+        del report["timing"]["baseline"]["gumbel_fallbacks_with_stop"]
+        path.write_text(json.dumps(report))
+        with self.assertRaisesRegex(ValueError, "回退字段"):
+            summarize(self.folder)
+        path.unlink()
+        self.assertFalse(summarize(self.folder)["report_checked"])
+        part = self.folder / "opponent-1.jsonl"
+        games = list(records([part]))
+        del games[0]["GumbelFallbacks"]
+        part.write_text("".join(json.dumps(g) + "\n" for g in games))
+        with self.assertRaisesRegex(ValueError, "混用"):
+            summarize(self.folder)
+
+    def test_scheduled_first_timeout_rewind_and_fallbacks(self):
+        self.launch["duel_turn_ms"] = 500
+        self.save_launch()
+        for part in self.folder.glob("*.jsonl"):
+            games = list(records([part]))
+            for game in games:
+                game.update(ScheduledTurnMs=500, GumbelFallbacks=[])
+                for action in game["DecisionTimes"]:
+                    action.update(LegalCount=2, LegalIndex=0)
+            if part.name == "opponent-0.jsonl":
+                # 交换轮。第一局候选座 2 先超，对方随后也超。两边都有回退，仅候选同时停搜。
+                a, b = games
+                t = a["DecisionTimes"]
+                t[1]["Ms"] = 1
+                t[2].update(Ms=300, StoppedForTime=True)
+                t[3].update(Ms=201, StoppedForTime=True)
+                t[4]["Ms"] = 700
+                a["GumbelFallbacks"] = [2, 4]
+                # 第二局 T1 → T2 重来 → T1。两次 499 毫秒分开计时，恰好 500 的换牌也未超时。
+                t = b["DecisionTimes"]
+                t[1]["Ms"] = 1
+                t[2]["Ms"] = 499
+                t[3]["Turn"] = 2
+                t[4].update(Seat=1, Turn=1, Ms=499)
+                t[5].update(Seat=2, Turn=2)
+            part.write_text("".join(json.dumps(g) + "\n" for g in games))
+        report = self.save_report()
+        clock = report["turn_budget"]
+        self.assertEqual((clock["candidate"]["first_timeouts"], clock["baseline"]["first_timeouts"]), (1, 6))
+        self.assertEqual(clock["total"]["wins"], 7)
+        self.assertEqual(len(report["turn_rewinds"]), 1)
+        self.assertTrue(summarize(self.folder)["report_checked"])
+        detail = clock["candidate"]["search_stop_timing"]
+        for section, key, value in [
+                (clock["candidate"], "first_timeouts", 0), (detail["by_seat"]["2"], "first_timeouts", 0),
+                (clock["total"], "wins", 6), (report["timing"]["candidate"], "gumbel_fallbacks", 2),
+                (report["timing"]["baseline"], "gumbel_fallbacks_with_stop", 1)]:
+            with self.subTest(key=key), patch.dict(section, {key: value}):
+                (self.folder / "report.json").write_text(json.dumps(report))
+                with self.assertRaisesRegex(ValueError, "首次超时|gumbel_fallbacks"):
+                    summarize(self.folder)
 
     def test_empty_play_side(self):
         for part in self.folder.glob("*.jsonl"):
