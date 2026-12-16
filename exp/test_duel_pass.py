@@ -7,7 +7,7 @@ import json
 import pytest
 
 import deck_pool
-from duel_pass import run
+from duel_pass import first_difference, run
 from duel_report import records
 
 
@@ -105,10 +105,39 @@ def test_flips_match_roles_and_keep_rejections_separate(duel):
     assert a["candidate"]["other"]["LethalBoostHits"] == 1
     assert a["candidate"]["other"]["flagged_ends"] == 1
     assert a["reference"]["gumbel_rejection"] is None
+    assert a["first_difference"] is None
     assert a["candidate"]["gumbel_rejection"]["worlds"] == 2
     assert b["candidate"]["gumbel_rejection"] == dict(worlds=0, actions=0)
     reverse = run(cur, ref, training, flips=True)["flips"]
     assert reverse == [dict(r, reference=r["candidate"], candidate=r["reference"]) for r in (a, b)]
+
+
+def test_first_choice_uses_both_seats_and_keeps_mulligans(duel):
+    for side, folder in enumerate(duel[:2]):
+        for path in folder.glob("*.jsonl"):
+            rows = list(records([path]))
+            for row in rows:
+                for t in row["DecisionTimes"]:
+                    t.update(LegalCount=3, LegalIndex=0)
+                row["DecisionTimes"][2 if path.name.startswith("opponent") else 0]["LegalIndex"] = side
+                row["DecisionTimes"][-1]["LegalIndex"] = 2 * side
+            path.write_text("\n".join(map(json.dumps, rows)))
+    a, b = run(*duel, flips=True)["flips"]
+    assert a["first_difference"] == dict(kind="choice", step=2, turn=1, actor="holder",
+                                          legal_count=3, reference=0, candidate=1)
+    assert b["first_difference"] == dict(kind="choice", step=0, turn=0, actor="other",
+                                          legal_count=3, reference=0, candidate=1)
+    assert run(duel[1], duel[0], duel[2], flips=True)["flips"][0]["first_difference"] == (
+        a["first_difference"] | dict(reference=1, candidate=0))
+
+
+def test_changed_context_is_not_a_choice():
+    start = [(1, 0, 8, 4)]
+    for changed in ((2, 0, 8, 3), (1, 1, 8, 3), (1, 0, 4, 3)):
+        assert first_difference(start, [changed], 1) == dict(kind="context", step=0)
+    assert first_difference(start, start * 2, 1) == dict(kind="length", step=1)
+    assert first_difference(start, start, 1) == dict(kind="identical", step=1)
+    assert first_difference(start, [], 1) is None
 
 
 def test_flips_reject_partial_logs_or_invalid_counters(duel):

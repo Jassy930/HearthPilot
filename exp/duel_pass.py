@@ -81,6 +81,20 @@ def inspect(folder, plan, train, decks, initiative):
     return dict(wins=w, draws=d, losses=len(games) - w - d, **sides), games, flagged
 
 
+def first_difference(left, right, holder):
+    # 同一下标只能证明记录的选择相同。局面和具体动作另由原引擎复放核对。
+    if not left or not right:
+        return None
+    for i, (a, b) in enumerate(zip(left, right)):
+        if a[:3] != b[:3]:
+            return dict(kind="context", step=i)
+        if a[3] != b[3]:
+            seat, turn, count, index = a
+            return dict(kind="choice", step=i, turn=turn, actor="holder" if seat == holder else "other",
+                        legal_count=count, reference=index, candidate=b[3])
+    return dict(kind="identical" if len(left) == len(right) else "length", step=min(len(left), len(right)))
+
+
 def flip_samples(reference, candidate, plan, before, after, initiative):
     # 同一模型持牌方向、同一首副牌座位才可配对。平局不归入胜负逆转。
     cases = {}
@@ -96,6 +110,7 @@ def flip_samples(reference, candidate, plan, before, after, initiative):
     if not cases:
         return []
 
+    choices = {}
     for side, folder, results in (("reference", reference, before), ("candidate", candidate, after)):
         failures = None
         if any(folder.glob("primary-*.log")) or any(folder.glob("opponent-*.log")):
@@ -109,6 +124,12 @@ def flip_samples(reference, candidate, plan, before, after, initiative):
                 if key not in cases:
                     continue
                 case = cases[key]
+                actions = [(t["Seat"], t["Turn"], t["LegalCount"], t["LegalIndex"])
+                           for t in row["DecisionTimes"] if "LegalIndex" in t]
+                if side == "reference":
+                    choices[key] = actions
+                else:
+                    case["first_difference"] = first_difference(choices.pop(key), actions, case["holder_seat"])
                 rejection = None
                 if failures is not None:
                     rejection = failures.get((prefix, row["Seed"], row["Seat"]), dict(worlds=0, actions=0))
@@ -164,5 +185,5 @@ if __name__ == "__main__":
     parser.add_argument("reference", type=Path)
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--training", type=Path, nargs="+", required=True, help="采集排表，用于核对种子不重叠")
-    parser.add_argument("--flips", action="store_true", help="列出同局胜负逆转和双方可核实的计数，缺失字段未知")
+    parser.add_argument("--flips", action="store_true", help="列出胜负逆转、首个动作下标分歧与计数，缺失字段未知")
     print(json.dumps(run(**vars(parser.parse_args())), allow_nan=False, indent=2))
