@@ -742,6 +742,25 @@ class DuelReportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Mixed"):
             self.run_report()
 
+    def test_rewind_restarts_the_actors_clock_only_on_a_turn_change(self):
+        for row in self.primary + self.swapped:
+            row.update(Steps=3, OpponentSteps=1, DecisionTimes=[
+                dict(Seat=actor, Turn=turn, Ms=ms, LegalCount=2, LegalIndex=0)
+                for actor, turn, ms in [(1, 0, 1), (2, 0, 1), (row["Seat"], 1, 6),
+                                        (row["Seat"], 2, 1), (row["Seat"], 1, 6), (3 - row["Seat"], 2, 2)]])
+        report = analyze(self.plan, self.train, self.decks, self.primary, self.swapped, 10)
+        self.assertEqual(report["turn_budget"]["total"], report["total"])
+        self.assertEqual(len(report["turn_rewinds"]), 8)
+        self.assertEqual(report["turn_rewinds"][4], dict(seed=1, seat=1, candidate=2, decision_index=3, restored_turn=1))
+        for side in ("candidate", "baseline"):
+            clock = report["turn_budget"][side]
+            self.assertEqual((clock["first_timeouts"], clock["turns"], clock["p99_ms"]), (0, 24, 6))
+        times = self.primary[0]["DecisionTimes"]
+        for i, change in [(3, dict(LegalCount=3)), (3, dict(LegalIndex=1)), (3, dict(Seat=2)),
+                          (4, dict(Turn=0)), (2, dict(Turn=2))]:
+            with patch.dict(times[i], change), self.assertRaisesRegex(ValueError, "Invalid decision time"):
+                self.run_report()
+
     def test_clock_rejects_legacy_incomplete_or_invalid_timing(self):
         for budget in (0, float("nan"), 10):
             with self.assertRaises(ValueError):

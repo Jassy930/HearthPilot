@@ -70,7 +70,17 @@ class Cell:
                     winrate=rate, ci95=ci)
 
 
-def timed_result(record, candidate, budget, turns, decisions):
+def rewind_transition(times, i):
+    # 重来可以撤销一次换回合。旧记录没有动作名，只接受同座 T → T+1 选重来 → T。
+    if i < 2:
+        return False
+    before, answer, after = times[i - 2:i + 1]
+    return (before["Turn"] == after["Turn"] == answer["Turn"] - 1 and after["Turn"] > 0
+            and before.get("Seat") == answer.get("Seat") == after.get("Seat") in (1, 2)
+            and answer.get("LegalCount") == 2 and answer.get("LegalIndex") == 0)
+
+
+def timed_result(record, candidate, budget, turns, decisions, rewinds=None):
     # 同回合内的多次选择共用时限。换牌记作第 0 回合，双方各有自己的钟。
     times = record.get("DecisionTimes")
     if not times:
@@ -79,7 +89,8 @@ def timed_result(record, candidate, budget, turns, decisions):
     elapsed, pending_stops = Counter(), Counter()
     timeout = previous = 0
     steps = [0, 0, 0]
-    for sample in times:
+    last_turn, period = [0, 0, 0], [0, 0, 0]
+    for i, sample in enumerate(times):
         if ("LegalIndex" in sample) != replay or ("LegalCount" in sample) != replay:
             raise ValueError("Incomplete duel action trace")
         if replay and (type(sample["LegalIndex"]) is not int or type(sample["LegalCount"]) is not int
@@ -87,9 +98,15 @@ def timed_result(record, candidate, budget, turns, decisions):
             raise ValueError("Invalid duel action index")
         seat, turn, ms = sample["Seat"], sample["Turn"], sample["Ms"]
         if (type(seat) is not int or seat not in (1, 2) or type(turn) is not int
-                or not previous <= turn <= record["Turns"] or type(ms) not in (float, int)
+                or not 0 <= turn <= record["Turns"] or type(ms) not in (float, int)
                 or not math.isfinite(ms) or ms < 0):
             raise ValueError("Invalid decision time")
+        if turn < previous:
+            if not rewind_transition(times, i):
+                raise ValueError("Invalid decision time")
+            if rewinds is not None:
+                rewinds.append(dict(seed=record["Seed"], seat=record["Seat"], candidate=candidate,
+                                    decision_index=i - 1, restored_turn=turn))
         previous = turn
         stopped = sample.get("StoppedForTime", False)
         if type(stopped) is not bool or (stopped and (not turn or not record.get("ScheduledTurnMs"))):
@@ -102,9 +119,14 @@ def timed_result(record, candidate, budget, turns, decisions):
             cost["count"] += 1
             cost["stopped"] += stopped
             cost["ms"] += ms
-        before = elapsed[seat, turn]
+        # 与 AutoStoneWorker 的 timedTurn 一致，回到同号回合时本座的计时重新开始。
+        if turn != last_turn[seat]:
+            last_turn[seat] = turn
+            period[seat] += 1
+        clock = seat, period[seat]
+        before = elapsed[clock]
         after = before + ms
-        elapsed[seat, turn] = after
+        elapsed[clock] = after
         if stopped:
             # 只知道整次决策的区间，跨线时无法定位内部停搜检查发生在时限哪侧。
             if before > budget:
@@ -119,11 +141,11 @@ def timed_result(record, candidate, budget, turns, decisions):
             elif after > budget:
                 cost[seat, "at_first_timeout"] += 1
             else:
-                pending_stops[seat, turn] += 1
+                pending_stops[clock] += 1
         if not timeout and after > budget:
             timeout = seat
             cost[seat, "first_timeouts"] += 1
-            if (seat, turn) in pending_stops:
+            if clock in pending_stops:
                 cost[seat, "first_timeouts_with_prior_stop"] += 1
     primary = record["Seat"]
     if steps[primary] != record["Steps"] or (1, 0) not in elapsed or (2, 0) not in elapsed:
@@ -257,6 +279,7 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_se
     scheduled = timing_fields = None
     timed, timeouts, turns, decisions = Cell(), Counter(), defaultdict(list), defaultdict(Counter)
     timed_cells = defaultdict(Cell)
+    rewinds = []
     for swapped, (role, rows) in enumerate((("candidate", primary), ("baseline", opponent))):
         seen = set()
         ms = steps = 0
@@ -301,7 +324,7 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_se
             if swapped:
                 a, b, candidate = b, a, 3 - seat
             if turn_budget_ms is not None or any(timing_fields):
-                late = timed_result(record, candidate, turn_budget_ms or math.inf, turns, decisions)
+                late = timed_result(record, candidate, turn_budget_ms or math.inf, turns, decisions, rewinds)
             if "MulliganTrial" in record:
                 trial = record["MulliganTrial"]
                 cards, kept = trial["Cards"], trial["Kept"]
@@ -353,6 +376,8 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_se
         costs[role] = dict(decisions=steps, avg_decision_ms=ms / steps if steps else None)
 
     tables = {}
+    if rewinds:
+        tables["turn_rewinds"] = rewinds
     if hands:
         if len(hands) != total.games:
             raise ValueError("Mixed full and mulligan-only duels")
