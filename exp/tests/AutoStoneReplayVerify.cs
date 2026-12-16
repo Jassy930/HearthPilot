@@ -105,8 +105,10 @@ internal static partial class TurnValueExperiment
             trace.MissedFreeDamageSeat1 != item.MissedFreeDamageSeat1 || trace.MissedFreeDamageSeat2 != item.MissedFreeDamageSeat2)
             throw new InvalidDataException($"Duel {item.Seed}/{item.Seat} result mismatch.");
         var rows = tracker.OnGameFinished(item.Winner, item.Turns).ToArray();
-        if (rows.Any(t => t.TelemetryErrorCount != 0))
-            throw new InvalidDataException($"Duel {item.Seed}/{item.Seat} incomplete turn analysis.");
+        var failed = rows.FirstOrDefault(t => t.TelemetryErrorCount != 0);
+        if (failed != null)
+            throw new InvalidDataException($"Duel {item.Seed}/{item.Seat} incomplete turn analysis at turn " +
+                $"{failed.Turn}, actor {failed.ActorSeat}: {failed.TelemetryError}");
         return rows;
     }
 
