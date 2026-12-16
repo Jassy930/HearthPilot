@@ -54,12 +54,14 @@ class Call:
             return size
 
         self.widths = [0] * 6
+        self.dense_offsets = []
         actions = []
         for i in range(n):
             start = skip(16) if tag & 128 else 0
             if tag & 128:
                 pos += 32 * 4
             dense = pos
+            self.dense_offsets.append(dense)
             pos += 128 * 4
             # wire.h 的计数对、实体字段、事件及动作。这里只取尺寸和定位根请求所需的公开字段。
             deck, played, tokens, events = skip(8), skip(8), skip(4 + 2 + 44*4 + 6*5), skip(37)
@@ -313,26 +315,29 @@ def ports(links):
     return [f"{k}=gpu:127.0.0.1:{port}/0" for k, port in zip(("model", "opp_model"), links, strict=True)]
 
 
-def start(stack, directory, endpoints, plan, first, cache, workers=1, *, target=False):
+def start(stack, directory, endpoints, plan, first, cache, workers=1, *, target=False, engine=None, population=None):
     log = stack.enter_context((directory / "primary-0.log").open("xb")) if target else subprocess.DEVNULL
     out = directory / "primary-0.jsonl" if target else os.devnull
-    cmd = [ENGINE.resolve(), "autostone-duel", *(f"{k}={v}" for k, v in SEARCH.items()), *ports(endpoints),
+    cmd = [(engine or ENGINE).resolve(), "autostone-duel", *(f"{k}={v}" for k, v in SEARCH.items()), *ports(endpoints),
            f"matchups={plan}", f"first={first}", "seeds=1", f"workers={workers}", f"out={out}"]
+    if population is not None:
+        cmd.append(f"population={population}")
     env = os.environ | dict(CUDA_VISIBLE_DEVICES="", AUTOSTONE_BENCH_CLIENT_CACHE=str(int(cache)), OMP_NUM_THREADS="1")
     child = stack.enter_context(subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=env))
     stack.callback(child.kill)
     return child
 
 
-def play(stack, directory, plan, first, cache, exchange, background=()):
+def play(stack, directory, plan, first, cache, exchange, background=(), *, engine=None, population=None):
     listeners, clients = {}, {}
     for role in ROLES:
         listen = stack.enter_context(socket.socket())
         listen.bind(("127.0.0.1", 0))
         listen.listen()
         listeners[listen] = role
-    target = start(stack, directory, [s.getsockname()[1] for s in listeners], plan, first, cache, target=True)
-    others = [start(stack, directory, endpoints, plan, first+i, cache)
+    target = start(stack, directory, [s.getsockname()[1] for s in listeners], plan, first, cache,
+                   target=True, engine=engine, population=population)
+    others = [start(stack, directory, endpoints, plan, first+i, cache, engine=engine, population=population)
               for i, endpoints in enumerate(background, 1)]
     while clients or target.poll() is None:
         ready = select.select([*listeners, *clients], [], [], 120 if clients else .2)[0]
@@ -358,6 +363,28 @@ def play(stack, directory, plan, first, cache, exchange, background=()):
         s.startswith("GUMBEL_REJECT ") for s in lines), "首片屏蔽缺失或模拟拒绝")
     require(cache == any(s.startswith("AutoStone bench client cache") for s in lines), "缓存开关未生效")
     return client_counts(directory, "primary", 1)[0] if cache else None
+
+
+def capture(directory, plan, first, cache, servers, background=(), *, engine=None, population=None):
+    recorded = 0
+    # 转发已经会改变请求到达顺序，压缩和解析都留到对局结束。
+    with TemporaryFile(dir=directory) as stream, ExitStack() as stack:
+        def forward(role, req):
+            nonlocal recorded
+            payload = packet(req)
+            reply = servers[role][2](SimpleNamespace(payload=payload))
+            require(reply and not reply[0], "服务未成功返回")
+            stream.writelines((bytes([ROLES.index(role)]), payload, packet(reply)))
+            recorded += 1
+            return reply
+
+        client = play(stack, directory, plan, first, cache, forward, background,
+                      engine=engine, population=population)
+        raw_bytes = stream.tell()
+        stream.seek(0)
+        with gzip.open(directory / "rpc.gz", "xb", compresslevel=1) as compressed:
+            shutil.copyfileobj(stream, compressed, 1 << 20)
+    return dict(frames=recorded, raw_bytes=raw_bytes, client=client)
 
 
 def record(source, out, cache, probe):
@@ -388,23 +415,7 @@ def record(source, out, cache, probe):
         for pair in (endpoints, endpoints[::-1]):
             require(start(stack, out, pair, warm, first-1, cache, 2).wait(timeout=120) == 0, "预热失败")
         before = {k: control(port, "stats") for k, (_, port, _) in servers.items()}
-        recorded = 0
-        # 转发已经会改变请求到达顺序，压缩和解析都留到对局结束。
-        with TemporaryFile(dir=out) as stream:
-            def forward(role, req):
-                nonlocal recorded
-                payload = packet(req)
-                reply = servers[role][2](SimpleNamespace(payload=payload))
-                require(reply and not reply[0], "服务未成功返回")
-                stream.writelines((bytes([ROLES.index(role)]), payload, packet(reply)))
-                recorded += 1
-                return reply
-
-            client = play(stack, out, plan, first, cache, forward, [endpoints]*(count-1))
-            raw_bytes = stream.tell()
-            stream.seek(0)
-            with gzip.open(out / "rpc.gz", "xb", compresslevel=1) as compressed:
-                shutil.copyfileobj(stream, compressed, 1 << 20)
+        captured = capture(out, plan, first, cache, servers, [endpoints]*(count-1))
         service = {}
         for k, (_, port, _) in servers.items():
             end = control(port, "stats")
@@ -415,16 +426,15 @@ def record(source, out, cache, probe):
             steps = zip_longest(g["DecisionTimes"], h["DecisionTimes"])
             vs_source[g["Seat"]] = dict(first=next((i for i, (u, v) in enumerate(steps) if u != v), None),
                                         winners=[g["Winner"], h["Winner"]], same_summary=g == h)
-        result = dict(identity=identity, shards=count, frames=recorded, raw_bytes=raw_bytes, cache=cache,
-                      client=client, service=service, vs_source=vs_source)
+        result = dict(identity=identity, shards=count, **captured, cache=cache, service=service, vs_source=vs_source)
         hits, rows, tested = set(), 0, []
-        for key, call in anchored(out, pair, recorded):
+        for key, call in anchored(out, pair, captured["frames"]):
             if call.role == "baseline" and call.op == 3:
                 rows += len(call.scores)
             if probe and list(key) == probe and call.op not in hits:
                 tested.append(shape(call, servers[call.role][2]))
                 hits.add(call.op)
-        require(not cache or rows == client["server_rows"], "R12a 分支送服行数不符")
+        require(not cache or rows == captured["client"]["server_rows"], "R12a 分支送服行数不符")
         result.update(probe=probe, shapes=tested)
         with (out / "trace.json").open("x") as f:
             json.dump(result, f)
