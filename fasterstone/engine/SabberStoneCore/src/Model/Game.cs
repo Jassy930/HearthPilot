@@ -1615,8 +1615,12 @@ namespace SabberStoneCore.Model
 				PowerHistory.Add(PowerHistoryBuilder.BlockStart(BlockType.TRIGGER, CurrentPlayer.Id, "", 0, 0, effectIndex: -1)); // turn start effect
 
 			//CurrentPlayer.NumCardsToDraw = 1;
-			if (!Actions.DrawReplacementRules.TryReplaceNormalDraw(CurrentPlayer))
-                using(Facts.TurnStartDraw()) Generic.Draw(CurrentPlayer);
+            if (!Actions.DrawReplacementRules.TryReplaceNormalDraw(CurrentPlayer))
+            {
+                using (Facts.TurnStartDraw()) Generic.Draw(CurrentPlayer);
+                // 抽到即施放的效果还能触发额外抽牌，须在回合首抽记录关闭后、开放操作前结算。
+                if (TaskQueue.HasWorkToDrain) ProcessTasks();
+            }
 
 			if (EmitPowerHistory)
 				PowerHistory.Add(PowerHistoryBuilder.BlockEnd());

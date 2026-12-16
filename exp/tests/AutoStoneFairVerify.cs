@@ -13,6 +13,7 @@ internal static partial class TurnValueExperiment
         FairMulligan();
         FairRitualCounters();
         FairStartOfGame();
+        FairTurnStartGear();
         FairHiddenShuffle();
         FairHandBinding();
         VerifyHandConditions();
@@ -238,6 +239,29 @@ internal static partial class TurnValueExperiment
         string control = State("CS2_182");
         Require(control == State("JAIL_800") && control == State("JAIL_384"),
             "An ineffective opponent trigger changed the state outside the raw log.");
+    }
+
+    private static void FairTurnStartGear()
+    {
+        foreach (int seat in new[] { 1, 2 })
+        foreach (int gears in new[] { 1, 2 })
+        {
+            var game = FairFixture(CardClass.WARRIOR);
+            var trace = FairTrace(game);
+            if (seat == 1) FairMove(game, trace, t => t is EndTurnTask);
+            var p = Seat(game, seat);
+            Add(p, "BE_600", Zone.PLAY);
+            for (int i = 0; i < gears; i++)
+                Entity.FromCard(p, Cards.FromId("JAIL_386t"), zone: p.DeckZone);
+            int deck = p.DeckZone.Count, hand = p.HandZone.Count;
+            FairMove(game, trace, t => t is EndTurnTask);
+            Require(game.CurrentPlayer == p && game.Step == Step.MAIN_ACTION && p.Hero.Armor == 2 * gears &&
+                p.DeckZone.Count == deck - 1 - 2 * gears && p.HandZone.Count == hand + 1 + gears,
+                $"Gear and Animator draws must settle before seat {seat} acts ({gears} Gears).");
+            var copy = Seat(SrbFair(game, seat, 37, trace.Ledger(seat)).FingerprintGame, seat);
+            Require(copy.HandZone.Count == p.HandZone.Count && copy.DeckZone.Count == p.DeckZone.Count,
+                "Turn-start draws changed when projecting the acting player's search world.");
+        }
     }
 
     private static void FairHiddenShuffle()
