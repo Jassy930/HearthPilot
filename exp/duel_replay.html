@@ -19,34 +19,43 @@ button:disabled{opacity:.45;cursor:default}button:not(:disabled):hover,select:ho
 button#play{background:var(--ink);color:var(--paper)}nav{justify-content:center;gap:7px}
 input{display:block;width:100%;margin:10px 0;min-height:28px;accent-color:var(--a);cursor:pointer}
 article{margin-top:16px;padding:clamp(14px,3vw,25px);background:var(--surface);border-radius:16px;overflow-wrap:anywhere}
-#versus{display:grid;grid-template-columns:repeat(2,1fr);gap:20px}
-#versus section{min-width:0}#versus section:first-child{color:var(--a)}#versus section:last-child{color:var(--b)}
+.versus{display:grid;grid-template-columns:repeat(2,1fr);gap:20px}
+.versus section{min-width:0}.versus section:first-child{color:var(--a)}.versus section:last-child{color:var(--b)}
+.paired{max-width:1350px}.paired #frames{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.paired article{padding:clamp(12px,2vw,22px)}.caption{font-weight:650;color:var(--acting);margin-bottom:14px}
+.different{border-left:3px solid var(--a);padding-left:12px}
 .hp{font-weight:650;font-size:26px}.label{font-size:14px;color:var(--sub)}
 .rule{border-top:1px solid var(--rule);padding-top:14px;margin-top:14px}
 .pieces{display:flex;gap:5px;flex-wrap:wrap;margin-top:5px}
 .pieces span{padding:4px 8px;font-size:14px;color:var(--ink);background:var(--paper);border-radius:6px}
-#focus{color:var(--acting)}ol{padding:0;list-style:none;counter-reset:idx;margin:10px 0 3px}
+.focus{color:var(--acting)}ol{padding:0;list-style:none;counter-reset:idx;margin:10px 0 3px}
 li{counter-increment:idx;display:flex;gap:10px;padding:5px 0}
 li:before{content:counter(idx,decimal-leading-zero);color:var(--acting);font-size:14px;font-weight:600}
 summary{cursor:pointer;color:var(--sub);font-size:14px}
-#raw{white-space:pre-wrap;font:13px/1.5 monospace}#outcome{font-weight:600;text-align:center;margin-top:12px}
+.raw{white-space:pre-wrap;font:13px/1.5 monospace}.outcome{font-weight:600;text-align:center;margin-top:12px}
 footer{margin:18px 0}#at{font-weight:600}
-@media(max-width:500px){#versus{grid-template-columns:1fr;gap:12px}button{padding:5px 10px}#versus h2{font-size:17px}}
+@media(max-width:860px){.paired #frames{display:block}}
+@media(max-width:500px){.versus{grid-template-columns:1fr;gap:12px}button{padding:5px 10px}.versus h2{font-size:17px}}
 </style>
 <main>
   <header><div><small>HearthPilot　/　C++ 模型对战 · 开发演示</small><h1>同一组牌，交换座位</h1></div>
     <select id="game" aria-label="选择对局"></select></header>
   <div class="row"><label id="at" for="seek"></label><span id="active"></span></div>
   <input type="range" id="seek" min="0" value="0">
-  <nav aria-label="控制回放"><button id="prev">上一回合</button><button id="play">播放</button><button id="next">下一回合</button></nav>
+  <nav aria-label="控制回放"><button id="prev">上一回合</button><button id="play">播放</button><button id="next">下一回合</button>
+    <button id="split" hidden>首个行动分歧</button></nav>
+  <div id="frames">
   <article>
-    <div id="versus"></div>
-    <div class="rule"><div class="row"><h2 id="focus"></h2><span id="mana"></span></div><div id="hand" class="pieces"></div></div>
+    <p id="caption" class="caption" hidden></p>
+    <div id="versus" class="versus"></div>
+    <div class="rule"><div class="row"><h2 id="focus" class="focus"></h2><span id="mana"></span></div><div id="hand" class="pieces"></div></div>
     <div class="rule"><h2>实际行动顺序</h2><ol id="moves"></ol>
-      <details><summary>核对原始动作</summary><div id="raw"></div></details>
+      <p id="end" class="note"></p>
+      <details><summary>核对原始动作</summary><div id="raw" class="raw"></div></details>
     </div>
-    <p id="outcome" aria-live="polite"></p>
+    <p id="outcome" class="outcome" aria-live="polite"></p>
   </article>
+  </div>
   <footer>每回合展示首次决策时的血量加护甲、场面和行动方手牌。站位从 0 开始，随行动更新。换牌阶段未记录。终局时显示胜负。<br><span id="meta"></span></footer>
 </main>
 <script>
@@ -79,18 +88,27 @@ function action(s){
     .replaceAll(" at pos "," 站位 ").replaceAll("pos ","位置 ").replaceAll("Taunt","嘲讽").replaceAll(" DS"," 圣盾")
   return (verbs[verb]||"")+(data.names[body]||body)
 }
-let timer
-function draw(){
-  const g=data.matches[$("game").selectedIndex], i=$("seek").valueAsNumber, t=g.turns[i]
-  const last=i===g.turns.length-1
-  $("at").textContent="第 "+(i+1)+" / "+g.turns.length+" 回合"
-  $("active").textContent=data.models[t.actor]+" 行动"
-  $("prev").disabled=i===0
-  $("next").disabled=last
-  document.querySelector("article").style.setProperty("--acting",t.actor?"var(--b)":"var(--a)")
-  $("versus").replaceChildren(...data.models.map((name,j)=>{
+const series=[data]
+if(data.comparison){
+  series.push(data.comparison)
+  document.querySelector("main").className="paired"
+  document.querySelector("h1").textContent="同一组牌，两种打法"
+  const second=document.querySelector("article").cloneNode(true)
+  for(const node of second.querySelectorAll("[id]"))node.id="other-"+node.id
+  $("frames").append(second)
+  $("split").hidden=false
+}
+let timer,games
+function frame(run,index,i){
+  const part=id=>$(index?"other-"+id:id)
+  const g=games[index], pos=Math.min(i,g.turns.length-1), t=g.turns[pos]
+  const caption=part("caption")
+  caption.closest("article").style.setProperty("--acting",t.actor?"var(--b)":"var(--a)")
+  caption.hidden=series.length===1
+  caption.textContent="第 "+(pos+1)+" 回合　·　"+(pos<i?"本局已结束":run.models[t.actor]+" 行动")
+  part("versus").replaceChildren(...run.models.map((name,j)=>{
     const side=Number(j!==t.actor), section=document.createElement("section")
-    section.append(element("h2",name),element("div",data.decks[j],"label"),element("span",t.hp[side],"hp"),
+    section.append(element("h2",name),element("div",run.decks[j],"label"),element("span",t.hp[side],"hp"),
       element("span"," 血甲合计　"+(side?t.count:t.hand.length)+" 张手牌","label"))
     const board=element("div","","pieces")
     for(const s of t.board[side]) board.append(element("span",piece(s)))
@@ -98,24 +116,57 @@ function draw(){
     section.append(board)
     return section
   }))
-  $("focus").textContent=data.models[t.actor]+" · 手牌"
-  $("mana").textContent="可用法力 "+t.mana
-  $("hand").replaceChildren(...t.hand.map(c=>element("span",piece(c))))
-  $("moves").replaceChildren(...t.actions.map(a=>element("li",action(a))))
-  if(!t.actions.length) $("moves").append(element("li","回合结算时结束，无主动操作"))
-  $("raw").textContent=t.actions.join("\n")
-  $("outcome").textContent=last?(g.winner===null?"和局":data.models[g.winner]+" 获胜"):""
+  part("focus").textContent=run.models[t.actor]+" · 手牌"
+  part("mana").textContent="可用法力 "+t.mana
+  part("hand").replaceChildren(...t.hand.map(c=>element("span",piece(c))))
+  part("moves").replaceChildren(...t.actions.map(a=>element("li",action(a))))
+  if(!t.actions.length) part("moves").append(element("li","回合结算时结束，无主动操作"))
+  part("end").textContent=t.end?"点结束回合前　行动方 "+t.end[0]+" 血甲　对方 "+t.end[1]+" 血甲":""
+  part("raw").textContent=t.actions.join("\n")
+  part("outcome").textContent=t.terminal?(g.winner===null?"和局":run.models[g.winner]+" 获胜"):""
+}
+function sameStart(a,b){
+  return a&&b&&["actor","mana","hp","board","hand","count"].every(k=>JSON.stringify(a[k])===JSON.stringify(b[k]))
+}
+function draw(){
+  const i=$("seek").valueAsNumber,last=i===Number($("seek").max)
+  $("at").textContent="第 "+(i+1)+" / "+(Number($("seek").max)+1)+" 回合"
+  $("prev").disabled=i===0
+  $("next").disabled=last
+  series.forEach((run,j)=>frame(run,j,i))
+  const [a,b]=games.map(g=>g.turns[i])
+  if(!data.comparison)$("active").textContent=data.models[a.actor]+" 行动"
+  else if(!a||!b)$("active").textContent="一局已结束，保留最后一回合"
+  else if(!sameStart(a,b))$("active").textContent="回合初展示信息不同，请分别看后续"
+  else{
+    const n=Math.max(a.actions.length,b.actions.length)
+    let k=0
+    while(k<n&&a.actions[k]===b.actions[k])k++
+    $("active").textContent="回合初展示信息相同，"+(k===n?"行动记录相同":"第 "+(k+1)+" 步不同")
+    if(k<n)for(const item of document.querySelectorAll("ol"))item.children[k]?.classList.add("different")
+  }
   if(last) stop()
 }
 function stop(){ clearInterval(timer);timer=null;$("play").textContent="播放" }
 function jump(i){$("seek").value=i;draw()}
 function select(){
   stop()
-  $("seek").max=data.matches[$("game").selectedIndex].turns.length-1
+  games=series.map(run=>run.matches[$("game").selectedIndex])
+  $("seek").max=Math.max(...games.map(g=>g.turns.length))-1
+  if(data.comparison){
+    const split=games[0].turns.findIndex((a,i)=>{
+      const b=games[1].turns[i]
+      return sameStart(a,b)&&JSON.stringify(a.actions)!==JSON.stringify(b.actions)
+    })
+    $("split").disabled=split<0
+    $("split").onclick=()=>{stop();jump(split)}
+    $("split").textContent=split<0?"未找到可比的分歧":"首个可比分歧 · 第 "+(split+1)+" 回合"
+  }
   jump(0)
 }
-data.matches.forEach((g,i)=>$("game").add(new Option("第 "+(i+1)+" 局　"+data.models[g.turns[0].actor]+" 先手",i)))
+data.matches.forEach((g,i)=>$("game").add(new Option("第 "+(i+1)+" 局　"+(data.comparison&&!g.turns[0].actor?"候选":data.models[g.turns[0].actor])+" 先手",i)))
 $("meta").textContent="开发排表种子 "+data.seed+"　·　仅作打法复盘，不计入天梯或独立胜率。"
+if(data.comparison)$("meta").textContent+=" 对比仅核对行动方、法力、血甲、场面、行动方手牌和对方手牌数。其他状态可能不同，不能用终局判定单步优劣。"
 $("game").onchange=select
 $("seek").oninput=()=>{stop();draw()}
 $("prev").onclick=()=>{stop();jump($("seek").valueAsNumber-1)}
@@ -128,7 +179,7 @@ $("play").onclick=()=>{
 }
 document.addEventListener("visibilitychange",()=>{if(document.hidden)stop()})
 const start=/^#g([12])-t([1-9]\d*)$/.exec(location.hash)
-const linked=start && Number(start[2])<=data.matches[Number(start[1])-1].turns.length
+const linked=start && series.some(run=>Number(start[2])<=run.matches[Number(start[1])-1].turns.length)
 if(linked) $("game").selectedIndex=Number(start[1])-1
 select()
 if(linked) jump(Number(start[2])-1)

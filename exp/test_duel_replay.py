@@ -1,6 +1,6 @@
 import unittest
 
-from duel_replay import render, replay
+from duel_replay import compare_replays, render, replay
 
 
 class ReplayTest(unittest.TestCase):
@@ -23,6 +23,18 @@ class ReplayTest(unittest.TestCase):
         self.assertNotIn("X</script>", page)
         self.assertNotIn("/*REPLAY*/null", page)
         self.assertIn("GAME_005", page)
+
+    def test_paired_views_require_same_matchup_and_include_both_hands(self):
+        a = replay(self.games, self.turns, 4, "8k", "R")
+        b = replay(self.games, [t | dict(StartOwnHandCardIds=["CORE_UNG_809"]) for t in self.turns], 4, "50k", "R")
+        page = render(compare_replays(a, b))
+        self.assertIn("火羽精灵", page)
+        self.assertNotIn("not-for-view", page)
+        self.assertNotIn('"end":', page)
+        for change in (dict(seed=3), dict(decks=["B", "A"]), dict(models=["50k", "X"]),
+                       dict(models=["8k", "R"]), dict(matches=b["matches"][::-1])):
+            with self.assertRaises(ValueError):
+                compare_replays(a, b | change)
 
     def test_missing_duplicate_or_mismatched_evidence(self):
         for games, turns in ((self.games[:1], self.turns), (self.games, self.turns[1:]),

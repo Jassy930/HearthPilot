@@ -47,6 +47,10 @@ def replay(games, turns, seed, candidate, baseline):
                                board=[t["StartOwnBoard"], t["StartOppBoard"]],
                                hand=t["StartOwnHandCardIds"], count=t["StartOppHandCount"],
                                actions=t["Actions"], terminal=t["EndedByTerminal"]))
+        # 原生遥测在点结束回合前抓取，终局时会清空 End。
+        if (not t["EndedByTerminal"] and t["Actions"][-1] == "End Turn"
+                and "EndOwnEffHp" in t and "EndOppEffHp" in t):
+            rows[seat][-1]["end"] = [t["EndOwnEffHp"], t["EndOppEffHp"]]
     matches = []
     for seat, g in sorted(by_seat.items()):
         seq = rows[seat]
@@ -59,6 +63,15 @@ def replay(games, turns, seed, candidate, baseline):
                 decks=[by_seat[1]["Primary"], by_seat[1]["Opponent"]], matches=matches)
 
 
+def compare_replays(data, other):
+    if (data["seed"] != other["seed"] or data["decks"] != other["decks"]
+            or data["models"][1] != other["models"][1] or data["models"][0] == other["models"][0]
+            or any(a["turns"][0]["actor"] != b["turns"][0]["actor"]
+                   for a, b in zip(data["matches"], other["matches"]))):
+        raise ValueError("需要同种子、相同持牌方向、对手和先手的两份不同候选记录")
+    return dict(data, comparison=other)
+
+
 def render(data):
     root = Path(__file__).resolve().parents[1]
     names = json.loads((root / "client/card_names_zh.json").read_text(encoding="utf-8"))
@@ -68,7 +81,7 @@ def render(data):
         if c["id"] in names and c.get("name"):
             labels[c["name"]] = names[c["id"]]
     ids = set()
-    for game in data["matches"]:
+    for game in data["matches"] + data.get("comparison", {}).get("matches", []):
         for t in game["turns"]:
             ids.update(t["hand"])
             ids.update(x.split()[0] for army in t["board"] for x in army)
@@ -87,9 +100,15 @@ def main():
     parser.add_argument("--seed", required=True, type=int)
     parser.add_argument("--candidate", required=True)
     parser.add_argument("--baseline", required=True)
+    parser.add_argument("--compare", nargs=3, metavar=("NAME", "GAMES", "TURNS"),
+                        help="对照同排表、同一对手下另一候选的两局原始动作")
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
     data = replay(read(args.games), read(args.turns), args.seed, args.candidate, args.baseline)
+    if args.compare:
+        name, games, turns = args.compare
+        other = replay(read(Path(games)), read(Path(turns)), args.seed, name, args.baseline)
+        data = compare_replays(data, other)
     html = render(data)
     with args.out.open("x", encoding="utf-8") as f:
         f.write(html)
