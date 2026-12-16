@@ -3417,7 +3417,7 @@ def offline_resume_settings(args, pairs):
                  *(prior for _, prior in pairs)):
         if path is not None:
             files.append(file_stamp(path))
-    output_options = ("out", "resume", "save_every", "validation_workers", "skip_epoch_copies")
+    output_options = ("out", "resume", "save_every", "max_updates", "validation_workers", "skip_epoch_copies")
     options = {k: v for k, v in vars(args).items() if k not in output_options}
     if args.bc_aux_weight:
         options["exclude_eval_from_bc"] = 10
@@ -3544,6 +3544,7 @@ def train_exit_offline(args):
     epoch_args.update_epochs = 1
     resume = args.out / "resume.pt"
     save_every = args.save_every
+    remaining = getattr(args, "max_updates", None)
     cuda = torch.device(args.device).type == "cuda"
     if save_every or args.resume:
         settings = offline_resume_settings(args, pairs)
@@ -3587,13 +3588,18 @@ def train_exit_offline(args):
                                              kl_weight, bc_weight, rng.choice(expert) if bc_weight else None,
                                              prior_keys=[entry.prior_key for entry in entries],
                                              prior_models=prior_models))
-                if save_every and (len(updates) % save_every == 0 or len(updates) * args.batch_games >= len(ids)):
+                if remaining is not None:
+                    remaining -= 1
+                last = len(updates) * args.batch_games >= len(ids)
+                if save_every and (remaining == 0 or len(updates) % save_every == 0 or last):
                     # 末批恢复后可能只剩验证，须在这里保留训练进程的分配峰值。
                     save_checkpoint(resume, model, vocab, settings=settings, save_every=save_every,
                                     optimizer=optimizer.state_dict(), epoch=epoch, ids=ids, updates=updates,
                                     pre=pre, best=best, history=history, shuffle_rng=rng.getstate(),
                                     rng=torch.get_rng_state(), cuda_rng=torch.cuda.get_rng_state(args.device) if cuda else None,
                                     **cuda_cost(args.device, previous_peak))
+                    if remaining == 0 and not (last and epoch == args.update_epochs):
+                        return
             if not sum(u["policy_steps"] for u in updates):
                 raise RuntimeError("No eligible offline policy steps in this epoch")
             post = validate_own_games(model, init_policy, val_index, vocab, args, prior_models=prior_models)
@@ -3976,6 +3982,7 @@ def main():
             online.add_argument("--data-index", type=Path, help="Reuse a distill_data.py index with --offline-dirs or --offline-pairs.")
             add_validation_workers(online)
             online.add_argument("--save-every", type=int, default=0, help="离线 ExIt 每 N 批保存恢复点，默认关闭")
+            online.add_argument("--max-updates", type=int, help="离线 ExIt 本次最多更新次数，保存断点后暂停，保留总预算")
             online.add_argument("--skip-epoch-copies", action="store_true", default=argparse.SUPPRESS,
                                 help="单轮离线 ExIt 保留 resume.pt 和 final.pt，跳过相同权重的 epoch 和 best 副本")
             online.add_argument("--resume", action="store_true", help="从输出目录的离线 ExIt 恢复点接续训练")
@@ -4066,6 +4073,8 @@ def main():
                 parser.error("--validation-workers requires offline ExIt training and a nonnegative count")
             if args.save_every < 0:
                 parser.error("--save-every must be nonnegative")
+            if args.max_updates is not None and (args.max_updates < 1 or not (args.save_every or args.resume)):
+                parser.error("Positive --max-updates requires --save-every or --resume")
             if (args.resume or args.save_every) and (args.dry_run_target_kl or not (args.offline_dirs or args.offline_pairs)):
                 parser.error("--resume and --save-every require offline ExIt training")
             if getattr(args, "skip_epoch_copies", False):

@@ -456,9 +456,19 @@ def test_exit_skip_epoch_copies_preserves_tail_recovery_and_evaluation(tmp_path,
     for extra in ([], ["--save-every", "3", "--update-epochs", "2"]):
         with pytest.raises(SystemExit):
             run("invalid", skip, *extra)
+    for flags in (["--max-updates", "1"], ["--max-updates", "0", "--save-every", "1"]):
+        with pytest.raises(SystemExit):
+            run("invalid", *flags)
     run("full", "--save-every", "3")
-    run("light", "--save-every", "3", skip)
     full, light = tmp_path / "full", tmp_path / "light"
+    # 比较点不必落在周期保存处。原子替换滚动断点后，评估副本仍对应首批。
+    run("light", "--save-every", "3", skip, "--max-updates", "1")
+    assert {p.name for p in light.glob("*.pt")} == {"resume.pt"}
+    assert not (light / "exit-log.jsonl").read_text()
+    snapshot = tmp_path / "step-1.pt"
+    snapshot.write_bytes((light / "resume.pt").read_bytes())
+    run("light", skip, "--resume", "--max-updates", "1")
+    assert (light / "final.pt").is_file()
     assert {p.name for p in full.glob("*.pt")} == {"epoch-0001.pt", "best.pt", "final.pt", "resume.pt"}
     with pytest.raises(SystemExit):
         run("full", skip, "--resume")
@@ -487,8 +497,12 @@ def test_exit_skip_epoch_copies_preserves_tail_recovery_and_evaluation(tmp_path,
         run("split", "--save-every", "1")
     assert {p.name for p in split.glob("*.pt")} == {"resume.pt"}
     stopped = torch.load(split / "resume.pt", weights_only=True)
+    first = torch.load(snapshot, weights_only=True)
+    assert first["settings"] == stopped["settings"] and first["save_every"] == 3
+    for key in ("state_dict", "optimizer", "rng", "updates", "ids"):
+        torch.testing.assert_close(first[key], stopped[key], rtol=0, atol=0)
     options = json.loads(stopped["settings"])["options"]
-    assert len(stopped["updates"]) == 1 and "skip_epoch_copies" not in options
+    assert len(stopped["updates"]) == 1 and "skip_epoch_copies" not in options and "max_updates" not in options
     assert options.get("flat_lr_scale") == (10 if flat else None)
     assert ("flat_lr_scale" in options) == flat
     with pytest.raises(ValueError, match="Resume requires"):
