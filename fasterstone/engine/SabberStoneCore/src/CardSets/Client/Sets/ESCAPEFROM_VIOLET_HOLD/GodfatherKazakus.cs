@@ -41,9 +41,12 @@ namespace SabberStoneCore.CardSets.Client.Sets
         private static void Generate(Game g,Controller c,IEntity s,IPlayable t,TaskStack stack)
         {
             string id=stack.Playables.Last().Card.Id;
-            var trial=Entity.FromCard(c,Cards.FromId(id.Substring(0,id.Length-1)),new EntityData {
-                [GameTag.ZONE]=(int)Zone.HAND,[GameTag.CREATOR]=s.Id,[GameTag.DISPLAYED_CREATOR]=s.Id,
-                [GameTag.MODULAR_ENTITY_PART_1]=stack.Number1,[GameTag.MODULAR_ENTITY_PART_2]=stack.Number2
+            // 重放从冻结的卡牌定义重建，实体上的临时标签不会进入出牌历史。
+            var definition=Cards.FromId(id.Substring(0,id.Length-1)).Clone();
+            definition.Tags[GameTag.MODULAR_ENTITY_PART_1]=stack.Number1;
+            definition.Tags[GameTag.MODULAR_ENTITY_PART_2]=stack.Number2;
+            var trial=Entity.FromCard(c,definition,new EntityData {
+                [GameTag.ZONE]=(int)Zone.HAND,[GameTag.CREATOR]=s.Id,[GameTag.DISPLAYED_CREATOR]=s.Id
             });
             Generic.AddHandPhase(c,trial);
         }
@@ -52,7 +55,7 @@ namespace SabberStoneCore.CardSets.Client.Sets
             {
                 if(g.State==State.COMPLETE) break;
                 var component=Cards.FromAssetId(s[tag]);
-                if(!Components.Contains(component.Id)) throw new InvalidOperationException("Trial has no valid saved component.");
+                if(component == null || !Components.Contains(component.Id)) throw new InvalidOperationException("Trial has no valid saved component.");
                 component.Power.PowerTask.Process(g,c,s,null,new TaskStack());
                 g.DeathProcessingAndAuraUpdate();
             }
