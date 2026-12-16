@@ -10,6 +10,7 @@ from collections import Counter, defaultdict
 import json
 import math
 from pathlib import Path
+from statistics import mean as average, stdev
 
 from check_matchups import _check_bindings, offline_rollout_shards, read_shard
 from decision_probe_causality import check_cursors
@@ -173,11 +174,16 @@ def summarize(rows):
         sums[seed] += delta - mean
     n = len(sums)
     half = 1.96 * math.sqrt(n / (n - 1) * sum(s * s for s in sums.values())) / len(rows) if n > 1 else None
+    counts = Counter(seed for seed, *_ in rows)
+    by_seed = [mean + total / counts[seed] for seed, total in sums.items()]
+    equal = average(by_seed)
+    spread = 1.96 * stdev(by_seed) / math.sqrt(n) if n > 1 else None
     return dict(pairs=len(rows), seeds=n, continue_wins=sum(a == seat for _, seat, a, _ in rows),
                 end_wins=sum(b == seat for _, seat, _, b in rows),
                 continue_draws=sum(a == 0 for _, _, a, _ in rows), end_draws=sum(b == 0 for _, _, _, b in rows),
                 gained=diff.count(1), lost=diff.count(-1), win_rate_delta=mean,
-                ci95=None if half is None else [mean - half, mean + half])
+                ci95=None if half is None else [mean - half, mean + half],
+                equal_seed_delta=equal, equal_seed_ci95=None if n == 1 else [equal - spread, equal + spread])
 
 
 def report(cases, results, replicates):
@@ -204,6 +210,7 @@ def report(cases, results, replicates):
         received[name, i] = [tuple(result[k + s] for k in ("Winner", "Turns", "Steps")) for s in "AB"]
 
     original, reseeded = [], []
+    distinct, unique_original, unique_reseeded = {}, [], []
     for case in cases:
         name = case["CaseId"]
         if name.endswith("-same"):
@@ -215,6 +222,9 @@ def report(cases, results, replicates):
         if (expected.get(control) != same or case["ActionAType"] == "END_TURN"
                 or case["ActionBType"] != "END_TURN" or case["ActionBIdx"] != case["ExpectedChosenIdx"]):
             raise ValueError(f"Invalid same-action control or original choice at {name}")
+        # 镜像同牌表换座后可能再次提交相同的续局。原始位置照计，另报每个相同请求只取一次的结果。
+        key = tuple(sorted((k, v) for k, v in case.items() if k != "CaseId"))
+        first = distinct.setdefault(key, name)
         for i in range(replicates):
             if (control, i) not in received or (name, i) not in received:
                 errors.setdefault(name, f"Missing pair at replicate {i}")
@@ -223,12 +233,18 @@ def report(cases, results, replicates):
             a, b = received[name, i]
             if not x == y == a:
                 errors[name] = f"Same-action outcomes differ at replicate {i}"
-            (original if i == 0 else reseeded).append((case["Seed"], case["Seat"], a[0], b[0]))
+            row = case["Seed"], case["Seat"], a[0], b[0]
+            (original if i == 0 else reseeded).append(row)
+            if first == name:
+                (unique_original if i == 0 else unique_reseeded).append(row)
+            elif received.get((first, i)) != [a, b]:
+                errors[name] = f"Duplicate request outcomes differ at replicate {i}"
     if errors:
         return dict(valid=False, errors=errors)
     if len(original) * 2 != len(cases):
         raise ValueError("Incomplete same-action controls")
     return dict(valid=True, original=summarize(original), reseeded=summarize(reseeded),
+                unique_original=summarize(unique_original), unique_reseeded=summarize(unique_reseeded),
                 pooled=summarize(original + reseeded))
 
 

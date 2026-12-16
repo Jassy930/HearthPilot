@@ -96,4 +96,15 @@ def test_same_action_required_and_draws_are_not_wins():
         assert not report(cases, [dict(rows[0], **patch), *rows[1:]], 2)["valid"]
     with pytest.raises(ValueError, match="duplicate"):
         report(cases, rows + [rows[-1]], 2)
-    assert summarize([(1, 1, 1, 2), (1, 1, 1, 2), (2, 1, 2, 1)])["seeds"] == 2
+    uneven = summarize([(1, 1, 1, 2), (1, 1, 1, 2), (2, 1, 2, 1)])
+    assert uneven["seeds"] == 2 and uneven["win_rate_delta"] == pytest.approx(1 / 3)
+    assert uneven["equal_seed_delta"] == pytest.approx(0)
+    assert uneven["equal_seed_ci95"] == pytest.approx([-1.96, 1.96])
+
+    copies = [dict(c, CaseId="other-" + c["CaseId"]) for c in cases]
+    replay = [dict(r, CaseId="other-" + r["CaseId"]) for r in rows]
+    repeated = report(cases + copies, rows + replay, 2)
+    assert repeated["reseeded"]["pairs"] == 2 and repeated["unique_reseeded"] == out["reseeded"]
+    assert repeated["unique_original"] == out["original"] and out["original"]["equal_seed_ci95"] is None
+    replay[-1]["StepsB"] += 1
+    assert not report(cases + copies, rows + replay, 2)["valid"]
