@@ -1,4 +1,4 @@
-"""readquery 离线逐项诊断。只使用合成公开输入与缩宽权重。"""
+"""readquery 和 t-flat 离线逐项诊断。只使用合成公开输入与缩宽权重。"""
 
 from collections import Counter
 from copy import deepcopy
@@ -100,6 +100,52 @@ def test_paired_readouts_recover_existing_probe_without_touching_teacher_or_weig
     torch.testing.assert_close(before, student.state_dict(), rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA unavailable"))])
+@torch.no_grad()
+def test_flat_swap_only_moves_interaction_and_separates_duplicate_splitting(device):
+    flat = tiny(5, 42, action_head="flat", mask_hand_age=True)
+    base = tiny(5, 43, mask_hand_age=True)
+    base.sem_emb.copy_(flat.sem_emb)
+    spec = dict(full=(flat, VOCAB, {}), base=(base, VOCAB, {}), collector=(tiny(5, 41), VOCAB, {}))
+    probe = ModuleProbe(spec, device)
+    # 独立地从 flat 出发覆盖全部共享权重，反向构造移植参照。
+    swap = deepcopy(flat)
+    missing, extra = swap.load_state_dict(base.state_dict(), strict=False)
+    assert missing == ["pol_interaction.weight"] and not extra and not hasattr(base, "pol_interaction")
+    torch.testing.assert_close(swap.state_dict(), probe.nets["base_with_interaction"].state_dict(), atol=0, rtol=0)
+    off, base_off = deepcopy(flat), deepcopy(swap)
+    off.pol_interaction.weight.zero_()
+    base_off.pol_interaction.weight.zero_()
+    pairs = {"total": ("full", "base"), "on_base": ("base_with_interaction", "base_split")}
+    reference = DistillProbe(dict(spec, v3_split=(off, VOCAB, {}), base_split=(base_off, VOCAB, {}),
+                                  base_with_interaction=(swap, VOCAB, {})), mask_hand_age=True, device=device,
+                             references=pairs.values())
+    for g in (game(), dict(rollout(), Seed=3, Winner=1)):
+        probe.add(g)
+        reference.add(g)
+    report, expected = probe.report(), reference.report()["models"]
+    cases = report["cases"]
+    assert (report["seeds"], report["rows"], report["duplicate_rows"]) == (2, 4, 1)
+    assert cases["full"]["values"] == cases["v3_split"]["values"]
+    assert cases["base"]["values"] == cases["base_with_interaction"]["values"]
+    for name in expected:
+        for key in expected[name].keys() & {"kl", "top1", "top1_gap"}:
+            assert cases[name][key] == pytest.approx(expected[name][key])
+    for key, (name, ref) in pairs.items():
+        delta = expected[name]["delta_kl_vs_" + ref]
+        assert report["path_delta_kl"][key]["ci95"] == pytest.approx(delta["ci95"])
+    for key in ("kl", "top1_gap"):
+        part = report["path_delta_" + key]
+        assert part["total"]["mean"] == pytest.approx(cases["full"][key] - cases["base"][key])
+        assert part["total"]["mean"] == pytest.approx(sum(
+            part[k]["mean"] for k in ("backbone", "duplicate_split", "learned")))
+        assert part["on_base"]["mean"] == pytest.approx(cases["base_with_interaction"][key] - cases["base_split"][key])
+        assert part["interaction_delta"]["mean"] == pytest.approx(part["learned"]["mean"] - part["on_base"]["mean"])
+        assert part["interaction_delta"]["ci95"] is not None
+    assert cases["base_with_interaction"]["kl"] != cases["base_split"]["kl"]
+
+
 def test_ignored_metadata_is_inert_and_wrong_cursors_are_rejected():
     g, spec = game(), models()
 
@@ -145,6 +191,7 @@ def test_flips_use_legal_order_and_masked_target_is_frozen(monkeypatch):
     probe.add(game())
     case = probe.report()["cases"]["no_query"]
     assert case["flips"] == 2 and case["gained"] == case["lost"] == 1
+    assert 0 < case["top1_gap"] < .5
     assert case["flip_rate"] == dict(mean=1., ci95=None)
     assert case["values"]["opening"]["auc"] is None
     invalid = True
@@ -152,14 +199,18 @@ def test_flips_use_legal_order_and_masked_target_is_frozen(monkeypatch):
         probe.add(game())
 
 
-@pytest.mark.parametrize("center", [False, True])
-def test_cli_reconstructs_transfer_counts_duplicate_actions_and_never_decodes_held(tmp_path, monkeypatch, capsys, center):
+@pytest.mark.parametrize("mode", ["query", "center", "flat1", "flat"])
+def test_cli_reconstructs_transfer_counts_duplicate_actions_and_never_decodes_held(tmp_path, monkeypatch, capsys, mode):
     root, student, base = tmp_path / "data", tmp_path / "query", tmp_path / "base"
     root.mkdir()
     prior, held, index = tmp_path / "prior.pt", tmp_path / "held.json", tmp_path / "data.pt"
     auto.save_checkpoint(prior, tiny(5, 41), VOCAB)
-    full = initialize(prior, VOCAB, 42, True, action_head="query", public_history="recent")
-    initialize_deck_readout(full, center_main_role=center)
+    query, center = mode in ("query", "center"), mode == "center"
+    if query:
+        full = initialize(prior, VOCAB, 42, True, action_head="query", public_history="recent")
+        initialize_deck_readout(full, center_main_role=center)
+    else:
+        full = initialize(prior, VOCAB, 42, False, action_head="flat")
     old = initialize(prior, VOCAB, 42, False)
     plan = dict(First=10, Decks=[dict(Label=k, Code=c) for k, c in zip(DECKS, ("c", "bb"))],
                 Pairs=[[0, 1]] * 11)
@@ -175,12 +226,16 @@ def test_cli_reconstructs_transfer_counts_duplicate_actions_and_never_decodes_he
                 stream.write((json.dumps(row) if s == 10 else "not validation").encode() + b"\n")
     source = dict(files=data_files([root])[1], held=[20], mask_hand_age=True, eot=(True, 3), dense_dim=128)
     torch.save(dict(source=source, splits=splits), index)
-    for path, name, model in ((student, "multideck", full), (base, "base", old)):
+    for path, name, model in ((student, "multideck" if query else "base", full), (base, "base", old)):
         common = dict(seed=42, lr=3e-6, student=name, from_v3=True)
         if name == "multideck":
             common["deck_readout_init"] = True
             if center:
                 common["center_main_role"] = True
+        elif path == student:
+            common["action_head"] = "flat"
+            if mode == "flat":
+                common["branch_lr_scale"] = 10.
         settings = dict(common, epochs=1, batch_games=4, initial_weights=file_stamp(prior),
                         collector=file_stamp(prior), source=source)
         auto.save_checkpoint(path / "resume.pt", model, VOCAB, settings=settings,
@@ -190,6 +245,25 @@ def test_cli_reconstructs_transfer_counts_duplicate_actions_and_never_decodes_he
     with pytest.raises(ValueError, match="holdout"):
         main(list(map(str, args)))
     args = list(map(str, [*args, "--holdout-seeds", held]))
+    if not query:
+        with pytest.raises(ValueError, match="--base-run"):
+            main(args)
+        args += ["--base-run", str(base)]
+        main(args)
+        data = json.loads(capsys.readouterr().out)
+        assert data["branch_lr_scale"] == (10. if mode == "flat" else 1.)
+        assert "holdout" not in data and data["validation"]["games"] == 2
+        path = data["validation"]["path_delta_kl"]
+        assert path["learned"]["mean"] == path["on_base"]["mean"] == path["backbone"]["mean"] == 0.
+        assert path["total"] == path["duplicate_split"] == path["base_duplicate_split"]
+        with pytest.raises(ValueError, match="starting deck"):
+            main(args + ["--mask-main-embeddings"])
+        record = torch.load(student / "resume.pt", weights_only=True)
+        record["settings"]["no_dropout"] = True
+        torch.save(record, student / "resume.pt")
+        with pytest.raises(ValueError, match="matched"):
+            main(args)
+        return
     main(args + ["--initial-from", str(prior), "--mask-main-embeddings"])
     data = json.loads(capsys.readouterr().out)
     assert data["step"] == 0 and "holdout" not in data and data["validation"]["games"] == 2

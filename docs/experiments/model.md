@@ -2183,8 +2183,10 @@ python -m pytest -q exp/test_duel_repeats.py exp/test_duel_generalization.py exp
 以下按第六批同一 R12a 初始化与冻结采集器、相同切分、单轮 1,843 次更新和 565,824 个策略目标设计。先用 10 倍分支学习率与 flat-count 的新增投影对齐，只有该矩阵的峰值为 3e−5。若要分开检验动作头与学习率，再补 1 倍组。完整断点续跑使用原训练参数追加 `--resume`，保留原 `--init-v3`。多牌组自更新的 `--from-collector` 不适用于 t-flat。若有留出须和原训练一样传 `--holdout-seeds` 和 `--defer-holdout`。
 
 ```bash
-data=(--offline-dirs "$a" "$b" --data-index "$index" --collector "$r12a" --device cuda --mask-hand-age)
-if [[ -n ${held:-} ]]; then data+=(--holdout-seeds "$held" --defer-holdout); fi
+probe=(--offline-dirs "$a" "$b" --data-index "$index" --collector "$r12a" --device cuda)
+if [[ -n ${held:-} ]]; then probe+=(--holdout-seeds "$held"); fi
+data=("${probe[@]}" --mask-hand-age)
+if [[ -n ${held:-} ]]; then data+=(--defer-holdout); fi
 train=("${data[@]}" --student base --init-v3 "$r12a" --action-head flat --no-dropout --lr 3e-6 --bf16
        --batch-games 4 --epochs 1 --seed "${seed:-42}" --workers "${workers:-3}" --save-every 500)
 python exp/train_distill.py "${train[@]}" --branch-lr-scale 10 --out "$out/t-flat"
@@ -2192,15 +2194,21 @@ python exp/train_distill.py "${train[@]}" --out "$out/t-flat1"
 python exp/distill_curve.py --only-change action_head --run "base=$out/t-base" --run "flat1=$out/t-flat1"
 python exp/distill_curve.py --only-change branch_lr_scale --run "flat1=$out/t-flat1" --run "flat=$out/t-flat"
 python exp/distill_probe.py "${data[@]}" --all --model "base=$out/t-base/final.pt" \
-    --model "flat=$out/t-flat/final.pt" --model "flat1=$out/t-flat1/final.pt" --reference flat1 base
+    --model "flat=$out/t-flat/final.pt" --model "flat1=$out/t-flat1/final.pt" \
+    --reference flat1 base --reference flat flat1 --reference base flat
+python exp/decision_probe_modules.py "${probe[@]}" --run "$out/t-flat" --base-run "$out/t-base"
 python exp/export_native_policy.py "$out/t-flat/final.pt" "$example" "$out/t-flat-serve" \
     --expect-student base --expect-action-head flat --device cuda
 python -m pytest -q exp/test_transfer_flat.py exp/test_transfer_v4.py exp/test_decision_probe_modules.py exp/test_v4_size.py
 ```
 
-沿用 `3 none_v2`，词表保留 `history_mode=none` 并标注 `action_head=flat`。旧 t-base 可指定 `--expect-action-head v3`。原生固定输入与逐字节核对沿用主线 `ee3368c` 的方法，估值仍需发送事件以判定回合末。三种子使用上节 `distill_repeats.py`，参照和候选分别为 t-base、t-flat。`decision_probe_modules --base-run` 的主干分解仍只接受原始 V3 头，t-flat 也不能冒充原始 `--init-v3`。
+沿用 `3 none_v2`，词表保留 `history_mode=none` 并标注 `action_head=flat`。旧 t-base 可指定 `--expect-action-head v3`。原生固定输入与逐字节核对沿用主线 `ee3368c` 的方法，估值仍需发送事件以判定回合末。三种子使用上节 `distill_repeats.py`，参照和候选分别为 t-base、t-flat。t-flat 不能作为 `--base-run` 或原始 `--init-v3`。
 
-[合成回归](../../exp/test_transfer_flat.py) 使用四卡、16 维、初始化与采集器种子 41 和 43、学生种子 42，测试初值与随机态、可变合法动作和重复平分、分支学习率、两步训练中途恢复及 CPU BF16 导出重载。本次仅静态检查，主线代测，尚无 t-flat 离线或实战结果。
+第六批种子 42 已有三组末步。主线 `289ded4` 在 dt RTX 5090 的 63,851 个普通验证决策上，t-flat1 相对 t-base 的 FP32 KL 约低 .00006617。t-flat 相对 t-flat1 再低 .00013368，配对 95% 区间 [−.00017376, −.00009360]，Top1 低 .069 个百分点。上面三个 `--reference` 依次比较结构、倍率和反向总差，各自按种子配对，区间不可相加。
+
+只有 t-flat 与 t-base 两个末步时，[互换诊断](../../exp/decision_probe_modules.py) 每局跑五次公开前向，重复平分复用原分数。对 KL 和首选目标概率损失，`total = learned + duplicate_split + backbone`。其中 `learned` 衡量固定平分后交互投影在原主干的增量，`on_base` 衡量同一投影移至 t-base 的增量，`interaction_delta` 是二者逐行相减后的聚类估计。可将 `--run` 换为 t-flat1。互换不能推断倍率训练效应或实战胜率。
+
+[迁移回归](../../exp/test_transfer_flat.py) 使用四卡、16 维、初始化与采集器种子 41 和 43、学生种子 42，测试初值与随机态、可变合法动作和重复平分、分支学习率、两步训练中途恢复及 CPU BF16 导出重载。[互换回归](../../exp/test_decision_probe_modules.py) 另核对零投影、移植权重和留出隔离，本次仅静态检查，主线代测。
 
 ### 2026-12-16 · 用实际训练目录核对三层留出规模
 
