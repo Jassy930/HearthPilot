@@ -1,0 +1,7 @@
+run,role,search_stops,decisions,avg_decision_ms,gumbel_fallbacks,gumbel_fallbacks_with_stop,ended_within_budget,crossed_budget,started_over_budget,no_timeout,before_first_timeout,at_first_timeout,after_own_first_timeout,after_opponent_first_timeout,first_timeouts,first_timeouts_with_prior_stop
+scheduled-base,candidate,6838,188145,17.137285261973616,5503,5503,713,748,5377,93,361,465,4650,1269,571,273
+scheduled-base,baseline,6305,185462,17.029091329631004,5015,5015,704,693,4908,93,371,421,4252,1168,523,258
+scheduled-lexquery,candidate,36452,187707,50.10620237162152,26458,26458,5372,5517,25563,364,1937,2387,31217,547,2755,1289
+scheduled-lexquery,baseline,2738,186407,11.791379000187693,2183,2183,277,327,2134,4,49,71,567,2047,79,39
+scheduled-repeat-lexquery,candidate,34894,185912,49.73843373754763,25231,25231,5268,5300,24326,381,1948,2362,29881,322,2730,1313
+scheduled-repeat-lexquery,baseline,2561,185345,11.63983031217457,2086,2086,237,283,2041,2,50,57,564,1888,75,39
