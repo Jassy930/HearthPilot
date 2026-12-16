@@ -40,8 +40,10 @@ internal static partial class TurnValueExperiment
         var v63 = AutoV63Context.Create(search, brain);
         LiveTurnPlan plan = null;
 
+        bool postgameDeckContext = model.UsesPublicHistory;
         Write(new { status = "ready", model = label, backend = "autostone", eotEval = search.EotEval,
-            rolloutK = search.RolloutK, supportsWinrate = true, decks = decks.Select(d => d.Label).ToArray() });
+            rolloutK = search.RolloutK, supportsWinrate = !postgameDeckContext,
+            decks = decks.Select(d => d.Label).ToArray(), postgameDeckContext });
         string line;
         while ((line = Console.ReadLine()) != null)
         {
@@ -68,12 +70,14 @@ internal static partial class TurnValueExperiment
             bool choiceRequest = req.PendingChoice || type == "choose";
             if (plan != null && !KeepLivePlan(plan, req, type, choiceRequest))
                 plan = null;
-            var primary = !string.IsNullOrEmpty(req.DeckCode)
+            var confirmed = postgameDeckContext ? PostgameDeck(req, type, meta) : null;
+            var primary = confirmed ?? (!string.IsNullOrEmpty(req.DeckCode)
                 ? ImportedDeck.Parse(req.DeckName ?? "Custom", req.DeckCode, meta)
-                : deckByName.GetValueOrDefault(req.DeckName ?? "", decks[0]);
+                : deckByName.GetValueOrDefault(req.DeckName ?? "", decks[0]));
+            var startingCards = confirmed == null ? null : model.StartingCards(confirmed);
             if (type == "mulligan")
             {
-                var keeps = AutoAdvisorMulligan(req, primary, model, mullDraws);
+                var keeps = AutoAdvisorMulligan(req, primary, model, mullDraws, startingCards);
                 return new
                 {
                     ok = true, type = "mulligan",
@@ -87,7 +91,7 @@ internal static partial class TurnValueExperiment
             var enemyClass = ParseCardClass(req.EnemyHero.Class);
             var opponent = decks.FirstOrDefault(d => d.Hero.Class == enemyClass) ?? decks[0];
             if (type == "choose")
-                return AutoAdvisorChoose(req, meta, primary, opponent, brain, model.EvaluateValues, label, lethalMs, sw);
+                return AutoAdvisorChoose(req, meta, primary, opponent, brain, model.EvaluateValues, label, lethalMs, sw, startingCards);
 
             var posterior = DeckInference.Posterior(enemyClass, played, brain.ExcludedDecks)
                 .OrderByDescending(p => p.Value).Take(3)
@@ -98,6 +102,8 @@ internal static partial class TurnValueExperiment
             bool valueOnly = type is "winrate" or "evaluate";
             bool ownTurn = !valueOnly || (req.IsOwnTurn ?? (((req.Turn & 1) == 1) == req.WeWentFirst));
             var game = BuildLiveSnapshot(req, meta, warnings, out var labels, liveIds, ownTurn);
+            if (confirmed != null && warnings.Count != 0)
+                throw new InvalidDataException($"Incomplete postgame snapshot: {warnings[0]}");
             if (plan != null && !choiceRequest && (!ownTurn || warnings.Count > 0 || req.EnemySecretCount > 0 ||
                 plan.Signature != LivePlanSignature(game)))
                 plan = null;
@@ -156,7 +162,7 @@ internal static partial class TurnValueExperiment
             plan = null;
             var policy = new AutoStoneSeatPolicy(model, seed, own.PlayerId, primary, 0, lethalMs, search, trace, 0,
                 mullDraws, v63, deck?.ToDictionary(c => c.Id, c => c.Count, StringComparer.Ordinal), played,
-                req.Temporal12 is { Length: >= 12 } ? req.Temporal12 : null);
+                req.Temporal12 is { Length: >= 12 } ? req.Temporal12 : null, postgameStartingCards: startingCards);
             var (rootValue, logits) = policy.EvaluateRoot(game, own, facts, tasks, out var rootSample);
             double neuralWinProb = ScoreToProb(rootValue);
             AutoSearchResult result = null;
@@ -225,15 +231,65 @@ internal static partial class TurnValueExperiment
         }
     }
 
-    private static HashSet<int> AutoAdvisorMulligan(AdvisorRequest req, ImportedDeck primary, IAutoStoneEvaluator model, int mullDraws)
+    private static ImportedDeck PostgameDeck(AdvisorRequest req, string type, ExperimentMeta meta)
+    {
+        if (!req.PostgameDeckConfirmed || !req.PostgameHistoryComplete || req.MatchId != 0 ||
+            string.IsNullOrWhiteSpace(req.DeckCode) || req.DeckCode.StartsWith('@') ||
+            req.HistoryEvents == null || req.Temporal12 != null || type is not ("mulligan" or "advise" or "choose"))
+            throw new InvalidDataException("deck_v2 requires a sealed postgame decision with confirmed own deck code and complete history.");
+        var deck = ImportedDeck.Parse("Postgame", req.DeckCode, meta);
+        string opponent = type == "mulligan" ? req.OpponentClass : req.EnemyHero?.Class;
+        if (deck.Format != FormatType.FT_STANDARD || !Enum.TryParse<CardClass>(opponent, true, out var cls) ||
+            !LocalDecks.PlayerHeroes.Any(id => Cards.FromId(id).Class == cls))
+            throw new InvalidDataException("Postgame requires a Standard deck and known opponent class.");
+        if (type == "mulligan")
+        {
+            var pool = AutoMulliganPool(deck).ToList();
+            if (req.HistoryEvents.Length != 0 || req.OppPlayed is { Length: > 0 } ||
+                req.Offered?.Length != (req.HasCoin ? 4 : 3) ||
+                req.Offered.Any(c => c == null || c.EntityId <= 0 || !pool.Remove(c.CardId)) ||
+                req.Offered.Select(c => c.EntityId).Distinct().Count() != req.Offered.Length)
+                throw new InvalidDataException("Invalid postgame mulligan hand or opening history.");
+            return deck;
+        }
+        if (req.Turn < 1 || req.IsOwnTurn != true || req.OppPlayed == null ||
+            req.OwnHero is not { EntityId: > 0 } || req.EnemyHero is not { EntityId: > 0 } ||
+            req.OwnHero.EntityId == req.EnemyHero.EntityId ||
+            !string.Equals(req.OwnHero.Class, deck.Hero.Class.ToString(), StringComparison.OrdinalIgnoreCase) ||
+            req.OwnDeckRemaining == null || req.OwnDeckRemaining.Any(id => TryCard(id)?.Implemented != true) ||
+            req.HistoryEvents.Any(e => e == null || e.Turn < 0 || e.Turn > req.Turn ||
+                e.EventType is < 1 or > AutoCardBurnedEventType))
+            throw new InvalidDataException("Incomplete postgame state, mismatched hero or invalid history prefix.");
+        if (type == "advise" && req.PendingChoice || type == "choose" &&
+            (req.ChoiceType != "GENERAL" || req.ChoiceOptions is not { Length: >= 2 } ||
+             req.ChoiceOptions.Any(c => c == null || c.EntityId <= 0 || TryCard(c.CardId)?.Implemented != true) ||
+             req.ChoiceOptions.Select(c => c.EntityId).Distinct().Count() != req.ChoiceOptions.Length))
+            throw new InvalidDataException("Unsupported or incomplete postgame choice.");
+        // 先按本人视角去掉隐藏来源，再给职业先验和所有分支使用同一份公开出牌。
+        var log = new AutoEventLog(1);
+        log.SeedHistory(AdvisorEvents(req), req.Turn);
+        var played = log.OpponentPlays.Order(StringComparer.Ordinal).ToArray();
+        if (!played.SequenceEqual(req.OppPlayed.Select(AutoLiveCardId).Order(StringComparer.Ordinal)))
+            throw new InvalidDataException("Opponent plays differ from the public postgame prefix.");
+        req.OppPlayed = played;
+        // 本人余牌仅按多重集合导入，不能把传入的顺序当作下一张抽牌。
+        req.OwnDeckRemaining = req.OwnDeckRemaining.Order(StringComparer.Ordinal).ToArray();
+        return deck;
+    }
+
+    private static HashSet<int> AutoAdvisorMulligan(AdvisorRequest req, ImportedDeck primary, IAutoStoneEvaluator model,
+        int mullDraws, int[] startingCards = null)
     {
         var offered = req.Offered.Select(c => new MulliganCard(c.EntityId, c.CardId, c.Cost)).ToArray();
         int mullSeed = unchecked(131 * offered.Length + (req.HasCoin ? 7 : 3));
         // 默认名和未匹配时的首项都不能证明本人选过该备牌。
         var ids = !string.IsNullOrEmpty(req.DeckCode) || (req.HasExplicitDeckName && req.DeckName == primary.Label)
             ? AutoMulliganPool(primary) : primary.Main.Select(c => c.Id).ToArray();
-        return model.ChooseMulligan(offered, req.HasCoin, ids, primary.Hero.Class,
-            ParseCardClass(req.OpponentClass), mullSeed, drawsPerMask: mullDraws).ToHashSet();
+        var opponent = ParseCardClass(req.OpponentClass);
+        return (startingCards == null
+            ? model.ChooseMulligan(offered, req.HasCoin, ids, primary.Hero.Class, opponent, mullSeed, mullDraws)
+            : ((AutoStoneGpuClient)model).ChooseMulligan(offered, req.HasCoin, ids, primary.Hero.Class,
+                opponent, mullSeed, mullDraws, startingCards)).ToHashSet();
     }
 
     private sealed record LiveTurnPlan(FairBotState NextRoot, BotAction[] Actions, int MatchId, int Turn,
@@ -372,14 +428,17 @@ internal static partial class TurnValueExperiment
             string.Join(",", c.Card.Id, c[GameTag.QUEST_PROGRESS], c[GameTag.QUEST_PROGRESS_TOTAL]);
     }
 
+    private static IEnumerable<AutoEvent> AdvisorEvents(AdvisorRequest req) =>
+        req.HistoryEvents.Select(ev => ev == null ? null : new AutoEvent(
+            ev.Turn, ev.TurnStep, ev.EventType, ev.IsOwn, ev.SourceCardId, ev.TargetCardId, ev.TargetSide, ev.Delta6));
+
     private static void SeedAdvisorHistory(AutoMatchTrace trace, int ownPlayerId, AdvisorRequest req,
         int? currentTurn = null)
     {
         if (req.HistoryEvents == null) return;
         int turn = currentTurn ?? Math.Max(1, req.Turn);
         var ownLog = trace.Log(ownPlayerId);
-        ownLog.SeedHistory(req.HistoryEvents.Select(ev => ev == null ? null : new AutoEvent(
-            ev.Turn, ev.TurnStep, ev.EventType, ev.IsOwn, ev.SourceCardId, ev.TargetCardId, ev.TargetSide, ev.Delta6)), turn);
+        ownLog.SeedHistory(AdvisorEvents(req), turn);
         var otherLog = trace.Log(3 - ownPlayerId);
         otherLog.SeedHistory(ownLog.FromOtherSeat(), turn);
     }
@@ -389,20 +448,25 @@ internal static partial class TurnValueExperiment
 
     private static object AutoAdvisorChoose(AdvisorRequest req, ExperimentMeta meta, ImportedDeck primary,
         ImportedDeck opponent, BrainOptions brain, Func<AutoState[], AutoEvent[][], float[]> evaluateValues,
-        string label, int lethalMs, Stopwatch sw)
+        string label, int lethalMs, Stopwatch sw, int[] startingCards = null)
     {
         var options = req.ChoiceOptions ?? [];
         if (options.Length == 0) return new { ok = true, type = "choose", options = Array.Empty<object>() };
         bool darkGift = string.Equals(req.ChoiceSource, "EDR_102t", StringComparison.OrdinalIgnoreCase);
         bool archaedas = string.Equals(req.ChoiceSource, "BE_055", StringComparison.OrdinalIgnoreCase);
+        if (startingCards != null && archaedas)
+            throw new InvalidDataException("Archaedas probes have no confirmed remaining deck.");
         bool isTargetChoice = string.Equals(req.ChoiceType, "TARGET", StringComparison.OrdinalIgnoreCase);
         var played = req.OppPlayed ?? [];
         var lethal = new bool[options.Length];
         var playable = new bool[options.Length];
         var samples = new List<(AutoState State, AutoEvent[] History, float? Terminal)>();
+        var warnings = new List<string>();
 
         int AddSample(Game game, AdvisorRequest snapshot, bool checkLethal, int option, out bool canWin)
         {
+            if (startingCards != null && warnings.Count != 0)
+                throw new InvalidDataException($"Incomplete postgame choice snapshot: {warnings[0]}");
             var own = game.Player1;
             int seed = unchecked(9173 * game.Turn + own.HandZone.Count * 37 + option * 13 + 17);
             var trace = new AutoMatchTrace(seed, primary, opponent, brain, false, false);
@@ -420,6 +484,7 @@ internal static partial class TurnValueExperiment
             var log = trace.Log(own.PlayerId);
             var state = EncodeAutoState(game, own, facts, played, trace.Temporal(game, own, facts, played),
                 log.TurnStep, out _, AutoAdvisorDeck(snapshot));
+            if (startingCards != null) state.SetPublicContext(startingCards, log);
             float? terminal = game.State == State.COMPLETE ? own.PlayState switch
             {
                 PlayState.WON => 12,
@@ -488,7 +553,7 @@ internal static partial class TurnValueExperiment
         else if (!isTargetChoice && options.Length > 1 && options.All(o => CthunRules.IsAbility(o.CardId)))
         {
             const int worlds = 8;
-            var baseGame = BuildLiveSnapshot(req, meta, [], out _);
+            var baseGame = BuildLiveSnapshot(req, meta, warnings, out _);
             int seed = unchecked(9173 * baseGame.Turn + req.OwnHand.Length * 37 + 17);
             var batches = new (int Start, int Count, bool Average)[options.Length];
             for (int i = 0; i < options.Length; i++)
@@ -536,7 +601,7 @@ internal static partial class TurnValueExperiment
             for (int i = 0; i < options.Length; i++)
             {
                 var snapshot = BuildPostChoiceRequest(req, options[i], darkGift);
-                var game = BuildLiveSnapshot(snapshot, meta, [], out _);
+                var game = BuildLiveSnapshot(snapshot, meta, warnings, out _);
                 int slot = Array.FindIndex(snapshot.OwnHand, c => c.EntityId == options[i].EntityId);
                 if (slot >= 0 && snapshot.OwnHand.Length > req.OwnHand.Length)
                 {
@@ -555,7 +620,7 @@ internal static partial class TurnValueExperiment
                 {
                     if (!allTied && !darkGift && playable[i]) continue;
                     var snapshot = BuildChoiceProbeRequest(req, options[i]);
-                    var game = BuildLiveSnapshot(snapshot, meta, [], out _);
+                    var game = BuildLiveSnapshot(snapshot, meta, warnings, out _);
                     int sourceId = game.Player1.HandZone.FirstOrDefault()?.Id ?? 0;
                     var plays = game.Player1.Options().Where(t => t.PlayerTaskType == PlayerTaskType.PLAY_CARD &&
                         t.Source?.Id == sourceId).Select(BotAction.From).ToArray();

@@ -180,6 +180,8 @@ internal static partial class TurnValueExperiment
             set { deckName = value; HasExplicitDeckName = !string.IsNullOrWhiteSpace(value); }
         }
         public string DeckCode { get; set; }
+        public bool PostgameDeckConfirmed { get; set; }
+        public bool PostgameHistoryComplete { get; set; }
         // Mulligan fields
         public string OpponentClass { get; set; }
         public bool HasCoin { get; set; }

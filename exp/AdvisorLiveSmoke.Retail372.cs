@@ -645,6 +645,99 @@ internal static partial class TurnValueExperiment
                 "C'Thun Druid Arcane Seal did not grant an empty Mana Crystal");
             ResolveSummonChoice(game);
             Console.WriteLine($"advisor-live-smoke: {label} imported and simulated with 0 warnings");
+            VerifyPostgameContext(code, deck);
+        }
+
+        void VerifyPostgameContext(string code, ImportedDeck deck)
+        {
+            var req = System.Text.Json.JsonSerializer.Deserialize<AdvisorRequest>("""
+                {"type":"mulligan","opponentClass":"MAGE","historyEvents":[],
+                 "postgameDeckConfirmed":true,"postgameHistoryComplete":true}
+                """, AdvisorJsonOpts);
+            req.DeckCode = code;
+            req.Offered = deck.Main.Take(3).Select((card, i) => new LiveMulliganCardDto
+                { EntityId = 100 + i, CardId = card.Id, Cost = card.Cost }).ToArray();
+            Assert(PostgameDeck(req, req.Type, meta).Hero.Class == CardClass.DRUID, "postgame used the default deck");
+            req.PostgameDeckConfirmed = false;
+            Reject();
+            req.PostgameDeckConfirmed = true;
+            req.PostgameHistoryComplete = false;
+            Reject();
+            req.PostgameHistoryComplete = true;
+            req.HistoryEvents = [
+                new() { Turn = 5, EventType = 1, SourceCardId = yeti },
+                .. Enumerable.Repeat(new LiveHistoryEventDto { Turn = 6, EventType = 2, IsOwn = true }, 255),
+                new() { Turn = 7, EventType = 13 },
+                new() { Turn = 7, EventType = 5, SourceCardId = crocolisk }];
+            Reject();
+            req.Type = "advise";
+            req.Turn = 7;
+            req.IsOwnTurn = true;
+            req.OwnHero = new LiveHeroDto { EntityId = 20, Class = "DRUID", BaseMana = 10 };
+            req.EnemyHero = new LiveHeroDto { EntityId = 21, Class = "MAGE" };
+            req.OppPlayed = [yeti];
+            Reject();
+            req.OwnDeckRemaining = [yeti, crocolisk];
+            req.MatchId = 42;
+            Reject();
+            req.MatchId = 0;
+            var primary = PostgameDeck(req, req.Type, meta);
+            var game = Build(req);
+            var brain = new BrainOptions();
+            var trace = new AutoMatchTrace(37, primary, null, brain, false, false);
+            SeedAdvisorHistory(trace, 1, req);
+            trace.BeforeDecision(game);
+            var facts = trace.Facts(game, game.Player1);
+            var tasks = AutoFilterActions(Legal(game, 0), facts, false);
+            int[] cards = [1, 2, 0, 1, 2, 1, 1, 3];
+            var legacy = Root(null);
+            Assert(legacy.StartingCards == null && legacy.EventCounts == null && legacy.PublicEvents == null,
+                "legacy advisor acquired a deck context");
+            Check(Root(cards));
+
+            req.Type = "choose";
+            req.ChoiceType = "GENERAL";
+            req.ChoiceOptions = [Hand(yeti, 201), Hand(crocolisk, 202)];
+            req.HistoryEvents[^1].Turn = 8;
+            Reject();
+            req.HistoryEvents[^1].Turn = 7;
+            req.OppPlayed = [yeti, yeti];
+            Reject();
+            req.OppPlayed = [yeti];
+            req.HistoryEvents[^1].SourceCardId = "BE_013";
+            int batches = 0;
+            AutoAdvisorChoose(req, meta, PostgameDeck(req, req.Type, meta), null, brain, (states, _) =>
+            {
+                batches++;
+                Assert(states.Length >= 2, "missing postgame choice samples");
+                foreach (var state in states) Check(state);
+                return new float[states.Length];
+            }, "smoke", 0, System.Diagnostics.Stopwatch.StartNew(), cards);
+            Assert(batches == 2, "expected both immediate and tied-choice probe batches");
+            Console.WriteLine("advisor-live-smoke: sealed deck_v2 context passed");
+
+            AutoState Root(int[] starting)
+            {
+                var policy = new AutoStoneSeatPolicy(new SrbMockEvaluator(), 37, 1, primary, 0, 0, default, trace, 0, 1,
+                    explicitOwnDeck: AutoAdvisorDeck(req).ToDictionary(c => c.Id, c => c.Count),
+                    liveOppPlayed: req.OppPlayed, postgameStartingCards: starting);
+                policy.EvaluateRoot(game, game.Player1, facts, tasks, out var state);
+                return state;
+            }
+
+            void Check(AutoState state) => Assert(state.StartingCards.SequenceEqual(cards) &&
+                state.OwnDeck.SequenceEqual(AutoAdvisorDeck(req)) && state.OppPlayed.Single() == new CountAtom(yeti, 1) &&
+                state.EventCounts.Sum() == 257 && state.EventCounts[1] == 1 && state.EventCounts[18] == 255 &&
+                state.EventCounts[13] == 1 && state.PublicEvents.Length == 256 &&
+                state.PublicEvents[0] == (6 << 5 | 18) && state.PublicEvents[^1] == (7 << 5 | 13),
+                "starting cards, remaining cards or filtered public prefix changed");
+
+            void Reject()
+            {
+                try { PostgameDeck(req, req.Type, meta); }
+                catch (InvalidDataException) { return; }
+                throw new InvalidOperationException("incomplete postgame request was accepted");
+            }
         }
 
         void VerifyTreasureFiend()

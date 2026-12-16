@@ -27,6 +27,12 @@ internal static partial class TurnValueExperiment
         [JsonIgnore] internal int[] StartingCards;
         [JsonIgnore] internal int[] EventCounts;
         [JsonIgnore] internal int[] PublicEvents;
+
+        internal void SetPublicContext(int[] cards, AutoEventLog log)
+        {
+            StartingCards = cards;
+            (EventCounts, PublicEvents) = log.PublicContext();
+        }
     }
     internal readonly record struct AutoAction(int ActionType, int SourceTokenIdx, int TargetTokenIdx, string SourceCardId,
         string TargetCardId, int Position, int ChooseOne, bool HasTarget, bool TargetIsOwnHero,
@@ -1751,12 +1757,13 @@ internal static partial class TurnValueExperiment
     private sealed partial class AutoStoneSeatPolicy(IAutoStoneEvaluator model, int seed, int actor, ImportedDeck deck,
         double temperature, int lethalMs, AutoSearchOptions search, AutoMatchTrace trace, int group, int mullDraws,
         AutoV63Context v63 = null, IReadOnlyDictionary<string, int> explicitOwnDeck = null,
-        string[] liveOppPlayed = null, double[] liveTemporal = null, AutoTruncOppContext truncOpp = null)
+        string[] liveOppPlayed = null, double[] liveTemporal = null, AutoTruncOppContext truncOpp = null,
+        int[] postgameStartingCards = null)
     {
         private readonly Random random = new(Salt(seed, actor, unchecked(707 + group * 1009)));
-        private readonly int[] startingCards = (model as AutoStoneGpuClient)?.StartingCards(
+        private readonly int[] startingCards = postgameStartingCards ?? (model as AutoStoneGpuClient)?.StartingCards(
             liveOppPlayed == null && explicitOwnDeck == null ? deck : null);
-        private readonly bool publicHistory = model is AutoStoneGpuClient { UsesPublicHistory: true };
+        private readonly bool publicHistory = postgameStartingCards != null || model is AutoStoneGpuClient { UsesPublicHistory: true };
         private readonly GoldenPilot v63Pilot = v63 != null && deck != null ? BuildCleanGolden(deck, v63.Brain, v63.Budget) : null;
         public long DecisionTicks { get; private set; }
         public long MaxDecisionTicks { get; private set; }
@@ -1925,9 +1932,12 @@ internal static partial class TurnValueExperiment
             if (startingCards != null)
             {
                 if (!own) throw new InvalidOperationException("Cannot use a hidden opponent deck for reply search.");
-                state.StartingCards = startingCards;
-                if (publicHistory) (state.EventCounts, state.PublicEvents) = log.PublicContext();
-                else state.EventCounts = log.VisibleCounts();
+                if (publicHistory) state.SetPublicContext(startingCards, log);
+                else
+                {
+                    state.StartingCards = startingCards;
+                    state.EventCounts = log.VisibleCounts();
+                }
             }
             return state;
         }
