@@ -1093,6 +1093,10 @@ public sealed class FairBotState
     private readonly int opponentSecretCount;
     private readonly int[] opponentSecretSlots;
     private readonly IReadOnlyDictionary<string, int> ownDeckKnowledge;
+#if ENGINE_SOURCE
+    // 仅在同一次决策重采时保留。走子、交接座位后不能沿用旧的可选目标。
+    private Dictionary<int, int[]> shownTaughtTargets;
+#endif
     internal bool OwnDeckKnowledgeIsSorted => ownDeckKnowledge.Count <= 1 || ownDeckKnowledge is SortedOwnDeckKnowledge;
 
     private sealed class SortedOwnDeckKnowledge : IReadOnlyDictionary<string, int>
@@ -1559,6 +1563,7 @@ public sealed class FairBotState
         // 本人可读的储存牌要保留给模拟结算。公开龙蛋只在场上展示龙，退手或洗回后须重新遮罩。
         bool showCarried = !exact && options?.ShowOwnCarriedCards == true;
         bool showPublic = exact || options?.ShowPublicCaptures == true;
+        Dictionary<int, int[]> taughtTargets = null;
         var displayedPayloads = new HashSet<int>();
         SabberStoneCore.Actions.Generic.ProjectDecisionPlay(copy.Player1);
         SabberStoneCore.Actions.Generic.ProjectDecisionPlay(copy.Player2);
@@ -1581,6 +1586,15 @@ public sealed class FairBotState
                         && FairCard.UsesEntityNumber(host.Card) && host[GameTag.TAG_SCRIPT_DATA_NUM_1] == id)
                         displayedPayloads.Add(id);
                     continue;
+                }
+                // 复制对手的学徒或树人后，持牌人能看见当前合法目标，不能看见原法术。
+                if (showCarried && !own && host.Zone == copyChooser.HandZone && card[PayloadRules.Key] == 1 &&
+                    host.Card.Id is "MEND_046t" or "TIME_704t" && chooser == source.CurrentPlayer &&
+                    chooser.Choice == null && opponent.Choice == null)
+                {
+                    var targets = copyChooser.OptionsForAction(PlayerTaskType.PLAY_CARD, host.Id)
+                        .Select(BotAction.TaskTarget).Where(target => target != 0).Distinct().ToArray();
+                    if (targets.Length != 0) (taughtTargets ??= new Dictionary<int, int[]>())[host.Id] = targets;
                 }
                 if (!own || card.Card.AssetId == 0) continue;
                 // 奇数地图用一个槽记录所选手牌，另两个槽记录本人见过的拒选项。
@@ -2065,6 +2079,7 @@ public sealed class FairBotState
             result.deckRoots = rootDeckSlots;
 #if ENGINE_SOURCE
             result.opaqueQuestRewards = projectedRewards;
+            result.shownTaughtTargets = taughtTargets;
             if (template) result.SharedHistoryPrefix = copy.HistoryFacts;
 #endif
             return result;
@@ -2651,14 +2666,22 @@ public sealed class FairBotState
 #endif
     }
     public double Evaluate(IStateEvaluator evaluator) => evaluator == null ? Evaluate() : evaluator.Evaluate(Facts);
+    private FairBotState CloneForSameDecision(EngineGame clone)
+    {
+        var state = new FairBotState(clone, owner, style, RewindKeep, opponentSecretCount,
+            ownDeckKnowledge, materializeOwnDeckTriggers, opponentSecretSlots);
+#if ENGINE_SOURCE
+        state.shownTaughtTargets = shownTaughtTargets;
+#endif
+        return InheritReporter(state);
+    }
     // Each worker owns its lazy facts/options, game and RNG; callbacks drain on the pumping thread.
     // Fork on the thread that owns this state: tag arrays are shared copy-on-write, so a write during the fork would reach the fork.
     internal FairBotState ForkForSearch(Action<string> reporter)
     {
 #if ENGINE_SOURCE
-        var copy = new FairBotState(game.CloneExact(), owner, style, RewindKeep, opponentSecretCount,
-            ownDeckKnowledge, materializeOwnDeckTriggers, opponentSecretSlots);
-        InheritReporter(copy); copy.FaultReporter = reporter;
+        var copy = CloneForSameDecision(game.CloneExact());
+        copy.FaultReporter = reporter;
         return copy;
 #else
         throw new NotSupportedException("Independent search workers require the source engine.");
@@ -2671,7 +2694,7 @@ public sealed class FairBotState
         var clone = game.CloneExact();
         clone.SetRandomSeed(unchecked((int)game.Seed + sampleIndex * (int)0x9E3779B9u));
         if (materializeOwnDeckTriggers) (clone.Player1.PlayerId == owner ? clone.Player1 : clone.Player2).DeckZone.Shuffle();
-        return InheritReporter(new FairBotState(clone, owner, style, RewindKeep, opponentSecretCount, ownDeckKnowledge, materializeOwnDeckTriggers, opponentSecretSlots));
+        return CloneForSameDecision(clone);
 #else
         // The vendor clone retains the authoritative root Seed, so it cannot safely derive fair samples.
         throw new NotSupportedException("Artificial seed samples require the source engine.");
@@ -2707,8 +2730,7 @@ public sealed class FairBotState
         for (int i = 0; i < Math.Min(unknownSlots.Length, deckCards.Count); i++)
             ReplaceUnknown(clone, own, unknownSlots[i], deckCards[i]);
         own.DeckZone.Shuffle();
-        return InheritReporter(new FairBotState(clone, owner, style, RewindKeep, opponentSecretCount,
-            ownDeckKnowledge, materializeOwnDeckTriggers, opponentSecretSlots));
+        return CloneForSameDecision(clone);
 #else
         throw new NotSupportedException("Own-deck samples require the source engine.");
 #endif
@@ -2727,7 +2749,7 @@ public sealed class FairBotState
         var enemy = (clone.Player1.PlayerId == owner ? clone.Player1 : clone.Player2).Opponent;
         var slots = enemy.HandZone.Where(c => c is EngineUnknown).ToArray();
         for (int i = 0; i < slots.Length; i++) ReplaceUnknown(clone, enemy, slots[i], opponentHand[i]);
-        return InheritReporter(new FairBotState(clone, owner, style, RewindKeep, opponentSecretCount, ownDeckKnowledge, materializeOwnDeckTriggers, opponentSecretSlots));
+        return CloneForSameDecision(clone);
     }
     internal CardClass ReplyClass => Bot.Opponent.BaseClass;
 #if ENGINE_SOURCE
@@ -2765,14 +2787,45 @@ public sealed class FairBotState
         return tasks != null;
     }
 
-    private static List<PlayerTask> DecisionTasks(EngineController player)
+    private List<PlayerTask> DecisionTasks(EngineController player)
     {
 #if ENGINE_SOURCE
         if (player != player.Game.CurrentPlayer)
             return player.Choice.Choices.Select(id => (PlayerTask)ChooseTask.Pick(player, id)).ToList();
-#endif
+        return WithShownTargets(player.Options());
+#else
         return player.Options();
+#endif
     }
+
+#if ENGINE_SOURCE
+    private List<PlayerTask> WithShownTargets(List<PlayerTask> legal)
+    {
+        if (shownTaughtTargets == null) return legal;
+        foreach (var pair in shownTaughtTargets)
+        {
+            // 隐去法术后的引擎仍负责费用、锁定和落位。沿用目标在外、落位在内的原顺序。
+            bool Placement(PlayerTask t) => t is PlayCardTask { ActionTarget: null } && t.Source.Id == pair.Key;
+            int index = legal.FindIndex(Placement);
+            if (index < 0) continue;
+            var slots = legal.FindAll(Placement);
+            legal.RemoveAll(Placement);
+            foreach (int target in pair.Value)
+                foreach (PlayCardTask slot in slots)
+                    legal.Insert(index++, PlayCardTask.Any(slot.Controller, slot.Source, slot.Game.IdEntityDic[target],
+                        slot.ZonePosition, slot.ChooseOne, skipPrePhase: true));
+        }
+        return legal;
+    }
+
+    internal List<PlayerTask> OptionsForAction(EngineController player, BotAction action, bool narrow = false)
+    {
+        if (action.Type == PlayerTaskType.PLAY_CARD && shownTaughtTargets?.ContainsKey(action.Source) == true)
+            return WithShownTargets(player.OptionsForAction(action.Type, action.Source));
+        return narrow ? player.OptionsForAction(action.Type, action.Source, action.Target, action.ChooseOne, action.Position)
+            : player.OptionsForAction(action.Type, action.Source);
+    }
+#endif
 
     internal bool IsTerminal => game.State == EngineState.COMPLETE;
     // Only inspect the already-redacted game. Unknown mechanisms/evaluators take the projection path.
@@ -3278,7 +3331,7 @@ public sealed class FairBotState
                 case PlayerTaskType.HERO_POWER:
                 case PlayerTaskType.MINION_ATTACK:
                 case PlayerTaskType.HERO_ATTACK:
-                    task = action.Resolve(player.OptionsForAction(action.Type, action.Source));
+                    task = action.Resolve(OptionsForAction(player, action));
                     break;
                 default:
                     task = action.Resolve(DecisionTasks(player));
