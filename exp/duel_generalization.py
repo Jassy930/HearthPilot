@@ -107,10 +107,8 @@ def run(training, holdout_seeds, *, plan=None, locked_runs=None):
     runs = []
     if locked_runs:
         base, candidate = locked_runs
-        actual = check_paired_inputs(base / "plan.json", candidate)
         # 预注册文件可独立存放，公开候选以实际对战目录为准。
-        if plan != base / "plan.json" and json.loads(plan.read_text(encoding="utf-8")) != actual:
-            raise ValueError("Different preregistered evaluation plan")
+        check_paired_inputs(base / "plan.json", candidate, frozen_plan=plan)
         checked_population(base, training, held, decks)
         initiative = {}
         previous = {s: pairs[s] for s in train}

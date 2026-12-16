@@ -2771,6 +2771,18 @@ python exp/duel_pass.py "$reference" "$candidate" --training "$batch1/plan.json"
 
 仅用标准库和合成牌码、单种子四局。原报告漏报六种错误，含两臂同时缺省、共同错误先验、遗漏未抽中牌表、训练先验被换、评测含训练近邻或组内重复。修订与 `63d0064` 三方合成的源码副本通过 24 个非模型用例，排除依赖真实卡表的单项。未读取实际实战结果。
 
+**核对预注册排表。** `frozen` 指对战前独立留存的原生排表目录，第十四批为 38 套、从 9900000 开始的 1,024 个种子。`plans` 列出该规模的全部训练排表。单组验收去掉 `--compare-run`。
+
+```bash
+uv run --active python exp/duel_report.py "$duel/plan.json" --frozen-plan "$frozen/plan.json" \
+    --training "${plans[@]}" --primary "$duel"/primary-*.jsonl --opponent "$duel"/opponent-*.jsonl \
+    --compare-run "$reference"
+```
+
+读取胜负前按完整 JSON 核对起始种子、所有牌表的标签、原牌码及顺序、每个种子的有向配对。两组同时漏掉一套未出场的牌也会失败。两轮都须按原生文件名提供同一实战目录的完整分片。冻结目录若有 `population.json` 也须一致。独立构筑仍要求实战显式安装完整训练池。用矩阵、重复或结束回合专项前，先对各实战目录执行上述核对。该检查依赖预先留存的原件，无法从结果推断其冻结时间。
+
+[合成回归](../../exp/test_duel_external.py)用种子 91 的四局和 38 套假牌码。两组只保留相同的 37 套时，普通报告仍接受四局，开启冻结验收则在计分前拒绝。与 `4def9e3` 的源码合成后，本地通过 33 项合成检查，未读取实战成绩。
+
 ### 2026-12-16 · 同一实战排表的扩量分组
 
 `python exp/duel_repeats.py --training "${plans8[@]}" --additional-training "${plans_extra[@]}" --pair 42 "$run8" "$run50" --opponent R12a --conditions "$fixed"`。第二个排表参数只列候选新增的分片。三层切分另给 `--holdout-seeds "$held8" --expanded-holdout-seeds "$held50"`。按原四局规则，将同一实战种子在各训练重复的胜场数取均值再算差及区间。只有一次训练时不估计训练种子的标准差。
