@@ -58,3 +58,18 @@ class ReplayTest(unittest.TestCase):
         data = replay([game, self.games[0]], turns, 4, "X", "Y")
         self.assertIsNone(data["matches"][0]["turns"][1])
         self.assertIn(",null,", render(data))
+
+    def test_rewind_preserves_both_visits_to_the_same_turn(self):
+        times = [dict(Turn=t, Seat=s, LegalCount=2, LegalIndex=0) for t, s in [(1, 1), (2, 1), (1, 1), (2, 2)]]
+        game = self.games[1] | dict(Turns=2, Steps=3, OpponentSteps=1, DecisionTimes=times)
+        first = self.turns[0] | dict(GameTurns=2, EndedByTerminal=False)
+        second = first | dict(Turn=2, ActorSeat=2, Deck="B", OppDeck="A")
+        turns = [first, second | dict(Actions=["Seat 1: CHOOSE"]), first,
+                 second | dict(EndedByTerminal=True), self.turns[1]]
+        frames = replay([game, self.games[0]], turns, 4, "X", "Y")["matches"][0]["turns"]
+        self.assertEqual([t["turn"] for t in frames], [1, 2, 1, 2])
+        self.assertEqual((frames[1]["actor"], frames[1]["rewinder"]), (1, 0))
+        times[1]["LegalIndex"] = 1
+        for evidence in (game, {k: v for k, v in game.items() if k != "DecisionTimes"}):
+            with self.assertRaisesRegex(ValueError, "重来"):
+                replay([evidence, self.games[0]], turns, 4, "X", "Y")

@@ -31,7 +31,7 @@ article.gap>:not(.caption){display:none}
 .pieces span{padding:4px 8px;font-size:14px;color:var(--ink);background:var(--paper);border-radius:6px}
 .focus{color:var(--acting)}ol{padding:0;list-style:none;counter-reset:idx;margin:10px 0 3px}
 li{counter-increment:idx;display:flex;gap:10px;padding:5px 0}
-li:before{content:counter(idx,decimal-leading-zero);color:var(--acting);font-size:14px;font-weight:600}
+li:before{content:counter(idx,decimal-leading-zero);flex:none;color:var(--acting);font-size:14px;font-weight:600}
 summary{cursor:pointer;color:var(--sub);font-size:14px}
 .raw{white-space:pre-wrap;font:13px/1.5 monospace}.outcome{font-weight:600;text-align:center;margin-top:12px}
 footer{margin:18px 0}#at{font-weight:600}
@@ -57,7 +57,7 @@ footer{margin:18px 0}#at{font-weight:600}
     <p id="outcome" class="outcome" aria-live="polite"></p>
   </article>
   </div>
-  <footer>每回合展示首次决策时的血量加护甲、场面和行动方手牌。站位从 0 开始，随行动更新。换牌阶段未记录。终局时显示胜负。<br><span id="meta"></span></footer>
+  <footer>每段展示首次决策时的血量加护甲、场面和回合方手牌。站位从 0 开始，随行动更新。换牌阶段未展示。终局时显示胜负。<br><span id="meta"></span></footer>
 </main>
 <script>
 const data=/*REPLAY*/null
@@ -99,7 +99,7 @@ if(data.comparison){
   $("frames").append(second)
   $("split").hidden=false
 }
-let timer,games
+let timer,games,segmented
 function frame(run,index,i){
   const part=id=>$(index?"other-"+id:id)
   const g=games[index], pos=Math.min(i,g.turns.length-1), t=g.turns[pos]
@@ -109,12 +109,16 @@ function frame(run,index,i){
   if(!t){
     article.style.removeProperty("--acting")
     caption.hidden=false
-    caption.textContent="第 "+(pos+1)+" 回合　·　没有模型决策，未记录本回合局面"
+    const next=g.turns.findIndex((item,j)=>j>pos&&item)
+    caption.textContent="第 "+(g.turns[next].turn-next+pos)+" 回合　·　没有模型决策，未记录本回合局面"
     return
   }
   article.style.setProperty("--acting",t.actor?"var(--b)":"var(--a)")
-  caption.hidden=series.length===1
-  caption.textContent="第 "+(pos+1)+" 回合　·　"+(pos<i?"本局已结束":run.models[t.actor]+" 行动")
+  caption.style.color=t.rewinder===undefined?"":t.rewinder?"var(--b)":"var(--a)"
+  caption.hidden=series.length===1&&!segmented
+  const label=t.rewinder!==undefined?run.models[t.rewinder]+" 选择重来":
+    g.turns[pos-1]?.rewinder!==undefined?"重来后，"+run.models[t.actor]+" 继续行动":run.models[t.actor]+" 行动"
+  caption.textContent="第 "+t.turn+" 回合　·　"+(pos<i?"本局已结束":label)
   part("versus").replaceChildren(...run.models.map((name,j)=>{
     const side=Number(j!==t.actor), section=document.createElement("section")
     section.append(element("h2",name),element("div",run.decks[j],"label"),element("span",t.hp[side],"hp"),
@@ -125,28 +129,31 @@ function frame(run,index,i){
     section.append(board)
     return section
   }))
-  part("focus").textContent=run.models[t.actor]+" · 手牌"
+  part("focus").textContent=run.models[t.actor]+(t.rewinder!==undefined?" · 回合方手牌":" · 手牌")
   part("mana").textContent="可用法力 "+t.mana
   part("hand").replaceChildren(...t.hand.map(c=>element("span",piece(c))))
-  part("moves").replaceChildren(...t.actions.map(a=>element("li",action(a))))
+  part("moves").replaceChildren(...t.actions.map((a,j)=>element("li",
+    t.rewinder!==undefined&&j===t.actions.length-1?run.models[t.rewinder]+" 选择重来，回到第 "+(t.turn-1)+" 回合":action(a))))
   if(!t.actions.length) part("moves").append(element("li","回合结算时结束，无主动操作"))
-  part("end").textContent=t.end?"点结束回合前　行动方 "+t.end[0]+" 血甲　对方 "+t.end[1]+" 血甲":""
+  part("end").textContent=t.rewinder!==undefined&&t.rewinder!==t.actor?"本段由另一方回答重来。上方手牌仅供赛后复盘。":
+    t.end?"点结束回合前　行动方 "+t.end[0]+" 血甲　对方 "+t.end[1]+" 血甲":""
   part("raw").textContent=t.actions.join("\n")
   part("outcome").textContent=t.terminal?(g.winner===null?"和局":run.models[g.winner]+" 获胜"):""
 }
 function sameStart(a,b){
-  return a&&b&&["actor","mana","hp","board","hand","count"].every(k=>JSON.stringify(a[k])===JSON.stringify(b[k]))
+  return a&&b&&["turn","actor","mana","hp","board","hand","count"].every(k=>JSON.stringify(a[k])===JSON.stringify(b[k]))
 }
 function draw(){
   const i=$("seek").valueAsNumber,last=i===Number($("seek").max)
-  $("at").textContent="第 "+(i+1)+" / "+(Number($("seek").max)+1)+" 回合"
+  $("at").textContent="第 "+(i+1)+" / "+(Number($("seek").max)+1)+(segmented?" 段":" 回合")
   $("prev").disabled=i===0
   $("next").disabled=last
   series.forEach((run,j)=>frame(run,j,i))
   const [a,b]=games.map(g=>g.turns[i])
   if(a===null||b===null)$("active").textContent="无决策记录的回合不比较"
-  else if(!data.comparison)$("active").textContent=data.models[a.actor]+" 行动"
+  else if(!data.comparison)$("active").textContent=segmented?"按实际行动顺序播放":data.models[a.actor]+" 行动"
   else if(!a||!b)$("active").textContent="一局已结束，保留最后一回合"
+  else if(a.turn!==b.turn)$("active").textContent="两边回合号不同，不比较动作"
   else if(!sameStart(a,b))$("active").textContent="回合初展示信息不同，请分别看后续"
   else{
     const n=Math.max(a.actions.length,b.actions.length)
@@ -162,6 +169,9 @@ function jump(i){$("seek").value=i;draw()}
 function select(){
   stop()
   games=series.map(run=>run.matches[$("game").selectedIndex])
+  segmented=games.some(g=>g.turns.some(t=>t?.rewinder!==undefined))
+  $("prev").textContent=segmented?"上一段":"上一回合"
+  $("next").textContent=segmented?"下一段":"下一回合"
   $("seek").max=Math.max(...games.map(g=>g.turns.length))-1
   if(data.comparison){
     const split=games[0].turns.findIndex((a,i)=>{
@@ -170,7 +180,7 @@ function select(){
     })
     $("split").disabled=split<0
     $("split").onclick=()=>{stop();jump(split)}
-    $("split").textContent=split<0?"未找到可比的分歧":"首个可比分歧 · 第 "+(split+1)+" 回合"
+    $("split").textContent=split<0?"未找到可比的分歧":"首个可比分歧 · 第 "+games[0].turns[split].turn+" 回合"
   }
   jump(0)
 }

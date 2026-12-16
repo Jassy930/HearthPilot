@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 import re
 
+from duel_report import rewind_transition
+
 
 def read(path):
     with path.open(encoding="utf-8-sig") as lines:
@@ -27,6 +29,8 @@ def replay(games, turns, seed, candidate, baseline):
         raise ValueError("需要同一对牌组交换座位的两局")
 
     rows = defaultdict(list)
+    consumed = defaultdict(int)
+    decisions = {seat: [d for d in g.get("DecisionTimes", []) if d["Turn"]] for seat, g in by_seat.items()}
     for t in turns:
         if t["Seed"] != seed:
             continue
@@ -35,34 +39,43 @@ def replay(games, turns, seed, candidate, baseline):
             raise ValueError(f"主座无效，{seat}")
         game = by_seat[seat]
         own = t["ActorSeat"] == seat
+        seq = rows[seat]
+        previous = seq[-1]["turn"] if seq else 0
+        turn = t["Turn"]
         if (t["TelemetryErrorCount"] or t["ActorSeat"] not in (1, 2)
-                or not len(rows[seat]) < t["Turn"] <= game["Turns"] or t["Winner"] != game["Winner"]
+                or not 0 < turn <= game["Turns"] or turn == previous or t["Winner"] != game["Winner"]
                 or t["GameTurns"] != game["Turns"] or (not t["Actions"] and not t["EndedByTerminal"])
                 or t["Deck"] != game["Primary" if own else "Opponent"]
                 or t["OppDeck"] != game["Opponent" if own else "Primary"]):
             raise ValueError(f"回合记录缺失或与结算不符，主座 {seat}，回合 {t['Turn']}")
         # 古神主谋尤格-萨隆等效果可让整回合没有模型决策。仅在双座原记录能核对时保留空位。
-        if t["Turn"] > len(rows[seat]) + 1:
-            if not rows[seat] or not game.get("DecisionTimes"):
+        if turn > previous + 1:
+            if not seq or not decisions[seat]:
                 raise ValueError(f"缺少回合或逐步记录，主座 {seat}")
-            rows[seat].extend([None] * (t["Turn"] - len(rows[seat]) - 1))
+            seq.extend([None] * (turn - previous - 1))
+        if turn < previous:
+            i = consumed[seat]
+            if i >= len(decisions[seat]) or not rewind_transition(decisions[seat], i):
+                raise ValueError(f"回合倒退缺少重来记录，主座 {seat}")
+            seq[-1]["rewinder"] = int(decisions[seat][i - 1]["Seat"] != seat)
+        consumed[seat] += len(t["Actions"])
         # 一帧只含该回合行动者的手牌。独立的事后求解器及对手的下回合信息不参与展示。
-        rows[seat].append(dict(actor=int(not own), mana=t["StartMana"],
-                               hp=[t["StartOwnEffHp"], t["StartOppEffHp"]],
-                               board=[t["StartOwnBoard"], t["StartOppBoard"]],
-                               hand=t["StartOwnHandCardIds"], count=t["StartOppHandCount"],
-                               actions=t["Actions"], terminal=t["EndedByTerminal"]))
+        seq.append(dict(turn=turn, actor=int(not own), mana=t["StartMana"],
+                        hp=[t["StartOwnEffHp"], t["StartOppEffHp"]],
+                        board=[t["StartOwnBoard"], t["StartOppBoard"]],
+                        hand=t["StartOwnHandCardIds"], count=t["StartOppHandCount"],
+                        actions=t["Actions"], terminal=t["EndedByTerminal"]))
         # 原生遥测在点结束回合前抓取，终局时会清空 End。
         if (not t["EndedByTerminal"] and t["Actions"][-1] == "End Turn"
                 and "EndOwnEffHp" in t and "EndOppEffHp" in t):
-            rows[seat][-1]["end"] = [t["EndOwnEffHp"], t["EndOppEffHp"]]
+            seq[-1]["end"] = [t["EndOwnEffHp"], t["EndOppEffHp"]]
     matches = []
     for seat, g in sorted(by_seat.items()):
         seq = rows[seat]
-        steps = [i for i, t in enumerate(seq, 1) if t for _ in t["actions"]]
-        if "DecisionTimes" in g and steps != [d["Turn"] for d in g["DecisionTimes"] if d["Turn"]]:
+        steps = [t["turn"] for t in seq if t for _ in t["actions"]]
+        if "DecisionTimes" in g and steps != [d["Turn"] for d in decisions[seat]]:
             raise ValueError(f"回合与原始决策顺序不符，主座 {seat}")
-        if (not seq or len(seq) != g["Turns"] or seq[0]["actor"] != int(g["FirstSeat"] != seat)
+        if (not seq or seq[-1]["turn"] != g["Turns"] or seq[0]["actor"] != int(g["FirstSeat"] != seat)
                 or not seq[-1]["terminal"] or any(t and t["terminal"] for t in seq[:-1])
                 or len(steps) != g["Steps"] + g["OpponentSteps"]):
             raise ValueError(f"缺少完整回合或先手不符，主座 {seat}")
