@@ -134,12 +134,13 @@ def _to_int(v, default=0):
 
 
 class EntityState:
-    __slots__ = ("id", "card_id", "tags", "was_on_board", "hand_play", "was_burned",
+    __slots__ = ("id", "card_id", "deck_source", "tags", "was_on_board", "hand_play", "was_burned",
                  "show_prev_zone", "show_header_player", "play_entry_controller")
 
     def __init__(self, eid, card_id=""):
         self.id = eid
         self.card_id = card_id or ""
+        self.deck_source = None
         self.tags = {}
         self.was_on_board = False
         self.play_entry_controller = 0
@@ -918,6 +919,9 @@ class PowerLogTracker:
             eid = int(m.group(1) or m.group(2))
             cid = normalize_card_id(m.group(3))
             e = self._get_entity(eid)
+            # 同一实体可多次变形。只冻结本人第一次变形前的扣牌依据，洗回时另加当前形态。
+            if e.deck_source is None and e.itag("CONTROLLER") == self.local_player_id:
+                e.deck_source = (e.card_id, e.itag("CREATOR"))
             e.hand_play = None
             action = self._active_action_block
             if action is not None and action.source.id == eid:
@@ -1830,10 +1834,10 @@ class PowerLogTracker:
             ctrl = e.itag("CONTROLLER")
             zone = e.tag("ZONE")
             ct = e.tag("CARDTYPE")
-            creator = e.itag("CREATOR")
 
             if ctrl == own_pid:
-                if creator and self.beatrix_card and e.card_id == self.beatrix_card:
+                original, creator = e.deck_source or (e.card_id, e.itag("CREATOR"))
+                if creator and self.beatrix_card and original == self.beatrix_card:
                     source = self.entities.get(creator)
                     if source and source.itag("CONTROLLER") == own_pid and source.card_id == "JAIL_397":
                         creator = 0
@@ -1851,7 +1855,7 @@ class PowerLogTracker:
                     own_deck_count += 1
                     if e.card_id and ct not in ("HERO", "HERO_POWER", "ENCHANTMENT"):
                         own_deck_known.append(e.card_id)
-                        if creator != 0:
+                        if creator != 0 or e.deck_source is not None:
                             own_deck_generated.append(e.card_id)
                 elif zone == "GRAVEYARD" and ct == "MINION" and e.was_on_board and e.card_id:
                     own_dead_minions.append(e.card_id)
@@ -1889,8 +1893,9 @@ class PowerLogTracker:
                         "questProgress": e.itag("QUEST_PROGRESS"),
                         "questTotal": e.itag("QUEST_PROGRESS_TOTAL"),
                     })
-                if zone != "DECK" and e.card_id and creator == 0 and ct not in ("HERO", "HERO_POWER", "ENCHANTMENT"):
-                    own_seen_from_deck[e.card_id] += 1
+                if ((zone != "DECK" or e.deck_source is not None) and original and creator == 0
+                        and ct not in ("HERO", "HERO_POWER", "ENCHANTMENT")):
+                    own_seen_from_deck[original] += 1
             elif ctrl == opp_pid:
                 if zone == "HAND":
                     enemy_hand_count += 1

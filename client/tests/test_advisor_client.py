@@ -713,6 +713,22 @@ class AdvisorClientTests(unittest.TestCase):
             advise = self.tracker.build_advise_request()
             self.assertEqual(["JAIL_384"] * remaining, advise["ownDeckRemaining"])
 
+    def test_repeated_transform_and_shuffle_preserve_origin(self):
+        self.tracker.set_deck("Test", ["A", "B", "C"])
+        for eid, owner, creator in ((201, 1, 0), (202, 1, 201), (203, 2, 0)):
+            for body in (f"FULL_ENTITY - Creating ID={eid} CardID=A", f"tag=CONTROLLER value={owner}",
+                         "tag=ZONE value=HAND", f"tag=CREATOR value={creator}",
+                         f"CHANGE_ENTITY - Updating Entity={eid} CardID=B",
+                         f"CHANGE_ENTITY - Updating Entity={eid} CardID=C"):
+                self.tracker.feed_line("GameState.DebugPrintPower() - " + body)
+        self.assertEqual(self.tracker.build_advise_request()["ownDeckRemaining"], ["B", "C"])
+        self.assertIsNone(self.tracker.entities[203].deck_source)
+        for eid in (201, 202):
+            self.tracker.feed_line(f"GameState.DebugPrintPower() - TAG_CHANGE Entity={eid} tag=ZONE value=DECK")
+        self.assertEqual(self.tracker.build_advise_request()["ownDeckRemaining"], ["B", "C", "C", "C"])
+        self.tracker.feed_line("GameState.DebugPrintPower() - TAG_CHANGE Entity=201 tag=ZONE value=HAND")
+        self.assertEqual(self.tracker.build_advise_request()["ownDeckRemaining"], ["B", "C", "C"])
+
     def test_unknown_generated_deck_card_pads_configured_deck(self):
         self.tracker.set_deck("Test deck", ["JAIL_384"])
         power = "GameState.DebugPrintPower() - "

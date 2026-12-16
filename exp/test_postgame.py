@@ -251,6 +251,33 @@ class PostgameTest(unittest.TestCase):
                         self.assertEqual(len(requests), 1)
                         self.assertTrue(all("skip" in row for row in rows[1:]))
 
+    def test_transformed_hand_card_keeps_its_original_deck_debit(self):
+        submitted = json.loads(POOL.read_text(encoding="utf-8"))["艾雅贼"]
+        text = (fixture().replace("HERO_01", "HERO_03").replace("CS2_102", "CS2_083b")
+                .replace("ID=31 CardID=CORE_EX1_606", "ID=31 CardID=CORE_RLK_567")
+                .replace("ID=32 CardID=CORE_EX1_606", "ID=32 CardID=CORE_EX1_145")
+                .replace("GameState.DebugPrintOptions() - option 3 type=POWER mainEntity=[id=32] error=NONE errorParam=\n", "")
+                .replace("selectedOption=3", "selectedOption=0"))
+        actions = ["TAG_CHANGE Entity=31 tag=COST value=0", "TAG_CHANGE Entity=32 tag=COST value=0",
+                   "BLOCK_START BlockType=PLAY Entity=[id=32 zone=HAND cardId=CORE_EX1_145 player=1]",
+                   "TAG_CHANGE Entity=32 tag=ZONE value=GRAVEYARD",
+                   "CHANGE_ENTITY - Updating Entity=31 CardID=CORE_EX1_145", "tag=COST value=0", "BLOCK_END"]
+        marker = "GameState.DebugPrintOptions() - id=16"
+        for zone in ("HAND", "DECK", "GRAVEYARD"):
+            extra = [] if zone == "HAND" else [f"TAG_CHANGE Entity=31 tag=ZONE value={zone}"]
+            events = "".join("GameState.DebugPrintPower() - " + row + "\n" for row in actions + extra)
+            self.log.write_text(text.replace(marker, events + marker))
+            for context in (False, True):
+                with self.subTest(zone=zone, context=context):
+                    requests, rows = review(self.log, 1, submitted, deck_context=context)
+                    self.assertEqual(len(requests), 1, rows)
+                    req = json.loads(requests[0])
+                    self.assertEqual([x["cardId"] for x in req["ownHand"]], ["CORE_EX1_145"] if zone == "HAND" else [])
+                    left = req["ownDeckRemaining"]
+                    returned = int(zone == "DECK")
+                    self.assertEqual((len(left), left.count("CORE_RLK_567"), left.count("CORE_EX1_145")),
+                                     (28 + returned, 0, 1 + returned))
+
     def test_confirmed_deck_preserves_the_full_visible_prefix_only(self):
         power = "GameState.DebugPrintPower() - "
         attack = power + "BLOCK_START BlockType=ATTACK Entity=20 EffectCardId= EffectIndex=-1 Target=21 SubOption=-1\n"
