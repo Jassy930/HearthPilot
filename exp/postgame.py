@@ -151,10 +151,20 @@ def snapshot(tracker, deck, choice_id):
         if req["type"] == "choose" and (req["choiceType"] != "GENERAL" or
                 len(req["choiceOptions"]) < 2 or any(not x["cardId"] for x in req["choiceOptions"])):
             return None, "特殊或不完整选择"
-        if any(x["cardId"] in ("", "INVALID", "UNKNOWN") for x in req["ownHand"]):
-            return None, "己方手牌不完整"
-        if not req["ownHero"]["heroPowerId"] or not req["enemyHero"]["heroPowerId"]:
-            return None, "英雄技能缺失"
+        if tracker.entities[tracker.game_entity_id].itag("TURN") <= 0:
+            return None, "回合未知"
+        for hero in req["ownHero"], req["enemyHero"]:
+            if tracker.entities[hero["entityId"]].itag("HEALTH") <= 0:
+                return None, "英雄生命值未知"
+            if not hero["heroPowerId"] or tracker.entities[hero["heroPowerEntityId"]].itag("COST", -1) < 0:
+                return None, "英雄技能或费用缺失"
+        # 原生顾问按数组顺序放置实体，位置缺失时不能沿用解析器的默认次序。
+        for zone in req["ownHand"], req["ownBoard"], req["enemyBoard"]:
+            if any(c["zonePosition"] != i or c["cardId"] in ("", "INVALID", "UNKNOWN", "UNKNOWN_SECRET")
+                   for i, c in enumerate(zone, 1)):
+                return None, "己方手牌或场上实体、位置不完整"
+        if any(tracker.entities[c["entityId"]].itag("HEALTH") <= 0 for c in req["ownBoard"] + req["enemyBoard"]):
+            return None, "场上实体生命值或耐久未知"
         if tracker._available_mana(local) is None:
             return None, "可用法力未知"
         remaining = req["ownDeckRemaining"]

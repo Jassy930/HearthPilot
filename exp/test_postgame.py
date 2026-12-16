@@ -245,6 +245,26 @@ class PostgameTest(unittest.TestCase):
         self.log.write_text(fixture().replace("tag=COST value=2", ""))
         self.assertEqual(review(self.log, 1, code())[1][0]["skip"], "卡牌费用未知")
 
+    def test_no_default_turn_health_hero_power_cost_or_board_order(self):
+        def board(eid, place):
+            return "".join(f"GameState.DebugPrintPower() - {s}\n" for s in (
+                f"FULL_ENTITY - Creating ID={eid} CardID=CS2_182", "tag=ZONE value=PLAY",
+                "tag=CARDTYPE value=MINION", "tag=CONTROLLER value=2", "tag=HEALTH value=5",
+                f"tag=ZONE_POSITION value={place}"))
+
+        marker = "GameState.DebugPrintOptions() - id=16"
+        log = fixture().replace(marker, board(101, 2) + board(102, 1) + marker)
+        self.log.write_text(log.replace("tag=COST value=2", "tag=COST value=0", 1))
+        state = json.loads(review(self.log, 1, code())[0][0])
+        self.assertEqual(state["ownHero"]["heroPowerCost"], 0)
+        self.assertEqual([c["entityId"] for c in state["enemyBoard"]], [102, 101])
+        for field, bad in (("tag=TURN value=5", ""), ("tag=HEALTH value=30", ""),
+                           ("tag=COST value=2", ""), ("tag=HEALTH value=5", ""),
+                           ("CardID=CS2_182", "CardID="), (board(101, 2), board(101, 1))):
+            with self.subTest(field=field):
+                self.log.write_text(log.replace(field, bad, 1))
+                self.assertFalse(review(self.log, 1, code())[0])
+
     def test_compare_sources_and_reject_wrong_types(self):
         def reply(kind, source):
             return [dict(ok=True, type="advise", nodes=16, elapsedMs=4, planReused=False,
