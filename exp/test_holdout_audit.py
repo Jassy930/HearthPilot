@@ -95,6 +95,38 @@ def test_index_rechecks_both_seats_physical_offsets_and_training_only_stats(sche
         audit.run(schedule)
 
 
+def test_parallel_recheck_reads_compressed_shards_in_order(schedule, tmp_path):
+    try:
+        from compression import zstd
+    except ImportError:
+        zstd = pytest.importorskip("backports.zstd")
+    schedule.workers = 2
+    with pytest.raises(ValueError, match="--data-index"):
+        audit.run(schedule)
+    schedule.workers = 0
+    original = build_index(schedule)
+    raw = tmp_path / "rollout-0.jsonl"
+    lines = raw.rename(tmp_path / "original").read_bytes().splitlines(keepends=True)
+    for i, part in enumerate((lines[:7], lines[7:])):
+        (tmp_path / f"rollout-{i}.jsonl.zst").write_bytes(b"".join(zstd.compress(line) for line in part))
+    schedule.data_index = tmp_path / "compressed.pt"
+    args = SimpleNamespace(offline_dirs=[tmp_path], holdout_seeds=schedule.out / "held.json",
+                           evaluate=False, data_index=schedule.data_index)
+    config = auto.AutoConfig(mask_hand_age=True, mask_eot_dead_features=True, eot_mask_version=3)
+    prepare_data(args, SimpleNamespace(config=config, dense_mean=torch.zeros(128), dense_std=torch.ones(128)))
+    index = torch.load(schedule.data_index, weights_only=True)
+    for key in ("mean", "std"):
+        assert torch.equal(original[key], index[key])
+    serial = audit.run(schedule)
+    schedule.workers = 2
+    assert serial == audit.run(schedule)
+    # 留出局也要逐座核对，即使完全不参与均值和方差。
+    index["splits"][2][3] = index["splits"][2][2]
+    torch.save(index, schedule.data_index)
+    with pytest.raises(ValueError, match="split offsets"):
+        audit.run(schedule)
+
+
 def write_run(folder, data, **changes):
     folder.mkdir(exist_ok=True)
     settings = dict(source=data["source"], seed=42, batch_games=4, epochs=1, student="multideck",

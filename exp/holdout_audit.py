@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter
+from functools import partial
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -94,7 +95,24 @@ def verify_runs(runs, data):
                 raise ValueError(f"{path.name}: final.pt dense_{key} differs from training index")
 
 
-def verify_index(paths, pairs, held, index, *, bound_attacks=False, runs=None):
+def _audit_rows(shard, config, held):
+    import train_autostone as auto
+
+    # 从每个分片开头独立重读。不能用待核对的偏移定位或跳过验证、留出局。
+    for offset, game in auto.indexed_games(shard):
+        seed, seat = game["Seed"], game["Seat"]
+        if game["GroupId"] != 0 or game.get("Error") or game["Winner"] not in (0, 1, 2):
+            raise ValueError(f"Invalid game {seed}/{seat}")
+        split = 2 if seed in held else int(seed % 10 == 0)
+        moments = tuple(auto.dense_moments(game, config)) if split == 0 else ()
+        yield offset, seed, seat, (game["Primary"], game["Opponent"]), split, moments
+
+
+def _audit_shard(shard, *, config, held):
+    return list(_audit_rows(shard, config, held))
+
+
+def verify_index(paths, pairs, held, index, *, bound_attacks=False, runs=None, workers=0):
     import torch
     import train_autostone as auto
     from distill_data import file_stamp
@@ -112,25 +130,29 @@ def verify_index(paths, pairs, held, index, *, bound_attacks=False, runs=None):
     remaining = {(s, seat) for s in pairs for seat in (1, 2)}
     splits = [[], [], []]
 
-    def training_games():
-        for i, shard in enumerate(shards):
-            for offset, game in auto.indexed_games(shard):
-                seed, seat = game["Seed"], game["Seat"]
-                if ((seed, seat) not in remaining or game["GroupId"] != 0 or game.get("Error")
-                        or game["Winner"] not in (0, 1, 2) or pairs[seed] != (game["Primary"], game["Opponent"])):
+    def training_moments():
+        if workers:
+            # 按原物理顺序逐局归约，每个进程只预读一片，避免把整批轨迹传回主进程。
+            parts = torch.utils.data.DataLoader(
+                shards, batch_size=None, num_workers=min(workers, len(shards)), multiprocessing_context="spawn",
+                generator=torch.Generator(), prefetch_factor=1, timeout=120,
+                collate_fn=partial(_audit_shard, config=config, held=held))
+        else:
+            parts = (_audit_rows(shard, config, held) for shard in shards)
+        for i, rows in enumerate(parts):
+            for offset, seed, seat, pair, split, moments in rows:
+                if (seed, seat) not in remaining or pairs[seed] != pair:
                     raise ValueError(f"Unexpected or duplicate game {seed}/{seat}")
                 remaining.remove((seed, seat))
-                split = 2 if seed in held else int(seed % 10 == 0)
                 splits[split].append((i, offset, seed))
-                if split == 0:
-                    yield game
+                yield from moments
         if remaining or splits != data["splits"]:
             raise ValueError("Incomplete games or mismatched split offsets")
 
     config = auto.AutoConfig(mask_hand_age=True, mask_eot_dead_features=True, eot_mask_version=3,
                              bound_attacks=bound_attacks)
     stats = SimpleNamespace(config=config, dense_mean=torch.zeros(128), dense_std=torch.ones(128))
-    auto.set_dense_stats(stats, training_games())
+    auto.apply_dense_moments(stats, training_moments())
     if not torch.equal(stats.dense_mean, data["mean"]) or not torch.equal(stats.dense_std, data["std"]):
         raise ValueError("Dense statistics differ from training-only normalization")
 
@@ -138,6 +160,9 @@ def verify_index(paths, pairs, held, index, *, bound_attacks=False, runs=None):
 def run(args):
     paths, out = args.training, args.out
     runs = getattr(args, "runs", None)
+    workers = getattr(args, "workers", 0)
+    if workers < 0 or (workers and not args.data_index):
+        raise ValueError("--workers requires --data-index and a nonnegative count")
     if runs and not args.data_index:
         raise ValueError("--runs requires --data-index")
     decks = {}
@@ -153,7 +178,8 @@ def run(args):
             saved = directory / "population.json"
             if not saved.is_file() or json.loads(saved.read_text()) != population:
                 raise ValueError(f"Missing or mismatched training population in {directory}")
-        verify_index(paths, pairs, held, args.data_index, bound_attacks=getattr(args, "bound_attacks", False), runs=runs)
+        verify_index(paths, pairs, held, args.data_index, bound_attacks=getattr(args, "bound_attacks", False),
+                     runs=runs, workers=workers)
         if runs:
             report["verified_runs"] = len(runs)
     else:
@@ -171,6 +197,7 @@ if __name__ == "__main__":
     parser.add_argument("--archetype", action="append", default=[], help="留出整个流派及其相似组")
     parser.add_argument("--out", type=Path, required=True, help="采集前新建的切分目录")
     parser.add_argument("--data-index", type=Path, help="给出时仅复核实际采集目录及既有索引")
+    parser.add_argument("--workers", type=int, default=0, help="分片复核进程数，0 为逐局串行")
     parser.add_argument("--runs", type=Path, nargs=2, metavar=("BASE", "CANDIDATE"),
                         help="与 --data-index 同用，核对两个随机学生的来源、切分、末步权重与训练统计")
     parser.add_argument("--bound-attacks", action="store_true", help="核对攻击限幅索引与训练局统计")
