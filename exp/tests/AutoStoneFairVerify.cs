@@ -786,7 +786,12 @@ internal static partial class TurnValueExperiment
                     restored.IdEntityDic[source.Id].Card.Id == (both ? card : "TIME_038t1"),
                     "Rewind must advance Clocksworth only on an actual retry.");
         }
-        foreach (int seat in new[] { 1, 2 }) DiscountedClocksworth(seat);
+        foreach (int seat in new[] { 1, 2 })
+        {
+            DiscountedClocksworth(seat);
+            DiscountedSands(seat, tax: false);
+            DiscountedSands(seat, tax: true);
+        }
     }
 
     private static void DiscountedClocksworth(int seat)
@@ -831,6 +836,49 @@ internal static partial class TurnValueExperiment
             Require(played.Card.Id == (used == 0 ? "TIME_038" : "TIME_038t" + used) &&
                 played[GameTag.TAG_LAST_KNOWN_COST_IN_HAND] == 4 && branch.CurrentPlayer.RemainingMana == 0 &&
                 branch.CurrentPlayer.NumMinionsPlayedThisTurn == 1, $"Seat {seat} retry {used} must pay four mana once.");
+        }
+    }
+
+    private static void DiscountedSands(int seat, bool tax)
+    {
+        var deck = Enumerable.Repeat("CS2_182", 28).Append("JAIL_509").Append("TIME_EVENT_999").ToArray();
+        var game = FairFixture(CardClass.WARLOCK, deck, seed: 1);
+        var trace = FairTrace(game);
+        void End() => FairMove(game, trace, t => t is EndTurnTask);
+        if (seat == 2) End();
+        var p = game.CurrentPlayer;
+        while (!p.HandZone.IsFull) Add(p, "CS2_231", Zone.HAND);
+        var sands = p.DeckZone.Single(c => c.Card.Id == "TIME_EVENT_999");
+        Generic.Draw(p, sands);
+        Require(sands.Zone == p.SetasideZone, "Godfrey must retain the overdraw.");
+        for (int i = 0; i < 2; i++) FairMove(game, trace, t => t is PlayCardTask && t.Source.Card.Id == "CS2_231");
+        Require(sands.Zone == p.HandZone && sands.Cost == 0, "Godfrey must deliver discounted Sands.");
+        End();
+        if (tax)
+        {
+            game.CurrentPlayer.BaseMana = 2;
+            var cultist = Add(game.CurrentPlayer, "CORE_SCH_713", Zone.HAND);
+            FairMove(game, trace, t => t.Source == cultist);
+        }
+        End();
+        p.BaseMana = 1;
+        int cost = tax ? 1 : 0;
+        Require(sands.Cost == cost, "Unexpected Sands cost before play.");
+        FairMove(game, trace, t => t.Source == sands);
+        FairMove(game, trace, t => t is ChooseTask);
+        var retry = ChooseTask.Pick(p, game.Rewind.RewindEntityId);
+        var root = GumbelTemplate(game, seat, trace).Instantiate(37);
+        Check(root.Apply(BotAction.From(retry)).FingerprintGame);
+        var copy = Game.LoadSnapshot(game.SaveSnapshot());
+        Require(copy.Process(ChooseTask.Pick(copy.CurrentPlayer, copy.Rewind.RewindEntityId)), "Sands retry rejected.");
+        Check(copy);
+
+        void Check(Game branch)
+        {
+            var played = branch.IdEntityDic[sands.Id];
+            Require(played.Card.Id == "TIME_EVENT_999t" && played[GameTag.TAG_LAST_KNOWN_COST_IN_HAND] == cost &&
+                branch.CurrentPlayer.RemainingMana == 1 - cost && branch.GetPendingDecisions().Single().Options.Count == 3,
+                $"Seat {seat} must discover again after paying {cost} once.");
         }
     }
 

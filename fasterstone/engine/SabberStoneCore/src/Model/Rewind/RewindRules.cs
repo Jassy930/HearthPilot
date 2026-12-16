@@ -168,15 +168,15 @@ namespace SabberStoneCore.Model.Rewind
             var controller = game.ControllerById(transaction.ControllerId);
             var source = game.IdEntityDic[transaction.SourceId];
             transaction.Used++;
+            // 同一张牌重试时保留光环前的费用，生成或暂存领回时的直接减费不会记入永久附魔。
             if (!transaction.IsHeroPowerActivation && transaction.SourceCardId == "TIME_EVENT_999")
             {
-                source = Generic.ChangeEntityBlock(controller, source, Cards.FromId("TIME_EVENT_999t"), false);
+                source = Generic.ChangeEntity(controller, source, Cards.FromId("TIME_EVENT_999t"), false, preserveCost: true);
                 source[GameTag.REWIND] = 0;
                 game.AuraUpdate();
             }
             if (!transaction.IsHeroPowerActivation && Clocksworth.Contains(transaction.SourceCardId))
             {
-                // 同一张牌重试时保留光环前的生成费用，直接减费不会记入永久附魔。
                 source = Generic.ChangeEntity(controller, source, Cards.FromId(Clocksworth[transaction.Used]), false, preserveCost: true);
                 // Variant tags are definition defaults; discard the previous variant's entity override.
                 source[GameTag.REWIND] = source.Card[GameTag.REWIND];
