@@ -968,6 +968,8 @@ internal static partial class TurnValueExperiment
             }
             int turnSeed = Salt(seed, actor, game.Turn);
             FairBotState.FairWorldTemplate template = null;
+            GumbelRejection rejected = null;
+            int attempts = 0;
             var root = CreateRoot(turnSeed);
             using var evalCache = CacheTurnEvaluation(root);
             var book = search.AnalyzeIntent && !string.IsNullOrEmpty(search.DeckPlans)
@@ -1114,6 +1116,7 @@ internal static partial class TurnValueExperiment
                         var lane = new SearchLane(action, w, rolloutNumbers[w]++, w == 0 ? root : secondRoot,
                             trie == null ? rootLog.Clone() : rootLog, trie == null ? replyRoot?.Clone() : replyRoot);
                         lane.Node = trie?[w];
+                        attempts++;
                         if (Advance(lane, legal[action], moves[action], 0, running, completed)) return Win(lane);
                     }
                 }
@@ -1854,7 +1857,7 @@ internal static partial class TurnValueExperiment
             {
                 var state = TryV7Simulation(() =>
                     (template ??= GumbelTemplate(game, actor, trace, explicitOwnDeck)).Instantiate(worldSeed));
-                if (state == null) trace.RejectGumbel(actor, game.Turn);
+                if (state == null) rejected = trace.RejectGumbel(actor, game.Turn, current: rejected);
                 return state;
             }
 
@@ -1998,7 +2001,7 @@ internal static partial class TurnValueExperiment
                         legalHere ? before.ApplyLegal(move) : before.Apply(move));
                     if (next == null)
                     {
-                        trace.RejectGumbel(actor, game.Turn, lane.RootIndex, step);
+                        rejected = trace.RejectGumbel(actor, game.Turn, lane.RootIndex, step, rejected);
                         return false;
                     }
                     if (rerankEv) randomStep = BeamStepIsRandom(rng, deckCount, draws, next.FingerprintGame, actor);
@@ -2306,6 +2309,10 @@ internal static partial class TurnValueExperiment
 
             AutoSearchResult Finish(int chosen, bool deterministicWin = false)
             {
+                // 实战不写逐步轨迹。只为发生拒绝的决策保留实际发起数和搜索是否返回动作。
+                if (rejected != null)
+                    rejected.Outcome = $"decision={DecisionCount} budget={totalK} attempts={attempts} visits={visits.Sum()} " +
+                        $"fallback={(chosen < 0 ? 1 : 0)} timed={(StoppedForTime ? 1 : 0)}";
                 try { Explain(chosen); }
                 catch (Exception e) when (e is not OutOfMemoryException) { }
                 if (siblingLanes?.Count >= 2) LogSiblingGroup();
