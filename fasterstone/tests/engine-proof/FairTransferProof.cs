@@ -15,6 +15,8 @@ internal static class FairTransferProof
             var spell = Smuggle(seat, "CS2_029", false);
             Core2026Proof.Check(minion == spell, "Private card type or identity changed simulated history.");
             Smuggle(seat, "CS2_029", true);
+            TransferredRoots(seat, fromDeck: false);
+            TransferredRoots(seat, fromDeck: true);
             var game = HistoryFactsProof.Fixture();
             if (seat == 2) End(game);
             var branch = Root(game, seat).FingerprintGame;
@@ -31,6 +33,53 @@ internal static class FairTransferProof
             TrackOwnDeck = true, RemoveOpponentSecrets = true, MaterializeOwnDeckTriggers = true,
             ShowOwnCarriedCards = true, ShowPublicCaptures = true
         }).Instantiate(37);
+
+    private static void TransferredRoots(int seat, bool fromDeck)
+    {
+        var game = HistoryFactsProof.Fixture();
+        if (seat == 2) End(game);
+        var owner = game.CurrentPlayer;
+        var enemy = owner.Opponent;
+        IPlayable roots;
+        if (fromDeck)
+        {
+            roots = Entity.FromCard(enemy, Cards.FromId("CORE_AT_037"), zone: enemy.DeckZone);
+            Generic.DrawFrom(owner, enemy, roots);
+        }
+        else
+        {
+            Summon(owner, "JAIL_205");
+            roots = Add(enemy, "CORE_AT_037");
+            End(game);
+            End(game);
+        }
+
+        var legal = owner.Options().Where(t => t.Source?.Id == roots.Id).Select(BotAction.From).ToArray();
+        var hit = legal.Single(a => a.ChooseOne == 1 && a.Target == enemy.Hero.Id);
+        var summon = legal.Single(a => a.ChooseOne == 2);
+        foreach (var live in new[] { game, game.CloneExact(), Game.LoadSnapshot(game.SaveSnapshot()) })
+        {
+            var root = Root(live, seat);
+            Core2026Proof.Check(root.Actions.Where(a => a.Source == roots.Id).SequenceEqual(legal),
+                "Transferred Living Roots lost targets or gained a spurious untargeted action.");
+            var damage = root.Apply(hit).FingerprintGame.CurrentPlayer;
+            var swarm = root.Apply(summon).FingerprintGame.CurrentPlayer;
+            Core2026Proof.Check(damage.Opponent.Hero.Damage == enemy.Hero.Damage + 2 &&
+                swarm.BoardZone.Count(m => m.Card.Id == "AT_037t") == 2 &&
+                root.FingerprintGame.IdEntityDic[roots.Id].Zone == root.FingerprintGame.CurrentPlayer.HandZone,
+                "Transferred modes must resolve independently for their new controller.");
+            var held = live.IdEntityDic[roots.Id];
+            Core2026Proof.Check(held.Zone == live.CurrentPlayer.HandZone && held.ChooseOnePlayables.All(o =>
+                o.Controller == live.CurrentPlayer && o.Zone == live.CurrentPlayer.SetasideZone &&
+                o[Generic.PrivateDecisionOfferTag] == seat && o[GameTag.PARENT_CARD] == held.Id),
+                "Private options must follow their parent through a transfer.");
+        }
+        var other = Root(game, enemy.PlayerId).FingerprintGame;
+        Core2026Proof.Check(!other.IdEntityDic.Values.Any(c => c.Card.Id is "AT_037a" or "AT_037b"),
+            "The other seat must not inherit private options from the new hand.");
+        ChooseOneProof.PlayOption(game, owner, roots, 2);
+        Core2026Proof.Check(owner.BoardZone.Count(m => m.Card.Id == "AT_037t") == 2, "Live transferred summon.");
+    }
 
     private static string Smuggle(int seat, string id, bool revealed)
     {
