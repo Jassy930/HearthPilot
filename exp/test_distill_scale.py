@@ -286,6 +286,205 @@ def zstd():
     return zstd
 
 
+@pytest.fixture
+def compressed_tail(tmp_path, zstd):
+    held = tmp_path / "held.json"
+    held.write_text("[4, 40]")
+    for part, seeds in enumerate(((1, 30, 2), (10, 4, 20, 3, 40))):
+        with (tmp_path / f"rollout-{part}.jsonl.zst").open("wb") as out:
+            for seed in seeds:
+                for seat in (1, 2):
+                    g = dict(sample(.7), Seed=seed, Seat=seat, Winner=seat)
+                    g["Steps"][0]["State"]["Dense128"][17] = seed + seat / 10
+                    out.write(zstd.compress((json.dumps(g) + "\n").encode()))
+    args = SimpleNamespace(offline_dirs=[tmp_path], holdout_seeds=held, data_index=tmp_path / "index.pt",
+                           evaluate=False, batch_games=4, seed=42, workers=0, validation_workers=0,
+                           in_turn_vf_weight=.25, turn0_weight=1.5, gumbel_cvisit=10., gumbel_cscale=.5,
+                           q_norm="none", q_norm_eps=.01, decks=dict(DECKS, other=DECKS["mine"]))
+    train, val, reserved, _ = prepare_data(args, tiny(5, 17, mask_hand_age=True))
+    assert list(map(len, (train, val, reserved))) == [6, 6, 4]
+    return args, val
+
+
+@pytest.mark.parametrize("device,head,history", [
+    ("cpu", "v3", "public_counts"), ("cpu", "flat", "counts"), ("cpu", "query", "recent"),
+    pytest.param("cuda", "query", "recent", marks=pytest.mark.skipif(
+        not torch.cuda.is_available(), reason="CUDA BF16")),
+])
+def test_full_validation_prefetch_preserves_order_tail_targets_and_rng(compressed_tail, device, head, history):
+    args, val = compressed_tail
+    args.device, args.bf16 = device, device == "cuda"
+    model = tiny(5, 7, history != "counts", mask_hand_age=True, action_head=head, public_history=history).to(device)
+    collector = tiny(5, 8, mask_hand_age=True).to(device).eval()
+
+    def validate():
+        with patch.object(auto, "search_policy_target", wraps=auto.search_policy_target) as target:
+            results = auto.validate_own_games(model, collector, val, VOCAB, args, prior_models={None: collector})
+        batches = [(call.args[1], call.args[2]["search_q"], call.args[2]["search_visits"])
+                   for call in target.call_args_list]
+        assert [len(q) for _, q, _ in batches] == [8, 4]
+        return results, batches
+
+    expected = validate()
+    cpu_rng, python_rng = torch.get_rng_state(), random.getstate()
+    if args.bf16:
+        cuda_rng = torch.cuda.get_rng_state()
+    args.validation_workers = 2
+    with patch.object(auto, "load_indexed_games", side_effect=AssertionError("unexpected main-process read")):
+        actual = validate()
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert args.workers == 0 and torch.equal(cpu_rng, torch.get_rng_state()) and python_rng == random.getstate()
+    if args.bf16:
+        assert torch.equal(cuda_rng, torch.cuda.get_rng_state())
+
+
+def test_prefetch_rejects_missing_tail_or_reordered_seats(compressed_tail):
+    args, val = compressed_tail
+    args.workers, args.device = 1, "cpu"
+    config = tiny(5, 17, mask_hand_age=True).config
+    first, tail = [distill_data._pack_cpu(items, args=args, vocab=VOCAB, config=config)
+                   for items in auto.batches(val, args.batch_games)]
+    swapped = [val[-1], val[-2]]
+    assert swapped[0].seed == swapped[1].seed and swapped[0].offset != swapped[1].offset
+    for result in ([first], [first, (swapped, tail[1])], [first, (tail[0], first[1])]):
+        with patch.object(torch.utils.data, "DataLoader", return_value=result), pytest.raises(ValueError):
+            list(distill_data.training_batches(val, args, VOCAB, config))
+
+
+def test_probe_and_reference_reencoding_keep_raw_games(compressed_tail):
+    args, val = compressed_tail
+    args.device, args.bf16, args.validation_workers = "cpu", False, 1
+    student = tiny(5, 1, True, mask_hand_age=True, public_history="recent")
+    prior = tiny(5, 2, mask_hand_age=True).eval()
+    legacy = tiny(5, 3, True, mask_hand_age=True).eval()
+    with patch.object(distill_data, "training_batches", side_effect=AssertionError("unexpected prefetch")):
+        for models, probe in (({None: prior}, True), ({None: legacy}, False), ({None: prior, 1: legacy}, False)):
+            metrics = auto.validate_own_games(student, prior, val, VOCAB, args, prior_models=models, probe=probe)
+            assert metrics["val_policy_kl"] is not None
+        args.value_anchor_weight = .2
+        metrics = auto.validate_own_games(student, prior, val, VOCAB, args, prior_models={None: prior})
+        assert "val_value_anchor_mse" in metrics
+
+
+@pytest.mark.parametrize("mode", ["exit", "distill"])
+def test_validation_workers_can_change_at_resume(tmp_path, compressed_tail, monkeypatch, mode):
+    args, _ = compressed_tail
+    path = tmp_path / "prior.pt"
+    auto.save_checkpoint(path, tiny(5, 18, mask_hand_age=True), VOCAB)
+    monkeypatch.setattr(distill, "random_model", tiny)
+    monkeypatch.setattr("multideck.load_decks", lambda *_: args.decks)
+
+    def run(name, *options):
+        common = ["--offline-dirs", str(tmp_path), "--data-index", str(args.data_index), "--device", "cpu",
+                  "--batch-games", "4", "--holdout-seeds", str(args.holdout_seeds), "--defer-holdout",
+                  "--out", str(tmp_path / name), "--mask-hand-age", "--seed", "42", "--save-every", "1"]
+        if mode == "exit":
+            argv = ["auto", "exit", "--init", str(path), "--no-omniscient-critic", "--update-epochs", "1"]
+        else:
+            argv = ["distill", "--student", "multideck", "--collector", str(path), "--public-history", "recent",
+                    "--action-head", "query", "--epochs", "2"]
+        with patch.object(sys, "argv", [*argv, *common, *options]):
+            (auto if mode == "exit" else distill).main()
+
+    def compare():
+        serial, prefetched = (torch.load(tmp_path / name / "resume.pt", weights_only=True)
+                              for name in ("serial", "prefetch"))
+        for key in ("state_dict", "optimizer", "rng"):
+            torch.testing.assert_close(serial[key], prefetched[key], atol=0, rtol=0)
+        stats = torch.load(args.data_index if mode == "distill" else path, weights_only=True)
+        for key in ("mean", "std"):
+            expected = stats[key] if mode == "distill" else stats["state_dict"]["dense_" + key]
+            assert torch.equal(serial["state_dict"]["dense_" + key], expected)
+
+    if mode == "exit":
+        run("serial")
+        with patch.object(auto, "validate_own_games", wraps=auto.validate_own_games) as validate:
+            run("prefetch", "--validation-workers", "1")
+            assert validate.call_count == 2
+        compare()
+        run("prefetch", "--resume")
+        assert (tmp_path / "serial/exit-log.jsonl").read_bytes() == (tmp_path / "prefetch/exit-log.jsonl").read_bytes()
+    else:
+        run("serial", "--max-updates", "1")
+        run("prefetch", "--workers", "1", "--validation-workers", "1", "--max-updates", "1")
+        compare()
+        run("serial", "--resume")
+        run("prefetch", "--resume", "--workers", "1")
+
+        def metrics(name):
+            _, rows = read_run(tmp_path / name, final_key="public_history")
+            assert [r["step"] for r in rows] == [0, 1, 2, 3, 4]
+            return [{k: v for k, v in r.items() if k not in ("seconds", "evaluation_seconds", "validation_workers")}
+                    for r in rows]
+        assert metrics("serial") == metrics("prefetch")
+    compare()
+
+
+def test_exit_skip_epoch_copies_preserves_tail_recovery_and_evaluation(tmp_path, compressed_tail):
+    args, _ = compressed_tail
+    prior = tmp_path / "init.pt"
+    auto.save_checkpoint(prior, tiny(5, 18, mask_hand_age=True), VOCAB)
+
+    def run(name, *flags):
+        argv = ["auto", "exit", "--init", str(prior), "--no-omniscient-critic", "--device", "cpu",
+                "--update-epochs", "1", "--batch-games", "4", "--seed", "42", "--offline-dirs", str(tmp_path),
+                "--data-index", str(args.data_index), "--holdout-seeds", str(args.holdout_seeds),
+                "--defer-holdout", "--out", str(tmp_path / name), *flags]
+        with patch.object(sys, "argv", argv):
+            auto.main()
+
+    skip = "--skip-epoch-copies"
+    for extra in ([], ["--save-every", "3", "--update-epochs", "2"]):
+        with pytest.raises(SystemExit):
+            run("invalid", skip, *extra)
+    run("full", "--save-every", "3")
+    run("light", "--save-every", "3", skip)
+    full, light = tmp_path / "full", tmp_path / "light"
+    assert {p.name for p in full.glob("*.pt")} == {"epoch-0001.pt", "best.pt", "final.pt", "resume.pt"}
+    with pytest.raises(SystemExit):
+        run("full", skip, "--resume")
+    with patch.object(auto, "online_update", side_effect=AssertionError("repeated tail batch")):
+        run("light", skip, "--resume")
+    assert {p.name for p in light.glob("*.pt")} == {"final.pt", "resume.pt"}
+    assert (full / "exit-log.jsonl").read_bytes() == (light / "exit-log.jsonl").read_bytes()
+    a, b = (torch.load(path / "resume.pt", weights_only=True) for path in (full, light))
+    assert len(b["updates"]) == 2 and len(b["ids"]) == 6
+    for path in [*full.glob("*.pt"), light / "final.pt"]:
+        saved = torch.load(path, weights_only=True)
+        assert saved["epoch"] == 1 and saved["vocab"] == VOCAB
+        torch.testing.assert_close(b["state_dict"], saved["state_dict"], rtol=0, atol=0)
+
+    # 原来仅有一个滚动恢复点时，允许在第二批前改为精简落盘。
+    update = auto.online_update
+    split = tmp_path / "split"
+
+    def interrupt(*args, **kwargs):
+        if (split / "resume.pt").exists():
+            raise InterruptedError
+        return update(*args, **kwargs)
+
+    with patch.object(auto, "online_update", interrupt), pytest.raises(InterruptedError):
+        run("split", "--save-every", "1")
+    assert {p.name for p in split.glob("*.pt")} == {"resume.pt"}
+    stopped = torch.load(split / "resume.pt", weights_only=True)
+    assert len(stopped["updates"]) == 1 and "skip_epoch_copies" not in json.loads(stopped["settings"])["options"]
+    with pytest.raises(ValueError, match="Resume requires"):
+        run("split", skip, "--resume", "--lr", ".001")
+    with patch.object(auto, "online_update", wraps=update) as resumed:
+        run("split", skip, "--resume")
+        assert resumed.call_count == 1 and len(resumed.call_args.args[4]) == 2
+    assert {p.name for p in split.glob("*.pt")} == {"final.pt", "resume.pt"}
+    assert (split / "exit-log.jsonl").read_bytes() == (full / "exit-log.jsonl").read_bytes()
+    c = torch.load(split / "resume.pt", weights_only=True)
+    assert a["settings"] == b["settings"] == c["settings"]
+    for key in ("state_dict", "optimizer", "rng", "updates", "ids"):
+        torch.testing.assert_close(a[key], b[key], rtol=0, atol=0)
+        torch.testing.assert_close(a[key], c[key], rtol=0, atol=0)
+    for name in ("resume.pt", "final.pt"):
+        loaded, _ = auto.load_checkpoint(split / name, "cpu")
+        torch.testing.assert_close(loaded.state_dict(), a["state_dict"], rtol=0, atol=0)
+
+
 def test_cold_start_checks_raw_states_before_network_masking():
     g = sample(0.)
     for row in g["Steps"]:

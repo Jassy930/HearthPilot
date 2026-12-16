@@ -58,6 +58,30 @@ def test_final_batch_does_not_trigger_an_extra_probe(run):
     assert once["longest_checkpoint_gap_s_est"] == pytest.approx(1 + .04 * 101 + .02 * 320)
 
 
+def test_parallel_validation_and_serial_probe_use_separate_costs(run):
+    path = run / "metrics.jsonl"
+    rows = list(map(json.loads, path.read_text().splitlines()))
+    for row in rows:
+        step = row["step"]
+        row["validation_workers"] = 2
+        row["evaluation_seconds"] = 320 * .01 if not step else 320 * .005 if step == 101 else 128 * .02
+        row["seconds"] -= 320 * (.01 + (.015 if step == 101 else 0))
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    result = estimate(run, 403, 1000, 25, lr=3e-6)
+    assert result["validation_workers"] == 2
+    assert result["probe_game_ms_est"] == pytest.approx(20)
+    assert result["validation_game_ms_est"] == pytest.approx(5)
+    assert result["first_checkpoint_s_est"] == pytest.approx(18)
+    assert result["to_final_report_s_est"] == pytest.approx(9 + 101 * .04 + 1000 * .015 + 4 * 128 * .02)
+    assert result["longest_checkpoint_gap_s_est"] == pytest.approx(5.04)
+    for key in ("evaluation_seconds", "validation_workers"):
+        changed = [dict(row) for row in rows]
+        del changed[2][key]
+        path.write_text("".join(json.dumps(row) + "\n" for row in changed))
+        with pytest.raises(ValueError, match="validation workers"):
+            estimate(run, 403, 1000, 25, lr=3e-6)
+
+
 @pytest.mark.parametrize("change,reason", [
     ({"lr": 3e-6}, "learning rate"), ({"defer_holdout": False}, "without holdout"),
     ({"step": 77}, "regular probes"), ({"seconds": 1.}, "increasing"),

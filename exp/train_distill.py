@@ -181,7 +181,12 @@ def run(args):
     train, val, holdout, source = prepare_data(args, model, keep_stats=bool(args.from_collector or args.init_v3))
 
     def validate(rows, prefix="val"):
-        metrics = auto.validate_own_games(model, collector, rows, vocab, args, prior_models={None: collector})
+        before = time.perf_counter()
+        metrics = auto.validate_own_games(model, collector, rows, vocab, args, prior_models={None: collector},
+                                          probe=prefix == "probe")
+        if getattr(args, "validation_workers", 0) and prefix != "holdout":
+            # 预读全验与串行抽查的每局成本不同，估算扩量时间时分开测量。
+            metrics.update(validation_workers=args.validation_workers, evaluation_seconds=time.perf_counter() - before)
         return {key.replace("val_", prefix + "_", 1): value for key, value in metrics.items()}
 
     def full_validation():
@@ -358,6 +363,7 @@ def main():
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--batch-games", type=int, default=4)
     parser.add_argument("--workers", type=int, default=0, help="并行读取和编码训练批次的 CPU 进程数，0 为串行")
+    auto.add_validation_workers(parser)
     parser.add_argument("--epochs", type=int, default=1)
     parser.add_argument("--lr", type=float)
     parser.set_defaults(in_turn_vf_weight=0.25, eot_vf_weight=2.5, turn0_weight=1.5,
@@ -390,8 +396,8 @@ def main():
     if args.combat_bias and not args.evaluate and (args.student != "multideck" or args.action_head != "flat"
                                                    or args.from_collector or getattr(args, "init_v3", None)):
         parser.error("--combat-bias requires a random multideck student with --action-head flat")
-    if args.workers < 0:
-        parser.error("--workers must be non-negative")
+    if args.workers < 0 or args.validation_workers < 0:
+        parser.error("--workers and --validation-workers must be non-negative")
     if args.single_win_odds != 1 and (args.evaluate or getattr(args, "search_change_weight", 1) != 1):
         parser.error("--single-win-odds requires training with unweighted search rows")
     if args.bound_attacks and (args.from_collector or getattr(args, "init_v3", None)):
