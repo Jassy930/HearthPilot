@@ -1,0 +1,13 @@
+model,change,games,games_flipped,positions,flips,mean_abs_value_change,mean_tv
+R12a,postgame-second,820,618,33306,1218,0.08087214,0.02888907
+R12a,postgame-second-ordinary,770,576,30604,1136,0.08287995,0.02920161
+aprime,postgame-second,820,597,33306,1200,0.07784926,0.02810141
+aprime,postgame-second-ordinary,770,556,30604,1125,0.08032597,0.02840426
+base,postgame-second,820,447,33306,734,0.063575,0.01720012
+base,postgame-second-ordinary,770,412,30604,673,0.06582528,0.01740609
+lexquery,postgame-second,820,401,33306,607,0.04721518,0.01384268
+lexquery,postgame-second-ordinary,770,369,30604,554,0.04882071,0.01397257
+R12a,legacy-seat,50,45,4510,135,0.06318616,0.02522141
+aprime,legacy-seat,50,47,4510,128,0.05308754,0.02447992
+base,legacy-seat,50,40,4510,90,0.0360546,0.01507839
+lexquery,legacy-seat,50,39,4510,86,0.02977671,0.01283116
