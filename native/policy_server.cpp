@@ -148,6 +148,15 @@ static string control(string command, const string& vocab, const Engine& engine)
     if (command == R"({"op":"stats"})") {
         if (engine.prepared != deck_inputs::Mode::off)
             cerr << "Deck prepared rows=" << engine.prepared_rows << '\n';
+#ifdef HEARTHPILOT_RECENT_GRAPH
+        if (engine.split_recent) {
+            const auto& p = engine.policy_events;
+            const auto& v = engine.value_events;
+            cerr << "Recent graph calls=" << p.calls.load() + v.calls.load()
+                 << " captured=" << p.captures.load() + v.captures.load()
+                 << " replayed=" << p.replays.load() + v.replays.load() << '\n';
+        }
+#endif
         ostringstream out;
         out << R"({"rows":)" << engine.rows << R"(,"batches":)" << engine.batches
             << R"(,"graphs":)" << engine.cache.size() + engine.graph_count << R"(,"ties":)" << engine.ties
@@ -184,6 +193,13 @@ int main(int argc, char** argv) try {
         } else cerr << "No supported deck preparation, using original methods\n";
     }
 
+#ifdef HEARTHPILOT_RECENT_GRAPH
+    if (engine.prepared == deck_inputs::Mode::recent) {
+        engine.split_recent = engine.policy_events.split(engine.model.get_method("prepared_policy").graph()) &&
+                              engine.value_events.split(engine.model.get_method("prepared_values").graph());
+        cerr << (engine.split_recent ? "Recent graph enabled\n" : "Unsupported recent graph, keeping prepared methods\n");
+    }
+#endif
     int listener = checked(socket(AF_INET, SOCK_STREAM, 0));
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
