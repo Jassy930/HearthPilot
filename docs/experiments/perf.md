@@ -2827,6 +2827,21 @@ client=$PWD/exp/bin/Release/net10.0/Experiment
 - 按两个客户端的逆序释放顺序和两轮角色核对。A′ 分支策略跨批命中 3,228,061 行、批内命中 584,954 行，只发送 43.26%。对手两组分别发送 43.04% / 42.91%。readquery 启动已确认 `flat_v1 recent`，公开历史不走无历史的预测缓存。原服务没有收到 `stats`，无法从启动声明反推实际预处理行数、合批宽度和起始牌表编码缓存命中率。
 - `deck_v2` 在服务主线程按策略、估值顺序分开前向，两者完成后才回包。无历史模型可混批，近分等原尺寸请求另入工作线程。起始牌表编码缓存按去重后牌表数和宽度区分，同一块缺任何一副就会按原尺寸重新编码。不同分组会影响 BF16 结果，不能为提速直接删行或改分组。
 
+### 从两轮实战摘要独立提取排行榜成本
+
+2026-12-16。在带有 `9519d8d` 计时和分片校验的主线源码根执行[只读汇总](../../native/duel_costs.py)。输入为已完成的 `sample.sh --duel` 目录。每个目录只出一行 CSV，以目录名 `run` 对应实战记录。模型名和对手按原启动清单核实，输出不含权重路径。终局与事后判负共用一行，真实调度另列 `search=scheduled`。不读取模型和训练样本，不生成或改写胜率。
+
+```sh
+python -B native/test_duel_costs.py
+python -B native/duel_costs.py "$aprime" "$readquery" > "$out/costs.csv"
+```
+
+- 读取 `plan.json`、`duel-run.tsv`、`duel.json` 和两轮 `primary-*`、`opponent-*` 的 JSONL 与日志，排除预热。只接收双座步数齐全的完整实战。用 `duel_conditions` 核对两轮角色，用 `timed_result` 验证 `DecisionTimes`、两次换牌、`Steps` 和 `OpponentSteps`。用 `audit_search_logs` 核对分片，保留发生搜索拒绝的整局。若有 `report.json`，比对原生结算、搜索调度、双方决策数和均值，有回合统计时再比对回合数、分位和停搜数。成功时 `report_checked=True`。
+- `candidate` 在第一轮使用 `Seat`、第二轮使用 `3 - Seat`，`baseline` 取另一座。两轮原始时钟合并排序，取第 ⌈p × 样本数⌉ 个值。双方的 `decision_p50_ms`、`decision_p95_ms`、`decision_p99_ms` 统计第 1 回合起的单次决策。`turn_*` 按局、座、回合累加，含各自的第 0 回合换牌，与原报告回合分位一致。`play_turn_*` 去掉换牌回合。无对应样本时留空。
+- 同级 `$run.time` 须为这次完整脚本的英文 GNU `time -v` 记录。`wall_s` 含服务启动、预热和校验，`games_h` 为每小时实战局数，`decisions_per_second` 为双方非换牌决策总数除以墙钟秒。`user_s`、`system_s` 为累计 CPU 秒，`max_process_rss_kib` 是单个进程最大 RSS。没有该文件时这六项留空。两轮最慢分片用时之和及其折算吞吐仅列为 `estimated_engine_*`。摘要无法给出整组同时驻留峰值、显存峰值和搜索节点吞吐。
+
+Mac 只用无模型合成数据验证，配合主线 `9519d8d` 和 `d206f91` 各通过 8 项检查。另与后者生成的无时限报告和事后 500 毫秒报告交叉核对，均通过。两种子、两片、两轮共 8 局，候选的单次决策、含换牌回合、实战回合 P50 分别为 2、4、3 毫秒，对手单次 P50 为 70 毫秒。拒绝局保留，错误座次、分片复用、缺失对手计时、时限混用和报告不一致均停止输出。未在真实目录执行。上表两组原始墙钟 172.83、355.54 秒与决策数可用于核对首次导出。
+
 ### 同一批量核验预处理
 
 在有 `--data-index` 的主线源码根目录，使用[同批对照](../../native/bench_recent_compare.py)。`original` 为 run43 原服务，`recent` 为 `a140faf` 的独立目标，`query` 为本批 readquery，`shard` 为本批 9000000 起训练目录的第 0 压缩片，`index` 为同批 8,192 局训练索引。输出目录须不存在。由主控在 GPU 窗口内执行。
