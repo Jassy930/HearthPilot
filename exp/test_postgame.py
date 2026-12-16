@@ -698,6 +698,21 @@ class PostgameTest(unittest.TestCase):
                             with self.assertRaises(ValueError):
                                 check_policy(requested, path)
 
+    def test_sealed_initiative_is_explicit_and_constant(self):
+        self.log.write_text(choices())
+        for candidate in ("b100", "lexquery100"):
+            pair = (candidate, "r12a")
+            requests, _ = review(self.log, 1, code(), deck_context=candidate == "lexquery100")
+            check_requests(requests, pair)
+            for i, key in enumerate(("hasCoin", "weWentFirst", "weWentFirst")):
+                req = json.loads(requests[i])
+                flipped = not req.pop(key)
+                for change in ({}, {key: int(not flipped)}, {key: flipped}):
+                    bad = requests.copy()
+                    bad[i] = json.dumps({**req, **change})
+                    with self.subTest(candidate=candidate, i=i, change=change), self.assertRaisesRegex(ValueError, "先后手"):
+                        check_requests(bad, pair)
+
     def test_public_model_requires_a_sealed_prefix_and_a_context_aware_advisor(self):
         self.log.write_text(choices())
         pair = ("lexquery100", "r12a")
@@ -770,6 +785,6 @@ class PostgameTest(unittest.TestCase):
         rows[1]["models"] = [dict(step=dict(type="ACTIVATE_OLD_GOD", ability=ability))
                              for ability in ("BE_013t1", "BE_013t2")]
         page = render(rows, requests, ["exflat", "r12a"])
-        for label in ("克苏恩的愤怒", "克苏恩的领域", "炽炎战斧", "符文宝珠", '"hasCoin":false'):
+        for label in ("克苏恩的愤怒", "克苏恩的领域", "炽炎战斧", "符文宝珠", '"hasCoin":false', '"weWentFirst":true'):
             self.assertIn(label, page)
         self.assertNotIn(code(), page)

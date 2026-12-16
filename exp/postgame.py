@@ -415,6 +415,7 @@ def review(path, number, code="", answers=(), *, deck_context=False):
 
 
 def check_requests(requests, models):
+    first = None
     for raw in requests:
         req = json.loads(raw)
         kind = req.get("type")
@@ -422,6 +423,13 @@ def check_requests(requests, models):
         if (kind not in ("advise", "mulligan", "choose") or not isinstance(code, str)
                 or not code.strip() or code.startswith("@") or req.get("matchId", 0) != 0):
             raise ValueError("需要独立的赛后请求和本人牌码原文")
+        marker = req.get("hasCoin" if kind == "mulligan" else "weWentFirst")
+        if type(marker) is not bool:
+            raise ValueError("赛后请求缺少明确的先后手")
+        current = not marker if kind == "mulligan" else marker
+        if first is not None and first != current:
+            raise ValueError("同一局的先后手不一致")
+        first = current
         if "lexquery100" not in models:
             continue
         if (req.get("matchId") != 0 or req.get("postgameDeckConfirmed") is not True
@@ -493,7 +501,8 @@ def render(rows, requests, order):
             continue
         req = json.loads(requests[row["request"]])
         state = {k: req[k] for k in ("ownHero", "enemyHero", "ownBoard", "enemyBoard", "ownHand", "offered",
-                                    "choiceOptions", "choiceSource", "enemyHandCount", "opponentClass", "hasCoin")
+                                    "choiceOptions", "choiceSource", "enemyHandCount", "opponentClass", "hasCoin",
+                                    "weWentFirst")
                  if k in req}
         ids = {state.get("choiceSource")}
         ids.update(m.get("step", {}).get("ability") for m in row["models"])
@@ -545,6 +554,7 @@ def main():
         rows = dict(order=order, rows=rows)
         name = "review.json"
     else:
+        check_requests(requests, ("lexquery100",) if args.deck_context else ())
         args.out.mkdir(mode=0o700)
         with req_file.open("x", encoding="utf-8") as f:
             f.write(batch)

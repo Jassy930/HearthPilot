@@ -265,17 +265,18 @@ async function verifyLiveAdvisor(model) {
         await withAdvisor(['mull_draws=4', 'plan_reuse=0'], async ask => {
             const sealed = { matchId: 0, postgameDeckConfirmed: true, postgameHistoryComplete: true,
                 deckCode: require('../standard-decks-v3722.json')['光铸骑'] };
-            const mull = { ...sealed, type: 'mulligan', opponentClass: 'MAGE', historyEvents: [],
+            const mull = { ...sealed, type: 'mulligan', hasCoin: false, opponentClass: 'MAGE', historyEvents: [],
                 offered: ['JAIL_328', 'JAIL_328', 'JAIL_397'].map((cardId, i) => ({ entityId: 31 + i, cardId, cost: 2 })) };
             await ask({ ...mull, postgameDeckConfirmed: false }, false);
             assert.equal(liveRows.length, 0);
             await ask(mull);
             assert.equal(liveRows.length, 32);
             for (const row of liveRows) {
+                assert.equal(row.dense[33], 1);
                 assert.equal(row.piles[0].reduce((sum, [, n]) => sum + n, 0), 36);
                 assert.deepEqual(row.counts, Array(32).fill(0));
             }
-            const req = { ...initial, ...sealed, ownHero: { ...initial.ownHero, class: 'PALADIN' },
+            const req = { ...initial, ...sealed, turn: 8, weWentFirst: false, ownHero: { ...initial.ownHero, class: 'PALADIN' },
                 ownDeckRemaining: ['JAIL_328', 'BE_143', 'JAIL_328'], oppPlayed: ['CS2_182'], temporal12: undefined,
                 historyEvents: [{ turn: 3, eventType: 1, sourceCardId: 'CS2_182' },
                     ...Array(255).fill({ turn: 5, eventType: 2, isOwn: true }),
@@ -294,12 +295,14 @@ async function verifyLiveAdvisor(model) {
             assert.equal(liveRows.length, start);
             const reply = await ask(req);
             assert(!reply.policyFallback && !reply.searchRejected && reply.nodes > 0);
+            for (const row of liveRows.slice(start)) assert.equal(row.dense[33], 0);
             check(liveRows[start]);
             start = liveRows.length;
             const chosen = await ask({ ...req, type: 'choose', choiceType: 'GENERAL', pendingChoice: true,
                 choiceOptions: [{ entityId: 701, cardId: 'CORE_EX1_606', cost: 2 }, { entityId: 702, cardId: 'CS2_120', cost: 2 }] });
             assert.equal(liveRows.length - start, 2, 'A tied choice must not reuse the pre-draw deck after casting.');
             assert.equal(chosen.postgameChoiceImmediateOnly, true);
+            for (const row of liveRows.slice(start)) assert.equal(row.dense[33], 0);
             check(liveRows[start]);
             check(liveRows[start + 1]);
             console.log('Sealed advisor deck_v2 mulligan, root and choice frames passed.', liveRows.length);

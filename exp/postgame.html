@@ -83,13 +83,13 @@ data.rows.forEach((row,index)=>{
  const info=add(box,"section")
  if(s.ownHero){
    const h=s.ownHero
-   add(info,"p",hero(h,"我方")+"　"+(h.baseMana+h.tempMana-h.usedMana-h.overloadLocked)+" 可用法力")
+   add(info,"p",hero(h,"我方")+"　"+(s.weWentFirst?"我方先手":"我方后手")+"　"+(h.baseMana+h.tempMana-h.usedMana-h.overloadLocked)+" 可用法力")
    add(info,"p",hero(s.enemyHero,"对方")+"　"+s.enemyHandCount+" 张手牌")
    add(info,"p","我方场上　"+list(s.ownBoard,true),"note")
    add(info,"p","对方场上　"+list(s.enemyBoard,true),"note")
    add(info,"p","手牌　"+list(s.ownHand))
  }else{
-   add(info,"p","对手 "+(classes[s.opponentClass]||s.opponentClass)+"　"+(s.hasCoin?"后手 · 有硬币":"先手"))
+   add(info,"p","对手 "+(classes[s.opponentClass]||s.opponentClass)+"　"+(s.hasCoin?"我方后手 · 有硬币":"我方先手"))
    add(info,"p","起手　"+list(s.offered))
  }
  if(s.choiceOptions)add(info,"p",(s.choiceSource?card(s.choiceSource)+" · ":"")+"候选　"+list(s.choiceOptions))
