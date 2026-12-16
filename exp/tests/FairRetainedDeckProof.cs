@@ -1,0 +1,105 @@
+using System.Text.Json;
+using SabberStoneCore.Actions;
+using SabberStoneCore.Enums;
+using SabberStoneCore.Kettle;
+using SabberStoneCore.Model;
+using SabberStoneCore.Model.Entities;
+using SabberStoneCore.Tasks.PlayerTasks;
+
+internal static partial class TurnValueExperiment
+{
+    private static void VerifyRetainedDeck()
+    {
+        foreach (int seat in new[] { 1, 2 })
+        foreach (string id in new[] { "JAIL_509", "JAIL_719" })
+        {
+            bool backlog = id == "JAIL_509";
+            string host = backlog ? "JAIL_509e" : "JAIL_719e2";
+            var deck = Enumerable.Repeat("CS2_182", 20).ToArray();
+            deck[0] = deck[12] = "CS2_029";
+            deck[1] = "CS2_231";
+            deck[2] = id;
+            var start = FairFixture(own: deck, mulligan: true);
+            var prefix = FairTrace(start, opening: true);
+            int swapped = Seat(start, seat).HandZone.Single(c => c.Card.Id == "CS2_029").Id;
+            for (int s = 2; s >= 1; s--)
+                FairMove(start, prefix, t => t.Controller.PlayerId == s && t is ChooseTask c &&
+                    c.Choices.Count == c.Controller.Choice.Choices.Count - (s == seat ? 1 : 0) && !c.Choices.Contains(swapped));
+            if (seat == 2) FairMove(start, prefix, t => t is EndTurnTask);
+            start.CurrentPlayer.BaseMana = 10;
+            start.SetRandomSeed(37);
+            var cards = start.CurrentPlayer.DeckZone.ToArray();
+            int slot = cards.Length - 1 - (backlog ? 0 : start.Random.Clone().Next(cards.Length));
+            int from = Array.FindIndex(cards, c => c.Id == swapped);
+            Require(from >= 0, "Expected the returned spell to remain in the deck.");
+            (cards[slot], cards[from]) = (cards[from], cards[slot]);
+            int twin = Array.FindIndex(cards, c => c.Card.Id == "CS2_029" && c.Id != swapped);
+            Require(twin >= 0, "Expected two identical spells after mulligan.");
+            Require(Run(false).SequenceEqual(Run(true)), $"{id}/{seat}: hidden mulligan identity changed a search input.");
+
+            List<string> Run(bool reverse)
+            {
+                var game = Game.LoadSnapshot(start.SaveSnapshot());
+                var trace = prefix.ForkReplay();
+                var owner = game.CurrentPlayer;
+                // 仅交换两张同名牌，公开的暂存牌面和虚空外的幸存牌均不变。
+                for (int i = 0; i < cards.Length; i++) owner.DeckZone.SetEntity(i, game.IdEntityDic[cards[i].Id]);
+                if (reverse)
+                {
+                    owner.DeckZone.SetEntity(slot, game.IdEntityDic[cards[twin].Id]);
+                    owner.DeckZone.SetEntity(twin, game.IdEntityDic[swapped]);
+                }
+                int expected = reverse ? cards[twin].Id : swapped;
+                if (backlog)
+                {
+                    while (!owner.HandZone.IsFull) Add(owner, "CS2_182", Zone.HAND);
+                    Generic.Draw(owner);
+                    trace.BeforeDecision(game);
+                    Require(Entries(owner).Single().Id == expected &&
+                        game.PowerHistory.Full.OfType<PowerHistoryRetainedOverdraw>().Single().Entity.Name == "CS2_029",
+                        "Retained overdraw did not show the expected spell.");
+                }
+                else
+                {
+                    FairMove(game, trace, t => t is PlayCardTask && t.Source.Card.Id == id);
+                    Require(owner.DeckZone.Single().Id == expected && Entries(owner).Length == cards.Length - 1,
+                        "Wrong void survivor.");
+                }
+                var rows = new List<string>();
+                foreach (int s in new[] { 1, 2 })
+                {
+                    rows.Add(JsonSerializer.Serialize(SrbEncode(game, trace, s).State, AutoJson));
+                    rows.Add(JsonSerializer.Serialize(trace.Log(s).All(), AutoJson));
+                }
+                var retained = new List<string>();
+                trace.Ledger(seat).Sample(game, owner, 37, retained);
+                int slots = Entries(owner).Length;
+                Require(retained.Count == slots, $"{id}/{seat}: {retained.Count} samples for {slots} retained slots.");
+                var template = GumbelTemplate(game, seat, trace);
+                var loaded = GumbelTemplate(Game.LoadSnapshot(game.SaveSnapshot()), seat, trace);
+                var cloned = GumbelTemplate(game.CloneExact(history: true), seat, trace);
+                foreach (int seed in new[] { 2, 17, 37 })
+                {
+                    var state = template.Instantiate(seed);
+                    var entries = Entries(state.FingerprintGame.CurrentPlayer).Select(e => e.Card.Id).ToArray();
+                    Require(entries.Length == slots && entries.All(c => !string.IsNullOrEmpty(c)),
+                        $"{id}/{seat}: lost retained cards on projection.");
+                    foreach (var copy in new[] { loaded, cloned })
+                        Require(entries.SequenceEqual(Entries(copy.Instantiate(seed).FingerprintGame.CurrentPlayer).Select(e => e.Card.Id)),
+                            $"{id}/{seat}: retained cards changed on clone or reload.");
+                    rows.AddRange(entries);
+                    if (!backlog) continue;
+                    var play = AutoSearchTasks(state).First(t => t is PlayCardTask && t.Source.Card.Id == "CS2_231");
+                    var next = state.ApplyLegal(BotAction.From(play)).FingerprintGame.CurrentPlayer;
+                    Require(next.HandZone.IsFull && next.HandZone.Last().Card.Id == entries.Single() &&
+                        Entries(next).Length == 0 && Entries(owner).Length == slots, "Backlog delivery or branch isolation failed.");
+                    rows.Add(next.HandZone.Last().Card.Id);
+                }
+                RecordChoiceSearch(game, trace.ForkReplay(), Legal(game, trace.Steps.Count), rows, prefer: "CS2_231");
+                return rows;
+            }
+
+            IPlayable[] Entries(Controller p) => PayloadRules.Entries(p.AppliedEnchantments.Single(e => e.Card.Id == host));
+        }
+    }
+}
