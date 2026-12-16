@@ -15,7 +15,9 @@ namespace SabberStoneCore.CardSets.Client.Sets
         internal static OfflinePoolFilter OneCostMinion() => OfflinePoolFilter.Random(type: CardType.MINION, minCost: 1, maxCost: 1);
         internal static OfflinePoolFilter Mech() => OfflinePoolFilter.Random(type: CardType.MINION, race: Race.MECHANICAL);
         internal static OfflinePoolFilter ReloadSpell() => OfflinePoolFilter.Discover(type: CardType.SPELL);
+        internal static OfflinePoolFilter DiscoverSecret() => OfflinePoolFilter.Discover(type: CardType.SPELL, keyword: GameTag.SECRET);
         internal static readonly OfflinePoolDeclaration[] Declarations = {
+            new OfflinePoolDeclaration("DMF_105t", 61292, new PoolRequirement("secret", DiscoverSecret(), new[] { "MAGE" }, destination: PoolDestination.Other)),
             new OfflinePoolDeclaration("BE_256", AstralMediator.DbfId, new PoolRequirement("ThreeCostSpell", ThreeCostSpell(), new[] { "MAGE" }, destination: PoolDestination.Other)),
             new OfflinePoolDeclaration("BE_555", Reload.DbfId, new PoolRequirement("spell", ReloadSpell(), new[] { "HUNTER" })),
             new OfflinePoolDeclaration("BE_900", Mechacycle.DbfId, new PoolRequirement("remaining-budget-mech", Mech(), new[] { "HUNTER" }, PoolCostBinding.StackNumberMaxCost, 4, destination: PoolDestination.Summon)),
