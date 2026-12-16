@@ -45,3 +45,16 @@ class ReplayTest(unittest.TestCase):
                         dict(Turn=2), dict(EndedByTerminal=False), dict(Actions=[])):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 replay(self.games, [self.turns[0] | changes, self.turns[1]], 4, "X", "Y")
+
+    def test_gap_requires_verified_turn_numbers_for_both_seats(self):
+        game = self.games[1] | dict(Turns=3, OpponentSteps=1)
+        turns = [self.turns[0] | dict(GameTurns=3, EndedByTerminal=False),
+                 self.turns[0] | dict(GameTurns=3, Turn=3, ActorSeat=2, Deck="B", OppDeck="A"),
+                 self.turns[1]]
+        for times in ({}, {"DecisionTimes": [dict(Turn=i) for i in (0, 0, 1, 2)]}):
+            with self.assertRaises(ValueError):
+                replay([game | times, self.games[0]], turns, 4, "X", "Y")
+        game["DecisionTimes"] = [dict(Turn=i) for i in (0, 0, 1, 3)]
+        data = replay([game, self.games[0]], turns, 4, "X", "Y")
+        self.assertIsNone(data["matches"][0]["turns"][1])
+        self.assertIn(",null,", render(data))

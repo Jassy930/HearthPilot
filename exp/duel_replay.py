@@ -36,11 +36,16 @@ def replay(games, turns, seed, candidate, baseline):
         game = by_seat[seat]
         own = t["ActorSeat"] == seat
         if (t["TelemetryErrorCount"] or t["ActorSeat"] not in (1, 2)
-                or t["Turn"] != len(rows[seat]) + 1 or t["Winner"] != game["Winner"]
+                or not len(rows[seat]) < t["Turn"] <= game["Turns"] or t["Winner"] != game["Winner"]
                 or t["GameTurns"] != game["Turns"] or (not t["Actions"] and not t["EndedByTerminal"])
                 or t["Deck"] != game["Primary" if own else "Opponent"]
                 or t["OppDeck"] != game["Opponent" if own else "Primary"]):
             raise ValueError(f"回合记录缺失或与结算不符，主座 {seat}，回合 {t['Turn']}")
+        # 古神主谋尤格-萨隆等效果可让整回合没有模型决策。仅在双座原记录能核对时保留空位。
+        if t["Turn"] > len(rows[seat]) + 1:
+            if not rows[seat] or not game.get("DecisionTimes"):
+                raise ValueError(f"缺少回合或逐步记录，主座 {seat}")
+            rows[seat].extend([None] * (t["Turn"] - len(rows[seat]) - 1))
         # 一帧只含该回合行动者的手牌。独立的事后求解器及对手的下回合信息不参与展示。
         rows[seat].append(dict(actor=int(not own), mana=t["StartMana"],
                                hp=[t["StartOwnEffHp"], t["StartOppEffHp"]],
@@ -54,9 +59,12 @@ def replay(games, turns, seed, candidate, baseline):
     matches = []
     for seat, g in sorted(by_seat.items()):
         seq = rows[seat]
+        steps = [i for i, t in enumerate(seq, 1) if t for _ in t["actions"]]
+        if "DecisionTimes" in g and steps != [d["Turn"] for d in g["DecisionTimes"] if d["Turn"]]:
+            raise ValueError(f"回合与原始决策顺序不符，主座 {seat}")
         if (not seq or len(seq) != g["Turns"] or seq[0]["actor"] != int(g["FirstSeat"] != seat)
-                or not seq[-1]["terminal"] or any(t["terminal"] for t in seq[:-1])
-                or sum(len(t["actions"]) for t in seq) != g["Steps"] + g["OpponentSteps"]):
+                or not seq[-1]["terminal"] or any(t and t["terminal"] for t in seq[:-1])
+                or len(steps) != g["Steps"] + g["OpponentSteps"]):
             raise ValueError(f"缺少完整回合或先手不符，主座 {seat}")
         matches.append(dict(seat=seat, turns=seq, winner=None if not g["Winner"] else int(g["Winner"] != seat)))
     return dict(seed=seed, models=[candidate, baseline],
@@ -83,6 +91,8 @@ def render(data):
     ids = set()
     for game in data["matches"] + data.get("comparison", {}).get("matches", []):
         for t in game["turns"]:
+            if t is None:
+                continue
             ids.update(t["hand"])
             ids.update(x.split()[0] for army in t["board"] for x in army)
     # 只嵌入这两局用到的译名，避免复制整个卡牌库。

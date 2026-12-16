@@ -24,6 +24,7 @@ article{margin-top:16px;padding:clamp(14px,3vw,25px);background:var(--surface);b
 .paired{max-width:1350px}.paired #frames{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
 .paired article{padding:clamp(12px,2vw,22px)}.caption{font-weight:650;color:var(--acting);margin-bottom:14px}
 .different{border-left:3px solid var(--a);padding-left:12px}
+article.gap>:not(.caption){display:none}
 .hp{font-weight:650;font-size:26px}.label{font-size:14px;color:var(--sub)}
 .rule{border-top:1px solid var(--rule);padding-top:14px;margin-top:14px}
 .pieces{display:flex;gap:5px;flex-wrap:wrap;margin-top:5px}
@@ -103,7 +104,15 @@ function frame(run,index,i){
   const part=id=>$(index?"other-"+id:id)
   const g=games[index], pos=Math.min(i,g.turns.length-1), t=g.turns[pos]
   const caption=part("caption")
-  caption.closest("article").style.setProperty("--acting",t.actor?"var(--b)":"var(--a)")
+  const article=caption.closest("article")
+  article.classList.toggle("gap",!t)
+  if(!t){
+    article.style.removeProperty("--acting")
+    caption.hidden=false
+    caption.textContent="第 "+(pos+1)+" 回合　·　没有模型决策，未记录本回合局面"
+    return
+  }
+  article.style.setProperty("--acting",t.actor?"var(--b)":"var(--a)")
   caption.hidden=series.length===1
   caption.textContent="第 "+(pos+1)+" 回合　·　"+(pos<i?"本局已结束":run.models[t.actor]+" 行动")
   part("versus").replaceChildren(...run.models.map((name,j)=>{
@@ -135,7 +144,8 @@ function draw(){
   $("next").disabled=last
   series.forEach((run,j)=>frame(run,j,i))
   const [a,b]=games.map(g=>g.turns[i])
-  if(!data.comparison)$("active").textContent=data.models[a.actor]+" 行动"
+  if(a===null||b===null)$("active").textContent="无决策记录的回合不比较"
+  else if(!data.comparison)$("active").textContent=data.models[a.actor]+" 行动"
   else if(!a||!b)$("active").textContent="一局已结束，保留最后一回合"
   else if(!sameStart(a,b))$("active").textContent="回合初展示信息不同，请分别看后续"
   else{
@@ -178,10 +188,14 @@ $("play").onclick=()=>{
   timer=setInterval(()=>jump($("seek").valueAsNumber+1),5000)
 }
 document.addEventListener("visibilitychange",()=>{if(document.hidden)stop()})
-const start=/^#g([12])-t([1-9]\d*)$/.exec(location.hash)
-const linked=start && series.some(run=>Number(start[2])<=run.matches[Number(start[1])-1].turns.length)
-if(linked) $("game").selectedIndex=Number(start[1])-1
-select()
-if(linked) jump(Number(start[2])-1)
+function followLink(){
+  const start=/^#g([12])-t([1-9]\d*)$/.exec(location.hash)
+  const linked=start && series.some(run=>Number(start[2])<=run.matches[Number(start[1])-1].turns.length)
+  $("game").selectedIndex=linked?Number(start[1])-1:0
+  select()
+  if(linked) jump(Number(start[2])-1)
+}
+window.addEventListener("hashchange",followLink)
+followLink()
 </script>
 </html>
