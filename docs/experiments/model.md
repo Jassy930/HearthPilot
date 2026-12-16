@@ -2220,7 +2220,7 @@ python -m pytest -q exp/test_holdout_audit.py exp/test_distill_curve.py exp/test
 
 ### 2026-12-16 · t-flat 的等计算量价值对照和 5 万局扩量方案
 
-第六批三种子里 t-flat 比 t-base 更贴近搜索分布，但首选一致率略降。第十批先**固定策略网络**，检验用后续估值平滑回合末标签能否改善搜索。后续估值也可能延续初始模型的偏差。沿用 `fcb6b08` 的训练代码、37.2.2 Top100 全池、严格 R12a、dt RTX 5090。只用本批普通前缀 9000000–9004095 的 8,192 局，两个目录为 `a`、`b`，`idx8` 为对应严格索引。先按前文 t-flat 配方得到种子 42 的 `flat8` 训练目录，保留未微调的末步作第三个参照。`r12a` 指采集用的原始训练权重。三层构筑留出不参与本轮。
+第六批三种子里 t-flat 比 t-base 更贴近搜索分布，但首选一致率略降。先**固定策略网络**，检验用后续估值平滑回合末标签能否改善搜索。后续估值也可能延续初始模型的偏差。[第十批](v4.md#第十批-8192-局与变体的牌库记账)仅作诊断，未建索引。以下按第十一批引擎 `40c0fb9`、服务 `29541b1`、训练入口 `02bb2f8` 设计。37.2.2 Top100 全池、严格 R12a、dt RTX 5090。只用通过审计的同批普通前缀 9000000–9004095 的 8,192 局，两个目录为 `a`、`b`，`idx8` 为对应严格索引。先按前文 t-flat 配方得到同批种子 42 的 `flat8` 训练目录，保留未微调的末步作第三个参照。`r12a` 指采集用的原始训练权重。三层构筑留出不参与本轮。
 
 [蒸馏](../../exp/train_distill.py)同时优化搜索策略交叉熵、终局胜负 BCE 和 0.1 倍的生命差与剩余回合辅助损失。[微调](../../exp/train_autostone.py)只用回合末 BCE 更新价值头。两组都冻结主干和策略，保留价值头自身的 dropout，AdamW 对价值头的衰减固定为 0.05。价值锚定 MSE 对所有行求均值，故设零。两臂都取 `--td-weight .5`，每批都有一次冻结初始网络前向。唯一差异是 `--lam-turn`。
 
@@ -2233,8 +2233,13 @@ ft=(value-ft --init "$flat8/final.pt" --data-dirs "$a" "$b" --device cuda --bf16
     --seed 42 --epochs 1 --batch-games 4 --lr 3e-6 --val-mod 10 --mask-hand-age --eot-mask-version 3
     --freeze-trunk --no-omniscient-critic --in-turn-vf-weight 0 --turn0-weight 0 --eot-vf-weight 2.5
     --aux-weight 0 --priv-vf-weight 0 --policy-kl-weight 0 --policy-bc-weight 0 --value-anchor-weight 0 --td-weight .5)
-python exp/train_autostone.py "${ft[@]}" --lam-turn 1  --out "$trial/mc"
-python exp/train_autostone.py "${ft[@]}" --lam-turn .8 --out "$trial/td"
+for arm in mc td; do
+    lam=1
+    if [[ $arm == td ]]; then lam=.8; fi
+    cmd=(python exp/train_autostone.py "${ft[@]}" --lam-turn "$lam" --out "$trial/$arm")
+    printf '%q\n' "${cmd[@]}" > "$trial/$arm.argv"
+    "${cmd[@]}"
+done
 val8=(--offline-dirs "$a" "$b" --data-index "$idx8" --device cuda)
 models=(--model "mc=$trial/mc/final.pt" --model "td=$trial/td/final.pt" --model "original=$flat8/final.pt")
 python exp/decision_probe_value.py "${val8[@]}" "${models[@]}" > "$trial/phases.json"
@@ -2243,7 +2248,48 @@ python exp/distill_probe.py "${val8[@]}" --collector "$r12a" --mask-hand-age --a
 
 `value-ft` 独立扫描有回合末样本的对局，不用索引、无步间恢复。`--freeze-policy-delta` 仍允许主干更新，不能代替 `--freeze-trunk`。只给已审计的同批目录，每组最多 7,372 训、820 验、1,843 步，核对两份 `value-ft-log.jsonl` 的实际局数和训练前指标，记录过滤差额。只用 `final.pt`，检查 `post_val_policy_kl=0`、非 `value_head.*` 张量不变和 FP32 同行策略一致。[合成检查](../../exp/test_transfer_flat.py)用 CPU FP32、四卡、16 维、训练种子 42、训练局 1 和验证局 10，检查两种 λ 的目标与重载后的冻结范围。运行 `python -m pytest -q exp/test_transfer_flat.py -k eot_only`。
 
+`value-ft` 的日志和成品没有 λ、初始文件和数据来源，保留本地 `.argv` 与实际源版本。先用 `distill_curve.read_run(flat8, final_key="action_head")` 核对蒸馏末步及恢复点，再核实设置中的 `source` 等于 `idx8` 的来源，`initial_weights` 和 `collector` 同为采集用 R12a。两份微调记录的全部 `pre_*`、局数和学习率应一致。只给回合末正权重时，`weighted_mean` 的分母会约去共同系数 2.5。两组最大合计 3,686 步，不改推理输入。
+
 **筛选顺序。** 先看 `phases.json` 的 `validation.phases.own_eot_6.models.td.delta_log_loss`，报告 td 减 mc 的对数损失和按种子聚类的 95% 区间。这里只覆盖活到本人第六次回合末的局。另报全部回合末的对数损失、Brier、AUC 和开局漂移。若 td 的区间跨零，不宣称 TD 收益。若两臂的全回合末损失都未优于原模型，停止加训。否则先让全部回合末损失较低的一组与原模型进配对。要归因于 λ，必须让两组直接作配对比较。
+
+**普通验证的配对曝光。** 要分辨增益是否集中于训练见过的配对，用下段替换上面写入 `phases.json` 的一行。复用[分组](../../exp/decision_probe_clear.py)和[价值探针](../../exp/decision_probe_value.py)，在同一批预测结果上分组，不向模型提供对手构筑。两座和两方视角共用种子，主项仍取原有全体验证。新配对按两个相似组之间是否见过分列，未到第六次回合末的视角不补零。已见按本批蒸馏训练集的无序牌表对判断，不推断 R12a 预训练史。
+
+```bash
+PYTHONPATH=exp python - "$idx8" "$trial" "$flat8" "$a" "$b" > "$trial/phases.json" <<'PY'
+import json, sys
+from pathlib import Path
+from types import SimpleNamespace
+from decision_probe import run
+from decision_probe_clear import strata
+from decision_probe_value import ValueProbe, summarize
+from deck_pool import read_plans
+
+index, trial, base, *dirs = map(Path, sys.argv[1:])
+decks = {}
+pairs = read_plans([d / "plan.json" for d in dirs], decks)
+assert pairs.keys() == set(range(9000000, 9004096))
+groups = strata(pairs, decks, set())
+args = SimpleNamespace(offline_dirs=dirs, data_index=index, holdout_seeds=None, per_dir=None,
+                       model=[f"mc={trial}/mc/final.pt", f"td={trial}/td/final.pt", f"original={base}/final.pt"])
+
+class ByPair(ValueProbe):
+    def report(self):
+        result = super().report()
+        assert self.seeds == groups.keys() and len(self.seeds) == 410
+        detail = {}
+        for label in sorted({v[0] for v in groups.values()}):
+            def subset(n):
+                return {k: v for k, v in self.rows[n].items() if groups[k[0]][0] == label}
+            opening = subset(0)
+            detail[label] = dict(planned_seeds=len(opening) // 4, **summarize(subset(6), opening, self.models))
+        assert sum(v["rows"] for v in detail.values()) == result["phases"]["own_eot_6"]["rows"]
+        return dict(result, exposure_6=detail)
+
+print(json.dumps(run(args, lambda models, _: ByPair(models, "cuda")), allow_nan=False))
+PY
+```
+
+新增 `validation.exposure_6` 只作诊断。对照各层的 `planned_seeds`、实际观测种子和行数，再看 `models.td.delta_log_loss`。相同角色换座且胜负相反时，`models.td.opposite.delta_loss` 另测能否分清同一配对的胜负局，缺任一座或有和局时不计入。若只改善整体概率校准，不能据此推断搜索能选到更好的叶子。三层留出仍只复验预注册的随机 C 与 lexquery。
 
 **实战选择。** `native12` 指同一 R12a 的严格原生包，`example` 指同批索引 `--export-example` 生成的 `sample.jsonl`。以下 `ftRun` 取选中的微调目录，`originalDuel` 是未微调 t-flat 对同一 R12a 已完成的同条件四局目录。若缺，先按同一命令用 `flat8` 的导出包跑参照。一个候选用 1,024 个共同种子、每种子四局，换座并交换持牌方向，共 4,096 局。
 
@@ -2264,7 +2310,7 @@ python exp/duel_report.py "$ftRun/duel/plan.json" --training "$a/plan.json" "$b/
 python exp/distill_data.py --offline-dirs "${dirs50[@]}" --mask-hand-age --data-index "$idx50" --workers 4
 train50=(--offline-dirs "${dirs50[@]}" --data-index "$idx50" --collector "$r12a" --init-v3 "$r12a"
          --student base --seed 42 --epochs 1 --batch-games 4 --no-dropout --mask-hand-age --lr 3e-6
-         --device cuda --bf16 --save-every 1000 --workers 3)
+         --device cuda --bf16 --save-every 1000 --workers 3 --validation-workers 2)
 python exp/train_distill.py "${train50[@]}" --out "$base50"
 python exp/train_distill.py "${train50[@]}" --out "$flat50" --action-head flat --branch-lr-scale 10
 python exp/distill_curve.py --run "base=$base50" --run "flat=$flat50"
@@ -2441,7 +2487,7 @@ assert metrics("0a") == metrics("2a") == metrics("2b") == metrics("0b")
 PY
 ```
 
-逐项相等且两次并行的完整 820 局墙钟均改善后再采纳。允许同一断点改变验证预读数。启用时蒸馏日志增加请求数 `validation_workers` 和 `evaluation_seconds`，扩量预算分别计入初验、末验和串行抽查，拒用中途改过并发的曲线估时。两次全验各自按局数线性外推，包含启动成本，提速待测。
+逐项相等且两次并行的完整 820 局墙钟均改善后再采纳。允许同一断点改变验证预读数。启用时蒸馏日志增加预读进程数 `validation_workers` 和 `evaluation_seconds`，扩量预算分别计入初验、末验和串行抽查，拒用中途改过并发的曲线估时。两次全验各自按局数线性外推，包含启动成本。[主线实测](v4.md#离线验证预读与断点)第六批 readquery 独立进程全验均值缩短 35.7%，整轮训练收益仍待测。
 
 四卡 16 维夹具用种子 1–4 及 10–40 的整十数各两座，4、40 模拟留出，6 训 6 验 4 留。跨分片每批 4 局，尾批 2 局。工作进程返回实际批索引，主进程核对分片、偏移、顺序及局数。检查验证前后的随机态、同种子 42 的首步及恢复后第二轮的参数、优化器和训练集统计，A′ 保留原权重统计。未在本线运行训练或读取实际产物。
 
@@ -2477,9 +2523,9 @@ check_update --resume
 
 基于 `a3122b1`。离线 ExIt 单轮结束时，原版依次保存 `epoch-0001.pt`、`best.pt`、`final.pt`，三次的模型、词表与轮次都一样。用新目录，给现有 A′ 命令追加 `--update-epochs 1 --save-every 1000 --skip-epoch-copies`，仅写 `resume.pt`、`final.pt` 及 `exit-log.jsonl`。按前文每份约 52 MiB，少写并少留约 104 MiB。需要读取 best 或轮次文件的作业仍用原默认设置。
 
-恢复时保留 `--skip-epoch-copies` 并追加 `--resume`。末批先原子替换恢复点，再验证和保存成品，若中间停机会重跑末验。拒绝多轮、无恢复点的精简设置及含旧 best 或轮次文件的目录，不清理历史数据。待主线运行 `python -m pytest -q -rs exp/test_distill_scale.py exp/test_train_autostone.py -k 'skip_epoch_copies or offline_exit_resume'`。沿用前节压缩夹具、种子 42、批量 4，间隔设 3 大于实际的 2 步，用最后 2 局验证尾批落盘、恢复不再更新、日志和权重一致。未实测容量与耗时。
+恢复时保留 `--skip-epoch-copies` 并追加 `--resume`。末批先原子替换恢复点，再验证和保存成品，若中间停机会重跑末验。拒绝多轮、无恢复点的精简设置及含旧 best 或轮次文件的目录，不清理历史数据。复验用 `python -m pytest -q -rs exp/test_distill_scale.py exp/test_train_autostone.py -k 'skip_epoch_copies or offline_exit_resume'`。沿用前节压缩夹具、种子 42、批量 4，间隔设 3 大于实际的 2 步，用最后 2 局验证尾批落盘、恢复不再更新、日志和权重一致。未实测容量与耗时。
 
-此前按原方式运行、只剩一个滚动恢复点的作业，也可在 `--resume` 时改为精简保存。保存方式和间隔不改变训练身份。夹具另在第 1 步后中断，检查原配方只补 2 局、改学习率仍拒绝。末批恢复点和成品均可用 `load_checkpoint` 加载。前者含采集器路径、优化器、打乱顺序及随机态，且可能早于末次验证。评测和导出只取验证通过后的独立 `final.pt`。主线已在 dt 运行 `a3122b1` 定向 CPU 25 项通过，CUDA BF16 1 项待测。
+此前按原方式运行、只剩一个滚动恢复点的作业，也可在 `--resume` 时改为精简保存。保存方式和间隔不改变训练身份。夹具另在第 1 步后中断，检查原配方只补 2 局、改学习率仍拒绝。末批恢复点和成品均可用 `load_checkpoint` 加载。前者含采集器路径、优化器、打乱顺序及随机态，且可能早于末次验证。评测和导出只取验证通过后的独立 `final.pt`。主线已在 dt 通过 `a3122b1` 定向 CPU 25 项和 CUDA BF16 1 项、`43c562f` 中断恢复 2 项。
 
 ### 2026-12-16 · 五组各一轮的扩量排期
 
@@ -2496,6 +2542,8 @@ check_update --resume
 - C 取[第三批 8f27289](v4-batch3-training.csv)的 multideck，当时尚未复用单教师验证输入。其余取第六批 [110a695](v4-batch6-lead-training.csv) 和 [289ded4](v4-batch6-flat-training.csv)。这些历史批仅作排期参考。四组蒸馏按前文预算公式算到末次报告，A′ 按整轮墙钟随局数线性换算。未计采集、审计、独立 FP32 复核、导出与实战。五组串行合计约 **60.6 / 120.9 分钟**。另按旧 8,192 局四进程索引 53.60 秒估约 5.5 / 10.9 分钟。末段耗时含末验，实际停机代价取决于中断位置及磁盘速度。
 - 间隔 500 改为 1,000，蒸馏每组中间抽查从 22 / 44 次降到 11 / 22 次，初验和末验不动。A′ 中途只存盘。每组恢复点原子覆盖，蒸馏共写 13 / 24 次，A′ 共 12 / 23 次。估算五组累计写入从 12.6 / 24.3 GiB 降到 6.7 / 12.6 GiB。四组分别按总参数 P、固定语义表 S=2,837,760，成品 4(P+S)、恢复点 4(3P+S) 字节估算。AdamW 未更新的参数可能不建动量，词表和容器还有额外开销。A′ 用前文精简后约 152 MiB 加步记录增长估算。
 - 按[第十批](v4.md#第十批-8192-局与变体的牌库记账)每 8,192 局 287,977,034 字节，逐局压缩约 **1.64 / 3.27 GiB**，对应原文 37.46 / 74.93 GiB。索引每份约 0.9 / 1.8 MiB。两规模共用同一批的前缀分片，保留五组各自的两份权重，两规模合计约 **4.78 GiB**，单组顺序保存再留一份临时恢复点约 122 MiB。另给排表、样例、导出包、原教师及其他作业预留空间。前缀在第 25,000 个种子处分片，短片仍需 424 个双座种子，第二段同样处理，不能把跨过边界的完整片直接加入小规模索引。
+
+**第十一批排期更新。** 主线 `6f30dac` 记录[两片计时](v4.md#第十一批-8192-局与独立索引复核)，含启动与原生检查共 528.54 秒，四进程索引 26.52 秒，四进程复核 26.14 秒。按局数线性估算，5 万 / 10 万局从零采集约 53.8 / 107.5 分钟，索引及复核共 5.4 / 10.7 分钟，压缩片约 1.64 / 3.29 GiB。加上表五组各训一轮，串行约 120 / 239 分钟。两规模共用分片时只采一次。索引复核时另有采集任务，尾片启动成本也可能不同。以上未计 Python 可见性审计、价值微调、FP32、导出和实战。
 
 **按本批重估。** 给出同机完整 8,192 局单轮、无重启、每 500 步保存的 5 个参照目录和 A′ 实际墙钟秒 `aprime_s`，目录无需改名。只读计时、切分计数和文件大小。用原始 JSONL 核对未取整的学习率。蒸馏预算拒用混合验证并发的曲线。估算 A′ 扩量仍需另加步记录增长，下面的保留字节数仅按参照文件。
 
@@ -2525,14 +2573,14 @@ for total in (50000, 100000):
 PY
 ```
 
-**五组命令。** `dirs` 为已审核的同批全池分片目录数组，`index` 为对应已建索引，`out` 为新父目录。实际命令在主线批准的独占时段执行。按组依次启动，先保留串行验证。使用原冻结入口时，去掉 A′ 的 `--skip-epoch-copies`。
+**五组命令。** `dirs` 为已审核的同批全池分片目录数组，`index` 为对应已建索引，`out` 为新父目录。按第十一批[预读与断点设置](v4.md#离线验证预读与断点)，在主线批准的独占时段按组依次启动。蒸馏全验用两个预读进程，A′ 仍串行。以下使用集成版 `02bb2f8`。冻结版 `110a695` 不支持这两个新选项，也不支持 t-flat 的迁移分支倍率。
 
 ```bash
 set -euo pipefail
 test -s "$index"
 fit=(--offline-dirs "${dirs[@]}" --data-index "$index" --seed 42 --mask-hand-age --batch-games 4
      --device cuda --bf16 --save-every 1000)
-student=(python exp/train_distill.py "${fit[@]}" --collector "$r12a" --workers 3 --epochs 1)
+student=(python exp/train_distill.py "${fit[@]}" --collector "$r12a" --workers 3 --validation-workers 2 --epochs 1)
 transfer=(--init-v3 "$r12a" --lr 3e-6 --branch-lr-scale 10 --no-dropout)
 "${student[@]}" --student multideck --public-history public_counts --lr 3e-4 --out "$out/c"
 "${student[@]}" --student multideck --action-head query --public-history recent \
@@ -2553,4 +2601,4 @@ python exp/train_autostone.py exit "${fit[@]}" --init "$r12a" --lr 3e-6 --update
 
 基于 `8115795`。A′ 的 `exit-log.jsonl` 每轮末验后与蒸馏共用同一统计。`params` 是学生全部参数，含冻结参数，不含固定语义缓冲、教师或优化器。与同一成品的 FP32 `distill_probe.py` 报告 `validation.models.<名称>.parameters.total` 核对，再取同处 `active` 报告公开策略和价值实际连接的参数量。训练中不增加前向或梯度计算。
 
-仅 CUDA 记录 `peak_cuda_bytes`，取当前进程在 `--device` 上由 PyTorch 分配的张量峰值，包含同进程的参照和验证。每次独立运行用新进程。恢复后原日志行不补写，汇总按已记录行取最大值。单轮中断前如未写过日志，前一进程峰值未知。合成回归覆盖非默认设备、CPU、扩词后的学生和不含成本字段的旧断点。
+仅 CUDA 记录 `peak_cuda_bytes`，取当前进程在 `--device` 上由 PyTorch 分配的张量峰值，包含同进程的参照和验证。每次独立运行用新进程。恢复后原日志行不补写，汇总按已记录行取最大值。单轮中断前如未写过日志，前一进程峰值未知。主线反馈 `7d94d44` 合入 `02bb2f8` 后在 dt 通过 46 项 CPU 定向检查，包括模拟非默认 CUDA 设备、扩词后的学生和不含成本字段的旧断点。未据此估计实卡峰值。
