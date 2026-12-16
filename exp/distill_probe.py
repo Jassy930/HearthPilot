@@ -3,7 +3,6 @@
 import argparse
 from collections import defaultdict
 from dataclasses import replace
-from functools import partial
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,6 +11,7 @@ import numpy as np
 import torch
 
 from decision_probe import add_holdout_options, model_inputs, predict, public_batch, run, search_scores
+from decision_probe_causality import check_cursors
 from eval_opponent import paired_gain
 from multideck import add_history
 from probe_columns import MetricColumn
@@ -84,6 +84,76 @@ def actor_strata(actors, pool):
                 yield f"{field}_{label}", rows == i
 
 
+def check_d1_flat(args, models):
+    from distill_curve import read_run
+    from distill_data import file_stamp
+
+    names = args.d1_flat
+    if len(set(names)) != 4 or "collector" in names or not set(names) <= models.keys():
+        raise ValueError("Expected four distinct student names in --d1-flat")
+    if not args.data_index or (args.holdout_seeds and not args.defer_holdout):
+        raise ValueError("--d1-flat needs the training index and a deferred holdout if present")
+    base = models[names[0]][0]
+    if (not base.config.mask_hand_age or base.config.use_omniscient_critic
+            or auto.eot_mask_settings(base.config) != (True, 3)
+            or base.config.variants() != {"public_history": "public_counts"}):
+        raise ValueError("Expected masked C with public_counts as the first student")
+    # run 已按分片、排表、留出核对索引。这里另核对实际训练来源和固定统计，不能只比较四组均值。
+    index = torch.load(args.data_index, map_location="cpu", weights_only=True)
+    source = index["source"]
+    if not source.get("mask_hand_age") or source["eot"] != (True, 3) or source.get("bound_attacks"):
+        raise ValueError("Expected a masked EOT v3 index without attack clipping")
+    sizes = tuple(map(len, index["splits"]))
+    collector = file_stamp(args.collector)
+    files = dict(spec.split("=", 1) for spec in args.model)
+    common = None
+    variants = ((None, "v3"), ("both", "v3"), (None, "flat"), ("both", "flat"))
+    for name, (token, head) in zip(names, variants, strict=True):
+        net, path = models[name][0], Path(files[name])
+        if path.name != "final.pt" or net.config != replace(base.config, token_init=token, action_head=head):
+            raise ValueError(f"{name}: expected matching C, D1, flat and joint final.pt in this order")
+        settings, history = read_run(path.parent, final_key="token_init")
+        last = history[-1]
+        if (settings["student"] != "multideck" or settings.get("from_v3") or settings.get("from_collector")
+                or settings["source"] != source or settings["collector"] != collector
+                or (source["held"] and not settings.get("defer_holdout"))
+                or settings.get("public_history") != "public_counts"
+                or settings.get("token_init") != token or settings.get("action_head", "v3") != head
+                or tuple(last[k] for k in ("train_games", "val_games", "holdout_games")) != sizes):
+            raise ValueError(f"{name}: different training source, split or initialization")
+        if (net.unknown_card_id_start != base.unknown_card_id_start or not torch.equal(net.sem_emb, base.sem_emb)
+                or not torch.equal(net.dense_mean, index["mean"]) or not torch.equal(net.dense_std, index["std"])):
+            raise ValueError(f"{name}: different fixed features or training statistics")
+        recipe = {k: v for k, v in settings.items() if k not in ("token_init", "action_head")}
+        recipe["search_policy_steps"] = last["search_policy_steps"]
+        if common is not None and common != recipe:
+            raise ValueError(f"{name}: different training seed, recipe or budget")
+        common = recipe
+    return dict(models=names, training_seed=settings["seed"], step=last["step"],
+                search_policy_steps=last["search_policy_steps"])
+
+
+def d1_flat_effect(data, cluster, models, strata):
+    c, d1, flat, both = models
+
+    def interaction(key):
+        # 在同一决策上保留四臂的协方差；换座局和局内各行共享验证种子。
+        return (data[both, key] - data[d1, key]) - (data[flat, key] - data[c, key])
+
+    delta = interaction("kl")
+    result = dict(rows=len(cluster), seeds=int(cluster.max()) + 1, kl=paired_gain(delta, cluster))
+    for key in ("type", "source", "target", "branch", "top1", "top3", "top1_gap"):
+        if key != "top1_gap" or (c, key) in data:
+            result[key] = paired_gain(interaction(key), cluster)
+    for name in ("actions_2", "actions_3_7", "actions_8_plus"):
+        take = strata[name]
+        seeds, groups = np.unique(cluster[take], return_inverse=True)
+        part = result[name] = dict(rows=len(groups), seeds=len(seeds))
+        if len(groups):
+            part["kl"] = paired_gain(delta[take], groups)
+    return result
+
+
 @torch.enable_grad()
 def parameter_counts(model, batch):
     # 只计连接到公开策略或价值的整张参数表，冻结的语义表属于 buffer。
@@ -96,8 +166,10 @@ def parameter_counts(model, batch):
 
 
 class DistillProbe:
-    def __init__(self, models, pool=None, *, mask_hand_age=False, device="cpu", references=(), single_win_pair=None):
+    def __init__(self, models, pool=None, *, mask_hand_age=False, device="cpu", references=(), single_win_pair=None,
+                 d1_flat=None):
         self.models = models
+        self.d1_flat = d1_flat
         self.references = {}
         for model, base in references:
             if model in self.references or model == "collector" or model == base or model not in models or base not in models:
@@ -133,6 +205,8 @@ class DistillProbe:
 
     @torch.no_grad()
     def add(self, game):
+        if self.d1_flat:
+            check_cursors(game)
         self.seeds.add(game["Seed"])
         self.games += 1
         steps = [s for s in game["Steps"] if len(s["Actions"]) > 1 and search_scores(s)]
@@ -234,10 +308,13 @@ class DistillProbe:
                       actions_8_plus_seeds=len(complex_seeds), target_entropy=float(data["entropy"].mean()), models=results)
         if self.single_win:
             report["single_win"] = self.single_win.report(data)
+        if self.d1_flat:
+            effect = d1_flat_effect(data, cluster, self.d1_flat["models"], strata)
+            report["d1_flat"] = {**self.d1_flat, **effect}
         return report
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     auto.add_hand_age_option(parser)
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu", help="模型前向设备，目标恢复与统计使用 CPU")
@@ -253,10 +330,20 @@ if __name__ == "__main__":
     parser.add_argument("--model", action="append", required=True, help="NAME=CHECKPOINT，首个模型作配对差值基准")
     parser.add_argument("--reference", nargs=2, action="append", default=[], metavar=("MODEL", "BASE"),
                         help="指定该学生的配对 KL 参照，可用 collector。每个学生至多指定一次")
-    args = parser.parse_args()
+    parser.add_argument("--d1-flat", nargs=4, metavar=("C", "D1", "FLAT", "BOTH"),
+                        help="按 --model 名称核对四组随机蒸馏末步，估计 (联合−D1)−(flat−C) 的种子聚类区间")
+    args = parser.parse_args(argv)
     if args.per_dir is not None and args.per_dir < 1:
         parser.error("Expected positive --per-dir")
     args.model.insert(0, f"collector={args.collector}")
-    probe = partial(DistillProbe, mask_hand_age=args.mask_hand_age, device=args.device, references=args.reference,
-                    single_win_pair=args.single_win_pair)
+
+    def probe(models, pool):
+        design = check_d1_flat(args, models) if args.d1_flat else None
+        return DistillProbe(models, pool, mask_hand_age=args.mask_hand_age, device=args.device,
+                            references=args.reference, single_win_pair=args.single_win_pair, d1_flat=design)
+
     print(json.dumps(run(args, probe), allow_nan=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

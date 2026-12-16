@@ -2720,3 +2720,9 @@ cat "$check/"*.time
 ```
 
 四条配对差依次为 D1−C、联合−D1、D2−联合、C−D2。后两项换方向时区间取 `[−上界, −下界]`。四个区间不能拼成交互效应的区间。随机蒸馏的联合组使用 `--student multideck --token-init both --action-head flat --public-history public_counts --mask-hand-age`。后续用[已蒸馏的 V4-S 自采两轮](#已蒸馏的-v4-s-自采两轮)接续完整权重，保留教师训练史。无教师起点另用 `random_selfplay.py --v4-s`，两种词表不能混入同一份蒸馏探针。
+
+### 2026-12-16 · D1 与 flat 的配对交互
+
+第十二批使用新采集的分片和对应索引。给既有多臂 `distill_probe.py --all` 加 `--d1-flat multideck d1-both d2-flat mixed-flat`，四个参数依次引用 C、D1 双项、D2 扁平、联合组的 `--model` 名称。若沿用上例命名则加 `--d1-flat c d1 flat both`。需同批 `--data-index` 和每组原目录的 `final.pt`、`resume.pt`。有留出时传训练时的 `--holdout-seeds` 和 `--defer-holdout`。工具核对随机蒸馏配方、固定语义表、训练统计、末步预算和验证游标，不能替代采集审计或从末步反推全部初始权重。
+
+`validation.d1_flat` 在同一决策上求 `(联合−D1)−(flat−C)`，按行加权，同种子两座归入一簇。KL 为负表示加 flat 后在 D1 上降幅更大。动作数各档只用本档出现的种子，单簇没有区间，空档只记计数。95% 区间只计验证种子的波动，原报告及 CSV 不变。第十一批开发表（`8b8269c`，dt RTX 5090，Top100，训练种子 42，1,843 步）按八位小数复算的 KL 交互均值为 −0.00029469，2、3–7、8+ 动作分别为 −0.00204523、+0.00256139、−0.00277669。旧汇总缺逐行协方差，无法补算区间。第十二批待独立验证。
