@@ -8,7 +8,7 @@ import select
 import subprocess
 from zipfile import ZipFile
 
-from postgame import POOL, SEARCH, load_answers
+from postgame import MODELS, POOL, SEARCH, check_requests, load_answers
 
 
 def check_policy(model, path):
@@ -17,10 +17,15 @@ def check_policy(model, path):
         vocab, = [name for name in package.namelist() if name.endswith("/extra/vocab.json")]
         info = json.loads(package.read(vocab))
         mode = package.read(vocab.removesuffix("vocab.json") + "preprocess").split()[:2]
-    if (mode != [b"3", b"none_v2"] or info.get("arch_version") != 3 or info.get("static_weights") is not True
-            or info.get("mask_hand_age") is not True or info.get("history_mode") != "none"
-            or info.get("use_deck_context") or info.get("has_delta_head") is not (model == "r12a")
-            or info.get("action_head") != ("flat" if model == "exflat" else None)):
+    public = model == "lexquery100"
+    if (mode != [b"3", b"deck_v2" if public else b"none_v2"] or info.get("arch_version") != 3
+            or info.get("static_weights") is not True or info.get("mask_hand_age") is not True
+            or info.get("has_delta_head") is not (model == "r12a")
+            or info.get("use_deck_context", False) is not public
+            or info.get("history_mode") != ("public" if public else "none")
+            or info.get("action_head") != {"lexquery100": "query", "exflat": "flat"}.get(model)
+            or (public and (info.get("public_history") != "recent" or info.get("card_init") != "lexical"
+                            or info.get("token_init") != "both"))):
         raise ValueError(f"{model} 的权重结构或公平输入设置不符")
 
 
@@ -53,22 +58,22 @@ def main():
     parser.add_argument("requests", type=Path)
     parser.add_argument("--build", type=Path, required=True)
     candidate = parser.add_mutually_exclusive_group(required=True)
-    candidate.add_argument("--exflat", type=Path)
-    candidate.add_argument("--b100", type=Path)
+    for name in MODELS:
+        if name != "r12a":
+            candidate.add_argument("--" + name, type=Path)
     parser.add_argument("--r12a", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     batch = args.requests.read_text(encoding="utf-8")
     requests = batch.splitlines()
-    name = "b100" if args.b100 else "exflat"
+    name = next(m for m in MODELS if m != "r12a" and getattr(args, m))
     policies = {name: getattr(args, name), "r12a": args.r12a}
     if not requests or args.out.exists() or policies[name].samefile(args.r12a):
         parser.error("需要非空请求、全新输出路径和不同的模型文件")
-    for raw in requests:
-        req = json.loads(raw)
-        if (req["type"] not in ("advise", "mulligan", "choose") or not req.get("deckCode")
-                or req.get("matchId", 0) != 0):
-            parser.error("缺少本人牌表或请求类型不符")
+    try:
+        check_requests(requests, policies)
+    except ValueError as exc:
+        parser.error(str(exc))
     for model, path in policies.items():
         check_policy(model, path)
     runs = {m: run(args.build.resolve(), m, path, batch) for m, path in policies.items()}

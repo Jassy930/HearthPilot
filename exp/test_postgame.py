@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from postgame import (POOL, SEARCH, check_setup, closed_game, load_answers, main, read_code, render,
+from postgame import (MODELS, POOL, SEARCH, check_requests, check_setup, closed_game, load_answers, main, read_code, render,
                       review, review_summary, save_latest)
 from postgame_infer import check_policy
 from test_deck_pool import encode
@@ -557,22 +557,59 @@ class PostgameTest(unittest.TestCase):
 
     def test_policy_role_and_public_input_requirements(self):
         path = self.log.with_name("policy.pt")
-        for name, extra in (("exflat", {"action_head": "flat"}), ("b100", {}), ("r12a", {"has_delta_head": True})):
+        public = dict(history_mode="public", public_history="recent", action_head="query", use_deck_context=True,
+                      card_init="lexical", token_init="both")
+        for name, extra in (("exflat", {"action_head": "flat"}), ("b100", {}), ("r12a", {"has_delta_head": True}),
+                            ("lexquery100", public)):
             info = dict(arch_version=3, mask_hand_age=True, history_mode="none",
                         static_weights=True, has_delta_head=False)
             info.update(extra)
-            for change in ({}, {"mask_hand_age": False}, {"use_deck_context": True}, {"mode": "flat_v1"},
-                           {"history_mode": "public"}, {"action_head": "query"}):
+            changes = [{"mask_hand_age": False}, {"mode": "flat_v1"}]
+            if name == "lexquery100":
+                mode = "deck_v2"
+                changes.extend([{k: None} for k in public])
+            else:
+                mode = "none_v2"
+                changes.extend([{"use_deck_context": True}, {"history_mode": "public"}, {"action_head": "query"}])
+            for change in [{}, *changes]:
                 with ZipFile(path, "w") as z:
                     z.writestr("policy/extra/vocab.json", json.dumps({**info, **change}))
-                    z.writestr("policy/extra/preprocess", "3 " + change.get("mode", "none_v2"))
-                for requested in ("exflat", "b100", "r12a"):
+                    z.writestr("policy/extra/preprocess", "3 " + change.get("mode", mode))
+                for requested in MODELS:
                     with self.subTest(name=name, requested=requested, change=change):
                         if requested == name and not change:
                             check_policy(requested, path)
                         else:
                             with self.assertRaises(ValueError):
                                 check_policy(requested, path)
+
+    def test_public_model_requires_a_sealed_prefix_and_a_context_aware_advisor(self):
+        self.log.write_text(choices())
+        pair = ("lexquery100", "r12a")
+        old, _ = review(self.log, 1, code())
+        requests, _ = review(self.log, 1, code(), deck_context=True)
+        check_requests(requests, pair)
+        with self.assertRaisesRegex(ValueError, "deck-context"):
+            check_requests(old, pair)
+        for i, change in [(0, {"historyEvents": [{}]}), (1, {"postgameDeckConfirmed": False}),
+                          (1, {"matchId": 1}), (0, {"deckCode": "@file"}), (1, {"ownDeckRemaining": None}),
+                          (2, {"oppPlayed": None}), (2, {"postgameHistoryComplete": False}), (2, {"historyEvents": None})]:
+            bad = requests.copy()
+            bad[i] = json.dumps({**json.loads(bad[i]), **change})
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check_requests(bad, pair)
+        runs = {}
+        for name in pair:
+            ready = dict(status="ready", model=name, backend="autostone", eotEval="neural", rolloutK=16,
+                         decks=list(json.loads(POOL.read_text(encoding="utf-8"))))
+            runs[name] = dict(ready=ready, answers=[dict(ok=False) for _ in requests])
+        result = dict(requests=requests, search=SEARCH, runs=runs)
+        with self.assertRaisesRegex(ValueError, "顾问配置"):
+            load_answers(result, requests)
+        runs["lexquery100"]["ready"]["postgameDeckContext"] = True
+        self.assertEqual(set(load_answers(result, requests)), set(pair))
+        with self.assertRaisesRegex(ValueError, "deck-context"):
+            load_answers(dict(result, requests=old), old)
 
     def test_checks_requests_and_models_before_revealing_results(self):
         requests = review(self.log, 1, code())[0]

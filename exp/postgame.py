@@ -22,7 +22,8 @@ from client.power_log_parser import (CLASS_ENUM_MAP, HERO_CLASS_PREFIX, OLD_GOD_
 POOL = Path(__file__).with_name("standard-decks-v3722.json")
 SEARCH = ("search_mode=gumbel rollout_k=16 lethal_k=64 gumbel_m=8 rollout_temp=0.7 eot_eval=neural "
           "q_agg=max q_norm=none lethal_ms=0 mull_draws=4 plan_reuse=0 ev_rerank_top=0").split()
-MODELS = {"exflat": "exflat · 5 万局", "b100": "B · 10 万局", "r12a": "R12a"}
+MODELS = {"exflat": "exflat · 5 万局", "b100": "B · 10 万局",
+          "lexquery100": "lexquery · 10 万局", "r12a": "R12a"}
 
 
 def closed_game(path, number):
@@ -397,16 +398,36 @@ def review(path, number, code="", answers=(), *, deck_context=False):
     return requests, rows
 
 
+def check_requests(requests, models):
+    for raw in requests:
+        req = json.loads(raw)
+        kind = req.get("type")
+        code = req.get("deckCode")
+        if (kind not in ("advise", "mulligan", "choose") or not isinstance(code, str)
+                or not code.strip() or code.startswith("@") or req.get("matchId", 0) != 0):
+            raise ValueError("需要独立的赛后请求和本人牌码原文")
+        if "lexquery100" not in models:
+            continue
+        if (req.get("matchId") != 0 or req.get("postgameDeckConfirmed") is not True
+                or req.get("postgameHistoryComplete") is not True or not isinstance(req.get("historyEvents"), list)
+                or (kind == "mulligan" and req["historyEvents"])
+                or (kind != "mulligan" and (not isinstance(req.get("ownDeckRemaining"), list)
+                                            or not isinstance(req.get("oppPlayed"), list)))):
+            raise ValueError("lexquery 需要核实本人牌码和完整日志，再用 --deck-context 导出")
+
+
 def load_answers(data, requests):
     pair = set(data["runs"])
     if (data["requests"] != requests or data["search"] != SEARCH
             or len(pair) != 2 or "r12a" not in pair or not pair <= MODELS.keys()):
         raise ValueError("响应对应的请求、参数或模型不符")
+    check_requests(requests, pair)
     pool = list(json.loads(POOL.read_text(encoding="utf-8")))
     for model, run in data["runs"].items():
         info = run["ready"]
         expected = dict(status="ready", model=model, backend="autostone", eotEval="neural", rolloutK=16, decks=pool)
-        if any(info.get(k) != v for k, v in expected.items()):
+        if (any(info.get(k) != v for k, v in expected.items())
+                or info.get("postgameDeckContext", False) is not (model == "lexquery100")):
             raise ValueError("顾问配置不符")
         if len(run["answers"]) != len(requests):
             raise ValueError("回包数量不符")
