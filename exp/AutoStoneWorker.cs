@@ -1739,6 +1739,15 @@ internal static partial class TurnValueExperiment
     private sealed record AutoEndpoint(FairBotState State, AutoEventLog Log, int FirstAction,
         FairBotState BeforeEnd, AutoEventLog ReplyLog);
 
+    private static string[] AutoMulliganPool(ImportedDeck deck)
+    {
+        var ids = deck.Main.Select(c => c.Id);
+        // DeckbuildingRules.Prepare 在发牌前加入本人选定的十张副本，静态构筑仍只记一个备牌槽。
+        if (deck.Sideboards.TryGetValue(DeckbuildingRules.Beatrix, out var selection))
+            ids = ids.Concat(Enumerable.Repeat(selection.Single(), 10));
+        return ids.ToArray();
+    }
+
     private sealed partial class AutoStoneSeatPolicy(IAutoStoneEvaluator model, int seed, int actor, ImportedDeck deck,
         double temperature, int lethalMs, AutoSearchOptions search, AutoMatchTrace trace, int group, int mullDraws,
         AutoV63Context v63 = null, IReadOnlyDictionary<string, int> explicitOwnDeck = null,
@@ -1777,7 +1786,7 @@ internal static partial class TurnValueExperiment
                     var card = game.IdEntityDic[id].Card;
                     return new MulliganCard(id, card.Id, card.Cost);
                 }).ToArray();
-                var ids = deck.Main.Select(c => c.Id).ToArray();
+                var ids = AutoMulliganPool(deck);
                 int drawSeed = unchecked(seed * 131 + actor);
                 var opening = MulliganModel ?? model;
                 var cards = MulliganModel == null ? startingCards : MulliganModel.StartingCards(deck);
