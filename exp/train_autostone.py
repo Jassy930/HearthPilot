@@ -2389,6 +2389,13 @@ def reverse_policy_kl(logp, anchor_logp, mask):
     return (logp.exp() * mask * (logp - anchor_logp)).sum(-1).mean()
 
 
+def training_cost(model, device):
+    cost = {"params": sum(p.numel() for p in model.parameters())}
+    if torch.device(device).type == "cuda":
+        cost["peak_cuda_bytes"] = torch.cuda.max_memory_allocated(device)
+    return cost
+
+
 def online_update(model, anchor, rollout_policy, optimizer, group, vocab, args, group_adv, kl_weight,
                   bc_weight, expert_game, *, prior_keys=None, prior_models=None, init_policy=None):
     privileged = model.priv_critic is not None and args.omniscient_critic is not False
@@ -3598,6 +3605,7 @@ def train_exit_offline(args):
                 metrics.update(val_aux_list_loss=post["val_aux_list_loss"], val_aux_pair_acc=post["val_aux_pair_acc"])
             if args.delta_turn_normalize:
                 metrics["delta_turn_normalize"] = True
+            metrics.update(training_cost(model, args.device))
             line = json.dumps(metrics, allow_nan=False)
             log.write(line + "\n")
             log.flush()

@@ -2548,3 +2548,9 @@ python exp/train_autostone.py exit "${fit[@]}" --init "$r12a" --lr 3e-6 --update
 
 - 蒸馏计划停机用 `--max-updates` 限制本次新增步数，恢复时移除此项。优先停在保存间隔处，避免额外抽查。中断时用最近原子替换成功的 `resume.pt`，训练日志落后时由恢复逻辑重写。末验前中断可能重做上表末段。A′ 没有此步数选项，以已落盘的步数为准。末批不足 4 局仍计一次完整更新，按实际训练局数向上取整，不能丢尾或重复填充。
 - 没有完整恢复点时，保留故障目录，另用新目录从原起点重跑。`.tmp` 不能当断点。每轮完成保留 `resume.pt`、`final.pt`、`metrics.jsonl` 或 `exit-log.jsonl`，核对更新数和有效策略目标数后再评估。蒸馏可用 `distill_curve.read_run(folder, final_key="action_head")` 核对末步。A′ 用日志与断点的 `ids`、`updates` 核对，并比较两份权重。不要用原生 `policy.pt` 续训。
+
+### 2026-12-16 · A′ 离线 ExIt 的训练成本
+
+基于 `8115795`。A′ 的 `exit-log.jsonl` 每轮末验后与蒸馏共用同一统计。`params` 是学生全部参数，含冻结参数，不含固定语义缓冲、教师或优化器。与同一成品的 FP32 `distill_probe.py` 报告 `validation.models.<名称>.parameters.total` 核对，再取同处 `active` 报告公开策略和价值实际连接的参数量。训练中不增加前向或梯度计算。
+
+仅 CUDA 记录 `peak_cuda_bytes`，取当前进程在 `--device` 上由 PyTorch 分配的张量峰值，包含同进程的参照和验证。每次独立运行用新进程。恢复后原日志行不补写，汇总按已记录行取最大值。单轮中断前如未写过日志，前一进程峰值未知。合成回归覆盖非默认设备、CPU、扩词后的学生和不含成本字段的旧断点。
