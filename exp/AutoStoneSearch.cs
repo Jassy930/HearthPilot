@@ -2315,10 +2315,11 @@ internal static partial class TurnValueExperiment
 
             AutoSearchResult Finish(int chosen, bool deterministicWin = false)
             {
-                // 实战不写逐步轨迹。只为发生拒绝的决策保留实际发起数和搜索是否返回动作。
+                // 未到第一阶段就停搜或根不可扩展时，也可能没有模拟拒绝。
+                GumbelFallback = chosen < 0;
                 if (rejected != null)
                     rejected.Outcome = $"decision={DecisionCount} budget={totalK} attempts={attempts} visits={visits.Sum()} " +
-                        $"fallback={(chosen < 0 ? 1 : 0)} timed={(StoppedForTime ? 1 : 0)}";
+                        $"fallback={(GumbelFallback ? 1 : 0)} timed={(StoppedForTime ? 1 : 0)}";
                 try { Explain(chosen); }
                 catch (Exception e) when (e is not OutOfMemoryException) { }
                 if (siblingLanes?.Count >= 2) LogSiblingGroup();
