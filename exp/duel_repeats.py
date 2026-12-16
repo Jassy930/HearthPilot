@@ -21,7 +21,7 @@ def run(training, pair, opponent, conditions, holdout_seeds=None):
     first, decks = folders[0], {}
     plan = read_plan(first / "plan.json", decks)
     held = read_holdout(holdout_seeds)
-    train = training_pairs(training, decks, plan, held)
+    train = training_pairs(training, decks, plan, held, directory=first)
     if held:
         checked_population(first, training, held, decks)
     for folder in folders[1:]:

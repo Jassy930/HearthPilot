@@ -11,13 +11,22 @@ from statistics import NormalDist
 from deck_pool import read_holdout, read_plan, read_plans, similar_groups
 
 
-def training_pairs(paths, decks, eval_pairs, held=frozenset()):
+def training_pairs(paths, decks, eval_pairs, held=frozenset(), *, directory=None):
+    external = {d for d in decks if d.rsplit(" #", 1)[0] == "unclassified"}
     pairs = read_plans(paths, decks, eval_pairs)
     if held - pairs.keys():
         raise ValueError("Held-out seeds missing from training plans")
     train = {s: pair for s, pair in pairs.items() if s % 10 and s not in held}
     if not train:
         raise ValueError("No training pairs")
+    if directory and external:
+        groups = similar_groups(decks)
+        unseen = {groups[d] for d in external}
+        expected = full_population(paths)
+        if len(unseen) != len(external) or unseen & {groups[d] for d in expected}:
+            raise ValueError("Expected independent evaluation groups outside the training pool")
+        if population(directory) != expected:
+            raise ValueError("Independent duels must use the full training population")
     return train
 
 
@@ -321,6 +330,19 @@ def population(directory):
     return pool
 
 
+def full_population(training):
+    # 原生采集未传 population 时安装整个排表的 Decks，含未被本片抽中的构筑。
+    expected = None
+    for path in training:
+        inventory = {d["Label"]: d["Code"] for d in json.loads(path.read_text(encoding="utf-8"))["Decks"]}
+        if expected is None:
+            expected = inventory
+        pool = population(path.parent)
+        if inventory != expected or (pool is not None and pool != expected):
+            raise ValueError(f"Different full training population in {path.parent}")
+    return expected
+
+
 def checked_population(directory, training, held, decks):
     from deck_holdout import public_population
 
@@ -451,7 +473,7 @@ def main():
         check_paired_inputs(args.plan, args.compare_run, files)
     decks = {}
     plan = read_plan(args.plan, decks)
-    train = training_pairs(args.training, decks, plan, held)
+    train = training_pairs(args.training, decks, plan, held, directory=args.plan.parent)
     if held:
         checked_population(args.plan.parent, args.training, held, decks)
     current, openings = {}, {}

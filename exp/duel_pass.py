@@ -93,7 +93,7 @@ def run(reference, candidate, training):
     check_servers(candidate)
     decks, initiative = {}, {}
     plan = read_plan(path, decks)
-    train = training_pairs(training, decks, plan)
+    train = training_pairs(training, decks, plan, directory=reference)
     ref, before, old = inspect(reference, plan, train, decks, initiative)
     cur, after, new = inspect(candidate, plan, train, decks, initiative)
     transitions = defaultdict(Counter)

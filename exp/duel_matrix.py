@@ -73,7 +73,7 @@ def rows(run, *, training, opponent, conditions, matrix, compare_run=None, holdo
     plan = read_plan(folder / "plan.json", decks)
     eval_decks = len(decks)
     held = read_holdout(holdout_seeds)
-    train = training_pairs(training, decks, plan, held)
+    train = training_pairs(training, decks, plan, held, directory=folder)
     labels = {k: d.hero_class if matrix == "class" else k.rsplit(" #", 1)[0] for k, d in decks.items()}
     if matrix == "archetype" and "unclassified" in labels.values():
         raise ValueError("Cannot attribute unclassified decks to archetypes")
