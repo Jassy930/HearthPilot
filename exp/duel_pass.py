@@ -81,7 +81,55 @@ def inspect(folder, plan, train, decks, initiative):
     return dict(wins=w, draws=d, losses=len(games) - w - d, **sides), games, flagged
 
 
-def run(reference, candidate, training):
+def flip_samples(reference, candidate, plan, before, after, initiative):
+    # 同一模型持牌方向、同一首副牌座位才可配对。平局不归入胜负逆转。
+    cases = {}
+    for key in sorted(before):
+        seed, swap, seat = key
+        if {before[key][1], after[key][1]} != {"W", "L"}:
+            continue
+        holder = 3 - seat if swap else seat
+        first = initiative[seed, seat]
+        cases[key] = dict(seed=seed, round="opponent" if swap else "primary", primary_seat=seat,
+                          holder_seat=holder, first_seat=first, plays_first=holder == first,
+                          holder_deck=plan[seed][swap], other_deck=plan[seed][1 - swap])
+    if not cases:
+        return []
+
+    for side, folder, results in (("reference", reference, before), ("candidate", candidate, after)):
+        failures = None
+        if any(folder.glob("primary-*.log")) or any(folder.glob("opponent-*.log")):
+            from audit_search_logs import audit
+
+            failures = {(r["round"], r["seed"], r["primary"]): r for r in audit(folder)["observed"]}
+        # 只为逆转局再取计数，不把全量决策时钟留在内存。
+        for swap, prefix in enumerate(("primary", "opponent")):
+            for row in shard_rows(folder, prefix, plan):
+                key = row["Seed"], swap, row["Seat"]
+                if key not in cases:
+                    continue
+                case = cases[key]
+                rejection = None
+                if failures is not None:
+                    rejection = failures.get((prefix, row["Seed"], row["Seat"]), dict(worlds=0, actions=0))
+                game = dict(result=results[key][1], turns=row["Turns"], gumbel_rejection=rejection)
+                for role, actor in (("holder", case["holder_seat"]), ("other", 3 - case["holder_seat"])):
+                    primary = actor == row["Seat"]
+                    counts = dict(decisions=row["Steps" if primary else "OpponentSteps"],
+                                  ends=row[f"TurnsSeat{actor}"], flagged_ends=row[f"MissedFreeDamageSeat{actor}"])
+                    # AutoDuelGame 只写首副牌的搜索计数。加大搜索预算不表示找到了斩杀。
+                    if primary:
+                        for field in ("LethalHits", "LethalBoostHits", "PlanReuseHits", "PlanReuseMisses"):
+                            if field in row:
+                                if type(row[field]) is not int or not 0 <= row[field] <= counts["decisions"]:
+                                    raise ValueError(f"Invalid {field} in {prefix} {key}")
+                                counts[field] = row[field]
+                    game[role] = counts
+                case[side] = game
+    return list(cases.values())
+
+
+def run(reference, candidate, training, flips=False):
     if reference.resolve() == candidate.resolve():
         raise ValueError("Expected distinct duel directories")
     for folder in (reference, candidate):
@@ -104,8 +152,11 @@ def run(reference, candidate, training):
         group = groups.get((was, now), "missing_end")
         transitions[group][f"{outcome}->{result}"] += 1
     delta = paired_rates(new, old)
-    return dict(seeds=len(plan), games=len(before), reference=ref, candidate=cur,
-                flagged_game_delta=dict(delta=delta["delta"], ci95=delta["ci95"]), outcomes_by_holder_flag=transitions)
+    report = dict(seeds=len(plan), games=len(before), reference=ref, candidate=cur,
+                  flagged_game_delta=dict(delta=delta["delta"], ci95=delta["ci95"]), outcomes_by_holder_flag=transitions)
+    if flips:
+        report["flips"] = flip_samples(reference, candidate, plan, before, after, initiative)
+    return report
 
 
 if __name__ == "__main__":
@@ -113,4 +164,5 @@ if __name__ == "__main__":
     parser.add_argument("reference", type=Path)
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--training", type=Path, nargs="+", required=True, help="采集排表，用于核对种子不重叠")
+    parser.add_argument("--flips", action="store_true", help="列出同局胜负逆转和双方可核实的计数，缺失字段未知")
     print(json.dumps(run(**vars(parser.parse_args())), allow_nan=False, indent=2))

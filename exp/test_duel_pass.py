@@ -83,6 +83,47 @@ def test_matched_pass_by_actual_holder_and_role(duel):
     assert delta["ci95"] == pytest.approx([-.125 - 1.95996398454 / 8, -.125 + 1.95996398454 / 8])
 
 
+def test_flips_match_roles_and_keep_rejections_separate(duel):
+    ref, cur, training = duel
+    for prefix in ("primary", "opponent"):
+        path = cur / f"{prefix}-0.jsonl"
+        rows = [dict(r, LethalBoostHits=1, LethalHits=0, PlanReuseHits=0, PlanReuseMisses=1)
+                for r in records([path])]
+        path.write_text("\n".join(map(json.dumps, rows)))
+        rejection = ("GUMBEL_REJECT seed=100 primary=1 group=0 worlds=2 actions=1 first actor=1 turn=4\n"
+                     if prefix == "opponent" else "")
+        path.with_suffix(".log").write_text("AutoStone opponent hand age: masked\n" + rejection +
+                                            '{"games":4,"errors":0,"valid":4}\n')
+    assert "flips" not in run(*duel)
+    a, b = run(*duel, flips=True)["flips"]
+    assert (a["seed"], a["round"], a["primary_seat"], a["holder_deck"]) == (100, "opponent", 1, "B")
+    assert a["holder_seat"] == a["first_seat"] == 2 and a["plays_first"]
+    assert (b["seed"], b["round"], b["primary_seat"], b["holder_deck"]) == (101, "primary", 2, "A")
+    assert not b["plays_first"] and b["candidate"]["holder"]["LethalBoostHits"] == 1
+    assert a["reference"]["result"] == "L" and a["candidate"]["result"] == "W"
+    assert a["candidate"]["holder"] == dict(decisions=2, ends=1, flagged_ends=0)
+    assert a["candidate"]["other"]["LethalBoostHits"] == 1
+    assert a["candidate"]["other"]["flagged_ends"] == 1
+    assert a["reference"]["gumbel_rejection"] is None
+    assert a["candidate"]["gumbel_rejection"]["worlds"] == 2
+    assert b["candidate"]["gumbel_rejection"] == dict(worlds=0, actions=0)
+    reverse = run(cur, ref, training, flips=True)["flips"]
+    assert reverse == [dict(r, reference=r["candidate"], candidate=r["reference"]) for r in (a, b)]
+
+
+def test_flips_reject_partial_logs_or_invalid_counters(duel):
+    bad = duel[1] / "primary-0.log"
+    bad.write_text("")
+    with pytest.raises(ValueError, match="age mask"):
+        run(*duel, flips=True)
+    bad.unlink()
+    path = duel[1] / "opponent-0.jsonl"
+    rows = [dict(r, LethalHits=2) for r in records([path])]
+    path.write_text("\n".join(map(json.dumps, rows)))
+    with pytest.raises(ValueError, match="LethalHits"):
+        run(*duel, flips=True)
+
+
 def test_same_round_and_seat_wins_can_change_seed_histogram(duel):
     path = duel[0] / "opponent-0.jsonl"
     rows = list(records([path]))
