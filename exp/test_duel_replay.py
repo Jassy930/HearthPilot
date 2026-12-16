@@ -1,0 +1,35 @@
+import unittest
+
+from duel_replay import render, replay
+
+
+class ReplayTest(unittest.TestCase):
+    def setUp(self):
+        self.games = [dict(Seed=4, Seat=s, Primary="A", Opponent="B", FirstSeat=1, Turns=1,
+                           Winner=1, Steps=int(s == 1), OpponentSteps=int(s != 1)) for s in (2, 1)]
+        self.turns = [dict(Seed=4, Seat=s, Winner=1, GameTurns=1, Turn=1, ActorSeat=1,
+                           Deck="A" if s == 1 else "B", OppDeck="B" if s == 1 else "A",
+                           StartOwnHandCardIds=["GAME_005"], StartOppHandCount=3,
+                           StartOwnBoard=[], StartOppBoard=[], StartMana=1, StartOwnEffHp=22,
+                           StartOppEffHp=2, TelemetryErrorCount=0, Actions=["Hero Attack"],
+                           EndedByTerminal=True, OppKillActions=["not-for-view"]) for s in (1, 2)]
+
+    def test_sides_and_safe_embedding(self):
+        data = replay(self.games, self.turns, 4, "X</script>", "Y")
+        self.assertEqual([m["winner"] for m in data["matches"]], [0, 1])
+        self.assertEqual([m["turns"][0]["actor"] for m in data["matches"]], [0, 1])
+        page = render(data)
+        self.assertNotIn("not-for-view", page)
+        self.assertNotIn("X</script>", page)
+        self.assertNotIn("/*REPLAY*/null", page)
+        self.assertIn("GAME_005", page)
+
+    def test_missing_duplicate_or_mismatched_evidence(self):
+        for games, turns in ((self.games[:1], self.turns), (self.games, self.turns[1:]),
+                             (self.games, self.turns * 2), (self.games * 2, self.turns)):
+            with self.assertRaises(ValueError):
+                replay(games, turns, 4, "X", "Y")
+        for changes in (dict(Winner=2), dict(Deck="B"), dict(TelemetryErrorCount=1),
+                        dict(Turn=2), dict(EndedByTerminal=False), dict(Actions=[])):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                replay(self.games, [self.turns[0] | changes, self.turns[1]], 4, "X", "Y")

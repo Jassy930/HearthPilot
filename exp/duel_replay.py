@@ -1,0 +1,99 @@
+"""将 autostone-duel 的 out 和 turn_log 按种子、主座合并成可离线浏览的回放。"""
+
+import argparse
+from collections import defaultdict
+import json
+from pathlib import Path
+import re
+
+
+def read(path):
+    with path.open(encoding="utf-8-sig") as lines:
+        for line in lines:
+            yield json.loads(line)
+
+
+def replay(games, turns, seed, candidate, baseline):
+    by_seat = {}
+    for game in games:
+        if game["Seed"] != seed:
+            continue
+        seat = game["Seat"]
+        if (seat in by_seat or game.get("Error") or game["Winner"] not in (0, 1, 2)
+                or game["FirstSeat"] not in (1, 2)):
+            raise ValueError(f"重复或异常对局，种子 {seed}，主座 {seat}")
+        by_seat[seat] = game
+    if set(by_seat) != {1, 2} or len({(g["Primary"], g["Opponent"]) for g in by_seat.values()}) != 1:
+        raise ValueError("需要同一对牌组交换座位的两局")
+
+    rows = defaultdict(list)
+    for t in turns:
+        if t["Seed"] != seed:
+            continue
+        seat = t["Seat"]
+        if seat not in by_seat:
+            raise ValueError(f"主座无效，{seat}")
+        game = by_seat[seat]
+        own = t["ActorSeat"] == seat
+        if (t["TelemetryErrorCount"] or t["ActorSeat"] not in (1, 2)
+                or t["Turn"] != len(rows[seat]) + 1 or t["Winner"] != game["Winner"]
+                or t["GameTurns"] != game["Turns"] or (not t["Actions"] and not t["EndedByTerminal"])
+                or t["Deck"] != game["Primary" if own else "Opponent"]
+                or t["OppDeck"] != game["Opponent" if own else "Primary"]):
+            raise ValueError(f"回合记录缺失或与结算不符，主座 {seat}，回合 {t['Turn']}")
+        # 一帧只含该回合行动者的手牌。独立的事后求解器及对手的下回合信息不参与展示。
+        rows[seat].append(dict(actor=int(not own), mana=t["StartMana"],
+                               hp=[t["StartOwnEffHp"], t["StartOppEffHp"]],
+                               board=[t["StartOwnBoard"], t["StartOppBoard"]],
+                               hand=t["StartOwnHandCardIds"], count=t["StartOppHandCount"],
+                               actions=t["Actions"], terminal=t["EndedByTerminal"]))
+    matches = []
+    for seat, g in sorted(by_seat.items()):
+        seq = rows[seat]
+        if (not seq or len(seq) != g["Turns"] or seq[0]["actor"] != int(g["FirstSeat"] != seat)
+                or not seq[-1]["terminal"] or any(t["terminal"] for t in seq[:-1])
+                or sum(len(t["actions"]) for t in seq) != g["Steps"] + g["OpponentSteps"]):
+            raise ValueError(f"缺少完整回合或先手不符，主座 {seat}")
+        matches.append(dict(seat=seat, turns=seq, winner=None if not g["Winner"] else int(g["Winner"] != seat)))
+    return dict(seed=seed, models=[candidate, baseline],
+                decks=[by_seat[1]["Primary"], by_seat[1]["Opponent"]], matches=matches)
+
+
+def render(data):
+    root = Path(__file__).resolve().parents[1]
+    names = json.loads((root / "client/card_names_zh.json").read_text(encoding="utf-8"))
+    facts = json.loads((root / "fasterstone/facts/violet-hold-2026-09.json").read_text(encoding="utf-8"))
+    labels = {}
+    for c in facts["cards"] + facts["overlay"]["cards"]:
+        if c["id"] in names and c.get("name"):
+            labels[c["name"]] = names[c["id"]]
+    ids = set()
+    for game in data["matches"]:
+        for t in game["turns"]:
+            ids.update(t["hand"])
+            ids.update(x.split()[0] for army in t["board"] for x in army)
+    # 只嵌入这两局用到的译名，避免复制整个卡牌库。
+    raw = json.dumps(data, ensure_ascii=False)
+    used = {k: v for k, v in labels.items() if k in raw and len(k) > 1}
+    used.update({k: names[k] for k in ids | set(re.findall(r"[A-Za-z0-9]+(?:_[A-Za-z0-9]+)+", raw)) if k in names})
+    payload = json.dumps(dict(data, names=used), ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
+    return Path(__file__).with_suffix(".html").read_text(encoding="utf-8").replace("/*REPLAY*/null", payload)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("games", type=Path)
+    parser.add_argument("turns", type=Path)
+    parser.add_argument("--seed", required=True, type=int)
+    parser.add_argument("--candidate", required=True)
+    parser.add_argument("--baseline", required=True)
+    parser.add_argument("--out", required=True, type=Path)
+    args = parser.parse_args()
+    data = replay(read(args.games), read(args.turns), args.seed, args.candidate, args.baseline)
+    html = render(data)
+    with args.out.open("x", encoding="utf-8") as f:
+        f.write(html)
+
+
+if __name__ == "__main__":
+    main()

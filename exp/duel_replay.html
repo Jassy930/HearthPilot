@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HearthPilot · 模型对局复盘</title>
+<style>
+:root {color-scheme:light dark;--ink:light-dark(#192927,#e9efec);--paper:light-dark(#f5f6f3,#141b20);
+  --surface:light-dark(#fff,#202a30);--rule:light-dark(#d3dcd7,#40515b);--sub:light-dark(#52645f,#b4c0c7);
+  --a:light-dark(#006958,#6ed9c2);--b:light-dark(#854515,#f5b271)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.55 system-ui,sans-serif}
+main{max-width:880px;margin:auto;padding:clamp(14px,4vw,36px);font-variant-numeric:tabular-nums}
+h1,h2,p{margin:0}h1{font-size:clamp(21px,4vw,30px)}h2{font-size:19px}
+header,nav,.row{display:flex;align-items:center;gap:12px;justify-content:space-between;flex-wrap:wrap}
+header{margin-bottom:20px}small,footer,.note{font-size:14px;color:var(--sub)}
+button,select{font:inherit;cursor:pointer;color:inherit;min-height:44px;padding:5px 14px;border-radius:10px;
+  border:1px solid var(--rule);background:var(--surface);max-width:100%}
+button:disabled{opacity:.45;cursor:default}button:not(:disabled):hover,select:hover{border-color:var(--ink)}
+button#play{background:var(--ink);color:var(--paper)}nav{justify-content:center;gap:7px}
+input{display:block;width:100%;margin:10px 0;min-height:28px;accent-color:var(--a);cursor:pointer}
+article{margin-top:16px;padding:clamp(14px,3vw,25px);background:var(--surface);border-radius:16px;overflow-wrap:anywhere}
+#versus{display:grid;grid-template-columns:repeat(2,1fr);gap:20px}
+#versus section{min-width:0}#versus section:first-child{color:var(--a)}#versus section:last-child{color:var(--b)}
+.hp{font-weight:650;font-size:26px}.label{font-size:14px;color:var(--sub)}
+.rule{border-top:1px solid var(--rule);padding-top:14px;margin-top:14px}
+.pieces{display:flex;gap:5px;flex-wrap:wrap;margin-top:5px}
+.pieces span{padding:4px 8px;font-size:14px;color:var(--ink);background:var(--paper);border-radius:6px}
+#focus{color:var(--acting)}ol{padding:0;list-style:none;counter-reset:idx;margin:10px 0 3px}
+li{counter-increment:idx;display:flex;gap:10px;padding:5px 0}
+li:before{content:counter(idx,decimal-leading-zero);color:var(--acting);font-size:14px;font-weight:600}
+summary{cursor:pointer;color:var(--sub);font-size:14px}
+#raw{white-space:pre-wrap;font:13px/1.5 monospace}#outcome{font-weight:600;text-align:center;margin-top:12px}
+footer{margin:18px 0}#at{font-weight:600}
+@media(max-width:500px){#versus{grid-template-columns:1fr;gap:12px}button{padding:5px 10px}#versus h2{font-size:17px}}
+</style>
+<main>
+  <header><div><small>HearthPilot　/　C++ 模型对战 · 开发演示</small><h1>同一组牌，交换座位</h1></div>
+    <select id="game" aria-label="选择对局"></select></header>
+  <div class="row"><label id="at" for="seek"></label><span id="active"></span></div>
+  <input type="range" id="seek" min="0" value="0">
+  <nav aria-label="控制回放"><button id="prev">上一回合</button><button id="play">播放</button><button id="next">下一回合</button></nav>
+  <article>
+    <div id="versus"></div>
+    <div class="rule"><div class="row"><h2 id="focus"></h2><span id="mana"></span></div><div id="hand" class="pieces"></div></div>
+    <div class="rule"><h2>实际行动顺序</h2><ol id="moves"></ol>
+      <details><summary>核对原始动作</summary><div id="raw"></div></details>
+    </div>
+    <p id="outcome" aria-live="polite"></p>
+  </article>
+  <footer>每回合展示首次决策时的血量加护甲、场面和行动方手牌。站位从 0 开始，随行动更新。换牌阶段未记录。终局时显示胜负。<br><span id="meta"></span></footer>
+</main>
+<script>
+const data=/*REPLAY*/null
+const $=id=>document.getElementById(id)
+function element(tag,label,cls){
+  const el=document.createElement(tag)
+  el.textContent=label
+  if(cls) el.className=cls
+  return el
+}
+function piece(s){
+  const [id,...rest]=s.split(" ")
+  return ((data.names[id] || id)+" "+rest.join(" ")).trim()
+    .replace(/\(Location, (\d+) durability\)/,"（地标，耐久 $1）")
+    .replaceAll("Taunt","嘲讽").replaceAll(" DS"," 圣盾").replaceAll("Frozen","冻结")
+}
+function action(s){
+  const verbs={"Minion Attack: ":"随从攻击　","Play ":"打出　","Hero Attack ":"英雄攻击　","Hero Power: ":"英雄技能　",
+    "Activate Location: ":"启用地标　","Activate Old God: ":"激活古神　","Trade: ":"交易　","Prepare: ":"准备　","Choose: ":"选择　","End Turn":"结束回合"}
+  const verb=Object.keys(verbs).find(k=>s.startsWith(k)) || ""
+  let body=s.slice(verb.length)
+  body=body.replace(/^(.+?) \(([a-zA-Z0-9_]+)(?:, cost (-?\d+))?\)/,(_,name,id,cost)=>(data.names[id] || name)+(cost===undefined?"":"（"+cost+" 费）"))
+  body=body.replace(/^(.+?)(?= \(\d+\/)/,name=>data.names[name]||name)
+    .replace(/(Enemy|Own) (.+?)(?= \(\d+\/)/g,(_,side,name)=>side+" "+(data.names[name]||name))
+    .replaceAll(" -> "," → ").replaceAll("Enemy ","对方").replaceAll("Own ","己方")
+    .replaceAll("Hero ","英雄 ").replaceAll(" HP + "," 血 + ").replaceAll(" Armor"," 甲")
+    .replaceAll(" at pos "," 站位 ").replaceAll("pos ","位置 ").replaceAll("Taunt","嘲讽").replaceAll(" DS"," 圣盾")
+  return (verbs[verb]||"")+(data.names[body]||body)
+}
+let timer
+function draw(){
+  const g=data.matches[$("game").selectedIndex], i=$("seek").valueAsNumber, t=g.turns[i]
+  const last=i===g.turns.length-1
+  $("at").textContent="第 "+(i+1)+" / "+g.turns.length+" 回合"
+  $("active").textContent=data.models[t.actor]+" 行动"
+  $("prev").disabled=i===0
+  $("next").disabled=last
+  document.querySelector("article").style.setProperty("--acting",t.actor?"var(--b)":"var(--a)")
+  $("versus").replaceChildren(...data.models.map((name,j)=>{
+    const side=Number(j!==t.actor), section=document.createElement("section")
+    section.append(element("h2",name),element("div",data.decks[j],"label"),element("span",t.hp[side],"hp"),
+      element("span"," 血甲合计　"+(side?t.count:t.hand.length)+" 张手牌","label"))
+    const board=element("div","","pieces")
+    for(const s of t.board[side]) board.append(element("span",piece(s)))
+    if(!board.childElementCount) board.append(element("small","空场"))
+    section.append(board)
+    return section
+  }))
+  $("focus").textContent=data.models[t.actor]+" · 手牌"
+  $("mana").textContent="可用法力 "+t.mana
+  $("hand").replaceChildren(...t.hand.map(c=>element("span",piece(c))))
+  $("moves").replaceChildren(...t.actions.map(a=>element("li",action(a))))
+  if(!t.actions.length) $("moves").append(element("li","回合结算时结束，无主动操作"))
+  $("raw").textContent=t.actions.join("\n")
+  $("outcome").textContent=last?(g.winner===null?"和局":data.models[g.winner]+" 获胜"):""
+  if(last) stop()
+}
+function stop(){ clearInterval(timer);timer=null;$("play").textContent="播放" }
+function jump(i){$("seek").value=i;draw()}
+function select(){
+  stop()
+  $("seek").max=data.matches[$("game").selectedIndex].turns.length-1
+  jump(0)
+}
+data.matches.forEach((g,i)=>$("game").add(new Option("第 "+(i+1)+" 局　"+data.models[g.turns[0].actor]+" 先手",i)))
+$("meta").textContent="开发排表种子 "+data.seed+"　·　仅作打法复盘，不计入天梯或独立胜率。"
+$("game").onchange=select
+$("seek").oninput=()=>{stop();draw()}
+$("prev").onclick=()=>{stop();jump($("seek").valueAsNumber-1)}
+$("next").onclick=()=>{stop();jump($("seek").valueAsNumber+1)}
+$("play").onclick=()=>{
+  if(timer) return stop()
+  if($("next").disabled) jump(0)
+  $("play").textContent="暂停"
+  timer=setInterval(()=>jump($("seek").valueAsNumber+1),5000)
+}
+document.addEventListener("visibilitychange",()=>{if(document.hidden)stop()})
+select()
+</script>
+</html>
