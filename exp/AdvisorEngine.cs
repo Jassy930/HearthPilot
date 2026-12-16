@@ -1523,6 +1523,8 @@ internal static partial class TurnValueExperiment
             EnemyDrSummons = req.EnemyDrSummons, EnemySpellSchools = req.EnemySpellSchools,
             EnemyDeadMinions = req.EnemyDeadMinions,
             OwnPlayedCards = req.OwnPlayedCards,
+            OwnLastTurnPlayedCards = req.OwnLastTurnPlayedCards,
+            OpponentLastTurnOtherPlayedCards = req.OpponentLastTurnOtherPlayedCards,
             OwnSeteshTurns = req.OwnSeteshTurns,
             OwnCoinReplacement = req.OwnCoinReplacement, OwnJadeGolem = req.OwnJadeGolem,
             EnemyCoinReplacement = req.EnemyCoinReplacement, EnemyJadeGolem = req.EnemyJadeGolem,
