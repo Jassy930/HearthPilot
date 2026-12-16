@@ -182,15 +182,17 @@ class _ActionBlock:
 
 
 class PowerLogTracker:
-    def __init__(self, deck_name="防战", own_deck_cards=None, deck_code=""):
-        self.deck_name = deck_name
-        self.own_deck_list = list(own_deck_cards or [])
-        self.deck_code = deck_code or ""
+    def __init__(self, deck_name="防战", own_deck_cards=None, deck_code="", *, beatrix_card=""):
+        self.set_deck(deck_name, own_deck_cards, deck_code, beatrix_card=beatrix_card)
         self.reset()
 
-    def set_deck(self, deck_name, own_deck_cards, deck_code=""):
+    def set_deck(self, deck_name, own_deck_cards, deck_code="", *, beatrix_card=""):
         self.deck_name = deck_name
         self.own_deck_list = list(own_deck_cards or [])
+        self.beatrix_card = beatrix_card
+        if beatrix_card:
+            # DeckbuildingRules.Prepare 在发牌前加入十张副本，原始牌码不变。
+            self.own_deck_list.extend([beatrix_card] * 10)
         self.deck_code = deck_code or ""
 
     def reset(self):
@@ -1827,6 +1829,10 @@ class PowerLogTracker:
             creator = e.itag("CREATOR")
 
             if ctrl == own_pid:
+                if creator and self.beatrix_card and e.card_id == self.beatrix_card:
+                    source = self.entities.get(creator)
+                    if source and source.itag("CONTROLLER") == own_pid and source.card_id == "JAIL_397":
+                        creator = 0
                 if e.card_id == "BE_013" and zone in ("DECK", "HAND", "PLAY", "GRAVEYARD"):
                     started_with_cthun = True
                 if (zone == "PLAY" and ct == "ENCHANTMENT" and e.card_id in PLAYER_SYNC_ENCHANTMENTS

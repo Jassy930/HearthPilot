@@ -103,6 +103,41 @@ class PostgameTest(unittest.TestCase):
                 check_setup(cfg, deck)
             self.assertEqual(cfg.read_text(), bad)
 
+    def test_beatrix_copies_are_drawable_before_mulligan_and_counted_once(self):
+        with (POOL.parents[1] / "native/hsguru-37.2.2-20261214.tsv").open() as f:
+            submitted = next(r["code"] for r in csv.DictReader(f, delimiter="\t") if r["id"] == "40753372")
+        power = "GameState.DebugPrintPower() - "
+        slots = "".join(f"{power}FULL_ENTITY - Creating ID={i} CardID=\n{power}tag=CONTROLLER value=1\n"
+                        f"{power}tag=ZONE value=DECK\n" for i in range(80, 90))
+        text = (choices().replace("HERO_01", "HERO_04").replace("CS2_102", "CS2_101")
+                .replace("CORE_EX1_606", "CORE_ICC_038").replace("DINO_401", "JAIL_328")
+                .replace(power + "SHOW_ENTITY - Updating Entity=40", slots + power + "SHOW_ENTITY - Updating Entity=40")
+                .replace("ID=41 CardID=", "ID=41 CardID=JAIL_397"))
+        for creator in (0, 41):
+            for keep in (False, True):
+                hand = text.replace("tag=COST value=8", f"tag=COST value=2\n{power}tag=CREATOR value={creator}")
+                if keep:
+                    hand = hand.replace(power + "TAG_CHANGE Entity=40 tag=ZONE value=DECK\n", "")
+                    hand = hand.replace("tag=RESOURCES_USED value=2", "tag=RESOURCES_USED value=2\n"
+                                        + power + "TAG_CHANGE Entity=40 tag=ZONE_POSITION value=2")
+                with self.subTest(creator=creator, keep=keep):
+                    self.log.write_text(hand)
+                    requests, rows = review(self.log, 1, submitted, deck_context=True)
+                    self.assertEqual([r["kind"] for r in rows], ["mulligan", "advise", "choose"], rows)
+                    offer, play, pick = map(json.loads, requests)
+                    self.assertEqual(offer["offered"][-1]["cardId"], "JAIL_328")
+                    for req in (play, pick):
+                        self.assertEqual(req["deckCode"], submitted)
+                        self.assertEqual(len(req["ownDeckRemaining"]), 38 - keep)
+                        self.assertEqual(req["ownDeckRemaining"].count("JAIL_328"), 10 - keep)
+                    self.log.write_text(hand.replace("ID=99 CardID=", "ID=99 CardID=JAIL_328"))
+                    self.assertEqual(review(self.log, 1, submitted, deck_context=True)[0], requests)
+        self.log.write_text(hand.replace("tag=CREATOR value=41", "tag=CREATOR value=99"))
+        self.assertEqual(len(review(self.log, 1, submitted)[0]), 1)
+        self.log.write_text(hand.replace("tag=CREATOR value=41", "tag=CREATOR value=99")
+                            .replace("ID=99 CardID=", "ID=99 CardID=JAIL_397"))
+        self.assertEqual(len(review(self.log, 1, submitted)[0]), 1)
+
     def test_preflight_checks_complete_main_and_sideboard_before_the_game(self):
         deck = self.log.with_name("own.txt")
         with (POOL.parents[1] / "native/hsguru-37.2.2-20261214.tsv").open() as f:
@@ -116,7 +151,9 @@ class PostgameTest(unittest.TestCase):
         suffix = base64.b64decode(encode(1, 1, 126618, 126621, 0, 0))
         self.assertTrue(raw.endswith(suffix))
         no_side = base64.b64encode(raw[:-len(suffix)] + b"\0").decode()
-        for text, reason in [(encode(0, 1, 2, 1, 7, 1, 9, 0, 0), "主牌"), (no_side, "备牌")]:
+        duplicate = base64.b64encode(raw[:-len(suffix)] + base64.b64decode(encode(1, 1, 126621, 126621, 0, 0))).decode()
+        for text, reason in [(encode(0, 1, 2, 1, 7, 1, 9, 0, 0), "主牌"), (no_side, "备牌"),
+                             (duplicate, "同时出现在主牌")]:
             deck.write_text(text)
             with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
                 read_code(deck)

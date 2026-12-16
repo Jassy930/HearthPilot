@@ -72,6 +72,8 @@ def submitted_deck(code):
     slots = {card: n for card, n in (("JAIL_397", 1), ("JAIL_831", 3)) if card in deck.main}
     if Counter(owner for owner, _ in deck.sideboards.elements()) != slots:
         raise ValueError("备牌数量或所属卡不符，请连同备牌重新复制整副套牌")
+    if any(owner == "JAIL_397" and card in deck.main for owner, card in deck.sideboards):
+        raise ValueError("JAIL_397 的备牌不能同时出现在主牌中")
     return deck
 
 
@@ -142,7 +144,7 @@ def snapshot(tracker, deck, choice_id):
     if tracker.mulligan_offer:
         # 洗回牌库后只核对余牌张数会漏掉同职业的错误牌码。
         offered = tracker.mulligan_offer[1]["offered"]
-        if Counter(c["cardId"] for c in offered) - deck.main:
+        if Counter(c["cardId"] for c in offered) - Counter(tracker.own_deck_list):
             return None, "起手与牌表不符"
     for field in ("offered", "ownHand", "choiceOptions"):
         if any(not tracker.entities[c["entityId"]].tag("COST") for c in req.get(field, ())):
@@ -333,7 +335,8 @@ def review(path, number, code="", answers=(), *, deck_context=False):
     if deck_context and not code:
         raise ValueError("需要核实本人实际牌码和完整日志才能使用起始牌表与公开历史")
     deck = submitted_deck(code) if code else None
-    tracker = PowerLogTracker("own", deck.main.elements() if deck else [], code)
+    beatrix = next((card for owner, card in deck.sideboards if owner == "JAIL_397"), "") if deck else ""
+    tracker = PowerLogTracker("own", deck.main.elements() if deck else [], code, beatrix_card=beatrix)
     options = {}
     incomplete = False
     sent = set()
