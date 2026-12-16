@@ -2787,3 +2787,37 @@ jq -c '.flips[] | select(.reference.result=="W" and .round=="opponent" and .play
 仅对已解锁的同排表固定搜索四局。保留两个方向的胜负逆转，和局留在原汇总。复放键为原排表、seed、round 和 primary_seat。primary 表示受测模型持第一副牌，opponent 持第二副牌。holder_seat 是受测模型物理座，first_seat 为真实先手。两次对战分别按 holder 与 other 记录非换牌决策、结束动作和追加伤害标记。AutoDuelGame 只给首副牌持有者写斩杀和计划复用计数。LethalBoostHits 仅代表搜索增量，lethal_ms 为零时不能从 LethalHits 为零推断无斩杀。
 
 复用主线 `da53ee0` 的 audit_search_logs。若两方向均无分片日志，gumbel_rejection 留空。完整日志中零次表示未记录拒绝，仅首次拒绝有行动座，不能把全局次数归给这一座。普通摘要没有具体动作、法力、漏斩和因果证据。若需核对，原引擎用相同排表和路由另存 turn_log，先复核胜者、座次与计数。合成两种子、两方向、逆序摘要验证互换对称性、先后手、缺日志和异常计数。无真实对战结果。
+
+### 2026-12-16 · 扩量的旧验证前缀与单轮自采
+
+训练基于 `aef30c6`，包含 `c8fa29e` 的离线 ExIt 分段保存。主控在 dt 通过 5 项 CPU 验证。普通 50,000 局用完整 45,000 训、5,000 验的索引，种子 42，四局一批。A′、exflat、B、V4-S 和 lexquery 都从本组初值开始，单轮用 `--save-every 1843 --max-updates 1843`。正常暂停后将各自 `resume.pt` 复制到新目录的 `step-1843.pt`，原训练命令去掉 `--max-updates 1843` 再加 `--resume`，只做余下 9,407 步。100,000 局可在第二段用 `--resume --max-updates 9407` 保留 11,250 步副本，再续到 22,500 步。跨规模独立初始化。洗牌范围、随机学生的统计及余弦日程均随规模改变。
+
+**普通验证。** 先各自核验分片、索引双座与归一化，再复用已验过的索引。下面每次选同一路线的三个进度，`out8` 是该路线原末步目录。只读首两片的 820 局普通验证，未看更大规模新增的验证局。也可以单次传入多臂，按规模递增列出训练索引。
+
+```bash
+python exp/distill_probe.py --device cuda --all --mask-hand-age --collector "$r12a" \
+    --offline-dirs "${dirs8[@]}" --data-index "$index8" \
+    --model "s8=$out8/final.pt" --trained-on s8 "$index8" 1843 \
+    --model "part=$snap50/$tag/step-1843.pt" --trained-on part "$index50" 1843 \
+    --model "s50=$fit50/$tag/final.pt" --trained-on s50 "$index50" 11250 \
+    --reference part s8 --reference s50 part > "$out/probe-$tag.json"
+```
+
+`validation.training_budgets` 列出各臂训练来源类型、切分、步数和累计搜索目标数。使用这一选项时核对训练索引、普通验证和留出偏移的共同前缀、公开池及冻结采集器，末步必须对应同目录恢复权重。同索引同一步的累计搜索目标数必须相同。随机学生匹配本次训练统计，迁移、ExIt 和自更新匹配采集器统计及固定语义。三层留出仅支持延期评分的随机学生，另传 `--holdout-seeds "$held8" --defer-holdout`，普通验证局数按实际切分。核验不再扫描训练轨迹，不能替代 `holdout_audit.verify_index`，也不能凭训练声明证明采集服务加载了哪份导出。
+
+**自采续训。** 复用已采 512 局本轮数据和原始采集器，460 训、52 验，共 115 步。A′ 或 exflat 用离线 ExIt 的 `--init "$r/collector.pt" --no-omniscient-critic`，已有扁平头不再加 `--flat-lr-scale`。V4-S 可用上文已验证的 `--student multideck --from-collector`，也可单独用同样的 ExIt 配方。用不同输出目录，共用本轮同一个索引。先在当前批次核验本轮更新，再固定原教师和旧普通验证检查遗忘。
+
+```bash
+p0=$r/collector.pt
+p1=$r/update/final.pt
+python exp/distill_probe.py --device cuda --all --mask-hand-age --collector "$p0" \
+    --offline-dirs "$r" --data-index "$r/data.pt" --model "p1=$p1" \
+    --trained-on p1 "$r/data.pt" 115 --reference p1 collector > "$out/current.json"
+python exp/distill_probe.py --device cuda --all --mask-hand-age --collector "$r12a" \
+    --offline-dirs "${dirs8[@]}" --data-index "$index8" \
+    --model "p0=$p0" --model "p1=$p1" --reference p1 p0 > "$out/retention.json"
+```
+
+第二条仅用于与 R12a 同词表的模型。无教师 V4-S 的遗忘用首轮自采验证及其原始采集器。跨词表的普通验证复用 `decision_probe_transfer.py`，保留对各自合法动作的还原检查。每次探针只恢复一个采集器的目标。严格输入下用冻结模型重算策略和根值，配合记录的 Q 和访问次数。原生 BF16 根 logits 未完整保存，FP32 不能逐位还原。比较每份报告内部配对差，不跨目标相减或用 KL 推定晋级。
+
+两个阶段分别记 GNU time 的墙钟，整轮取和，另列复制、采集与 FP32 费用。固定时间上限须在看分数前确定，选上限内最后一个完整可用的检查点，同时列实际耗时、剩余时间和步数。没有合格检查点则缺测，不插值。相同时限实战另按 `duel_report.py` 的 scheduled 和 posthoc 分开。仅完成 C 线与 `e68ccd4` 文本合成副本的四项标准库合成检查。模型及实战由主控另验。
