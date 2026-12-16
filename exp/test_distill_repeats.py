@@ -156,8 +156,15 @@ def test_indexed_cli_matches_each_independent_fp32_probe_and_excludes_held(tmp_p
     saved = torch.load(resume, weights_only=True)
     saved["settings"]["branch_lr_scale"] = 10
     torch.save(saved, resume)
+    with pytest.raises(ValueError, match="branch_lr_scale"):
+        main(list(map(str, args)))
+    # 第三次训练内部的断点与末步一致，但与另外两个种子的配方不同。
+    final = dirs[44][1] / "final.pt"
+    original = torch.load(final, weights_only=True)
+    torch.save(dict(original, branch_lr_scale=10), final)
     with pytest.raises(ValueError, match="training recipe"):
         main(list(map(str, args)))
+    torch.save(original, final)
     del saved["settings"]["branch_lr_scale"]
     saved["history"][-1]["search_policy_steps"] += 1
     torch.save(saved, resume)
