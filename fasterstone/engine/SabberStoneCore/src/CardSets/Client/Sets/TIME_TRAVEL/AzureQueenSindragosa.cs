@@ -35,7 +35,7 @@ namespace SabberStoneCore.CardSets.Client.Sets
                 var deaths=g.HistoryFacts.Query.Deaths().Where(f=>f.ControllerId==c.Id && (f.Races.Contains(Race.DRAGON) || f.Races.Contains(Race.ALL))).ToArray();
                 var ctx=new EffectContext(g,c.Id,s.Id);
                 foreach(var death in deaths.ChooseNElements(deaths.Length,g.Random))
-                { if(c.BoardZone.IsFull) break; ctx.Summon(death.Definition.ReadDefinition().Id); }
+                { if(c.BoardZone.IsFull) break; ctx.Summon(death.Definition.ReadDefinition()); }
             }) };
         }
     }

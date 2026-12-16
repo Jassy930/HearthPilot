@@ -68,11 +68,14 @@ namespace SabberStoneCore.EffectSystem
         public TaskState Heal(int targetId, int amount) => RunLegacy(new HealTask(amount, EntityType.TARGET), targetId);
 
         /// <summary>Zero-based board position; -1 appends. Returns 0 when the legacy task cannot summon.</summary>
-        public int Summon(string cardId, int position = -1)
+        public int Summon(string cardId, int position = -1) => Summon(Cards.FromId(cardId), position);
+
+        // 拼装和其他生成牌沿用本体卡号，按卡号重新查表会丢掉组件。
+        internal int Summon(Card definition, int position = -1)
         {
             var stack = new TaskStack { Playables = new List<IPlayable>(), Number = position + 1 };
             var task = new SummonTask(position < 0 ? SummonSide.DEFAULT : SummonSide.NUMBER,
-                Cards.FromId(cardId), addToStack: true);
+                definition, addToStack: true);
             task.Process(_game, Controller, Source, null, stack);
             return stack.Playables.FirstOrDefault()?.Id ?? 0;
         }

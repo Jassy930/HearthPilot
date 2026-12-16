@@ -1199,3 +1199,10 @@ CXX=clang++-18 bash native/il2cxx/check_minipal.sh "$OLD_PAL"
 
 - `EngineProof --b16-autoplay-cards-only` 新增种子 1 狂野双座药水。旧版丢失配方，修后加 4 护甲并冻结唯一敌方随从。原测试仍要求普通弓手丢弃 9 攻、0 费和实例计数 77，随机顺序与无放回断言不变。`--shadow-trial-only` 通过。
 - 未改变手牌展示或储存区可见性。匿名弃牌可触发召唤，不能由空白身份恢复配方。公开 Top100 主牌无 `JAIL_887`，未测生成后的实局频率或原生版。
+
+## 2026-12-16 · 按原定义召回拼装随从与创造物
+
+09:03–09:09，沿用上一项的 dt 配额、无模型和 .NET 环境，`a4d4fd4` 叠加 `4668436`。Black Empire 标准池猎人，开局种子 1，出牌前设种子 11。实打 `BE_553`，选择 `CORE_LOOT_413` 的下半部，得到 `BE_207`。公开 Top100 的 42562432 同带 `BE_553` 和 `BE_017`，能走此路径。测试用构造场面，未复放该牌组对局。
+
+- `EngineProof --generated-resummon-only` 首个失败为沉默、击杀后 `BE_017t5` 按原卡号召回，丢失拼装。沿用原死亡分组与抽样规则，向召唤任务传入卡牌定义后，克隆、读档和原局均能触发选定亡语并获得 3 护甲。`EDR_891` 的两份复活体、`CATA_560` 按出牌记录召回、`CATA_494` 弃牌后召唤均保留组件，临时 9 攻不继承。`TIME_852t3` 召回合成龙时保留两个组件、生命和亡语。后四项为机制夹具，未据此断定构筑内可达。
+- 原 `--b16-old-gods-cards-only`、`--b16-fabled-cards-only`、`--effect-context-only` 及单独运行的 `RavenousFelhunterProof`、`MaloriakProof`、`ConfrontTheTolvirProof` 通过。未改同名分组、储存附件可见性或原生基准，原生整包待主线验证。
