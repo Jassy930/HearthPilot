@@ -43,7 +43,8 @@ namespace SabberStoneCore.Actions
         // Fyrakk the Blazing: "Immune to Fire spells." It is his text, not a tag, so silence switches it off.
         public static bool PreventsFire(CardType sourceType, int school, ICharacter target) =>
             sourceType == CardType.SPELL && school == 2
-            && target is Minion minion && minion.Card.AssetId == CardSets.Client.Sets.FyrakkTheBlazing.DbfId && !minion.IsSilenced;
+            && target is Minion minion && !minion.IsSilenced
+            && DiscoverRealRules.VisibleBase(minion.Card)?.AssetId == CardSets.Client.Sets.FyrakkTheBlazing.DbfId;
 
         internal static int Outgoing(IPlayable source, int damage)
         {
