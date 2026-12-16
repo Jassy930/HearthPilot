@@ -463,7 +463,7 @@ namespace SabberStoneCore.Actions
 			=> (c, p, newCard, removeEnchantments) => ChangeEntity(c, p, newCard, removeEnchantments);
 
         internal static IPlayable ChangeEntity(Controller c, IPlayable p, Card newCard, bool removeEnchantments,
-            Minion dormantCopy = null, bool resetHeldState = false, bool intercept = true)
+            Minion dormantCopy = null, bool resetHeldState = false, bool intercept = true, bool preserveCost = false)
 			{
                 if (intercept) TransformRules.Intercept(p as Minion, newCard, out newCard);
                 if (newCard == null) return p;
@@ -591,7 +591,7 @@ namespace SabberStoneCore.Actions
 					// Detaching the old auras above read Attack and Health, which cached the old card's printed values.
 					if (removeEnchantments && p is Minion fresh) fresh.DropCachedStats();
 					Playable pp = (Playable)p;
-					if (pp._costManager != null)
+					if (pp._costManager != null && !preserveCost)
 						pp._modifiedCost = pp._costManager.EntityChanged(newCard.Cost);
 				}
 				else
