@@ -1,4 +1,4 @@
-// node exp/tests/autostone-protocol-smoke.cjs (<dotnet> [DLL] | --worker <executable>) [--opponents | --offline-json]
+// node exp/tests/autostone-protocol-smoke.cjs (<dotnet> [DLL] | --worker <executable>) [--opponents | --offline-json | --postgame-json]
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
@@ -14,7 +14,14 @@ const program = native ? path.resolve(process.argv[3]) : process.argv[2] || 'dot
 const extra = process.argv.slice(native ? 4 : 3);
 const snapshot = extra.find(arg => !arg.startsWith('--'));
 const prefix = native ? [] : [snapshot ? path.resolve(snapshot) : path.join(cwd, 'bin/snap-v8-3/Experiment.dll')];
-const live = extra.includes('--offline-json');
+const postgame = extra.includes('--postgame-json');
+const live = postgame || extra.includes('--offline-json');
+// 光铸骑的提交表，静态备牌只出现一次，十张开局副本只进动态余牌。
+const doubles = 'CORE_EX1_619 EDR_251 TIME_019 TIME_700 END_011 CATA_479 JAIL_035 JAIL_327 BE_153 BE_183 BE_154'.split(' ');
+const singles = 'CORE_CS2_093 EDR_259 END_010 CATA_473 JAIL_118 JAIL_397 JAIL_516 BE_143'.split(' ');
+const vocab = Object.fromEntries(['<UNK>', ...doubles, ...singles, 'JAIL_328', 'GAME_005', 'CS2_182'].map((id, i) => [id, i]));
+const submitted = [...doubles, ...singles].map(id => [vocab[id], doubles.includes(id) ? 2 : 1, 0, 1]);
+submitted.push([vocab.JAIL_328, 1, vocab.JAIL_397, 3]);
 const slot = live ? 0 : 7;
 const liveRows = [];
 const liveDeltaRoots = [];
@@ -46,13 +53,17 @@ function decode(body) {
     };
 
     function state() {
+        if (postgame) assert.deepEqual(Array.from({ length: count(100) }, () => [i32(), i32(), i32(), i32()]), submitted);
+        const counts = postgame && Array.from({ length: 32 }, i32);
         assert.equal(float(), 1);
         const turn = float();
         const dense = [1, turn, ...Array.from({ length: 126 }, float)];
+        const piles = [];
         for (let j = 0; j < 2; j++) {
             const n = count(256);
-            ids(n);
-            floats(n);
+            const keys = Array.from({ length: n }, i32);
+            assert(keys.every(id => id >= 0));
+            piles.push(keys.map(id => [id, float()]));
         }
         const tokens = count(128);
         assert(tokens >= 2);
@@ -82,18 +93,27 @@ function decode(body) {
         for (const ev of history) ev.delta = Array.from({ length: 6 }, float);
         if (live) {
             assert.deepEqual(dense.slice(84, 89), [0, 0, 0, 0, 0], 'Hidden hand ages must stay masked');
-            liveRows.push({ dense, history });
+            if (postgame) {
+                for (const ev of history) {
+                    assert.deepEqual([ev.source, ev.card, ev.target, ev.step, ...ev.delta], Array(10).fill(0));
+                }
+                assert.equal(events, Math.min(256, counts.reduce((a, b) => a + b, 0)));
+            }
+            liveRows.push({ dense, history, counts, piles });
         }
         return { tokens, events, turn, dense, history };
     }
 
-    const op = byte();
+    const opcode = byte();
+    const op = opcode & 0x7f;
+    assert.equal(opcode, postgame && op ? op | 0x80 : op);
     if (op === 0) {
         assert.deepEqual(JSON.parse(body.subarray(offset)), { op: 'vocab', slot });
         seen.vocab++;
         return Buffer.concat([Buffer.of(0), Buffer.from(JSON.stringify({
             vocab: live ? { '<UNK>': 0, GAME_005: 1, CS2_056: 2, HERO_08: 3 } : { '<UNK>': 0, GAME_005: 1 },
-            ...(live ? { has_delta_head: true } : {}),
+            ...(postgame ? { vocab, history_mode: 'public', public_history: 'recent', use_deck_context: true }
+                : live ? { has_delta_head: true } : {}),
             arch_version: 3, dense_dim: 128, tok_attr_dim: 44, max_comp: 6,
         }))]);
     }
@@ -211,7 +231,7 @@ async function verifyLiveAdvisor(model) {
     const near = (actual, expected) => assert(Math.abs(actual - expected) < 1e-5, '' + actual + ' != ' + expected);
 
     async function withAdvisor(args, test) {
-        const child = spawn(program, [...prefix, 'autostone-advisor-serve', model, 'lethal_ms=0', 'eot_eval=delta',
+        const child = spawn(program, [...prefix, 'autostone-advisor-serve', model, 'lethal_ms=0', postgame ? 'eot_eval=neural' : 'eot_eval=delta',
             'rollout_k=4', 'gumbel_m=1', 'rollout_temp=0', ...args], { cwd, stdio: ['pipe', 'pipe', 'inherit'] });
         const closed = once(child, 'close');
         const lines = readline.createInterface({ input: child.stdout })[Symbol.asyncIterator]();
@@ -221,15 +241,17 @@ async function verifyLiveAdvisor(model) {
             assert(!done, 'Advisor exited before responding');
             return JSON.parse(value);
         };
-        const ask = async request => {
+        const ask = async (request, expected = true) => {
             child.stdin.write(JSON.stringify(request) + '\n');
             const response = await read();
-            assert(response.ok, JSON.stringify(response));
+            assert.equal(response.ok, expected, JSON.stringify(response));
             return response;
         };
         const timeout = setTimeout(() => child.kill(), 60000);
         try {
-            assert.equal((await read()).status, 'ready');
+            const header = await read();
+            assert.equal(header.status, 'ready');
+            assert.equal(header.postgameDeckContext ?? false, postgame);
             await test(ask);
         } finally {
             clearTimeout(timeout);
@@ -237,6 +259,52 @@ async function verifyLiveAdvisor(model) {
             const [code] = await closed;
             assert.equal(code, 0);
         }
+    }
+
+    if (postgame) {
+        await withAdvisor(['mull_draws=4', 'plan_reuse=0'], async ask => {
+            const sealed = { matchId: 0, postgameDeckConfirmed: true, postgameHistoryComplete: true,
+                deckCode: require('../standard-decks-v3722.json')['光铸骑'] };
+            const mull = { ...sealed, type: 'mulligan', opponentClass: 'MAGE', historyEvents: [],
+                offered: ['JAIL_328', 'JAIL_328', 'JAIL_397'].map((cardId, i) => ({ entityId: 31 + i, cardId, cost: 2 })) };
+            await ask({ ...mull, postgameDeckConfirmed: false }, false);
+            assert.equal(liveRows.length, 0);
+            await ask(mull);
+            assert.equal(liveRows.length, 32);
+            for (const row of liveRows) {
+                assert.equal(row.piles[0].reduce((sum, [, n]) => sum + n, 0), 36);
+                assert.deepEqual(row.counts, Array(32).fill(0));
+            }
+            const req = { ...initial, ...sealed, ownHero: { ...initial.ownHero, class: 'PALADIN' },
+                ownDeckRemaining: ['JAIL_328', 'BE_143', 'JAIL_328'], oppPlayed: ['CS2_182'], temporal12: undefined,
+                historyEvents: [{ turn: 3, eventType: 1, sourceCardId: 'CS2_182' },
+                    ...Array(255).fill({ turn: 5, eventType: 2, isOwn: true }),
+                    { turn: 6, eventType: 13 }, { turn: 7, eventType: 5, sourceCardId: 'BE_013' }] };
+            function check(row) {
+                const counts = Array(32).fill(0);
+                counts[1] = counts[13] = 1;
+                counts[18] = 255;
+                assert.deepEqual(row.counts, counts);
+                assert.deepEqual(row.history.map(h => h.type + 16 * h.own), [...Array(255).fill(18), 13]);
+                assert.deepEqual(row.piles, [[[vocab.BE_143, 1], [vocab.JAIL_328, 2]], [[vocab.CS2_182, 1]]]);
+            }
+            let start = liveRows.length;
+            await ask({ ...req, postgameHistoryComplete: false }, false);
+            await ask({ ...req, oppPlayed: [] }, false);
+            assert.equal(liveRows.length, start);
+            const reply = await ask(req);
+            assert(!reply.policyFallback && !reply.searchRejected && reply.nodes > 0);
+            check(liveRows[start]);
+            start = liveRows.length;
+            const chosen = await ask({ ...req, type: 'choose', choiceType: 'GENERAL', pendingChoice: true,
+                choiceOptions: [{ entityId: 701, cardId: 'CORE_EX1_606', cost: 2 }, { entityId: 702, cardId: 'CS2_120', cost: 2 }] });
+            assert.equal(liveRows.length - start, 2, 'A tied choice must not reuse the pre-draw deck after casting.');
+            assert.equal(chosen.postgameChoiceImmediateOnly, true);
+            check(liveRows[start]);
+            check(liveRows[start + 1]);
+            console.log('Sealed advisor deck_v2 mulligan, root and choice frames passed.', liveRows.length);
+        });
+        return;
     }
 
     function afterFirst(request, response) {
