@@ -80,7 +80,10 @@ function decode(body) {
             history.push({ type, own, target, step, eventTurn, source: sources[i], card: targets[i] });
         }
         for (const ev of history) ev.delta = Array.from({ length: 6 }, float);
-        if (live) liveRows.push({ dense, history });
+        if (live) {
+            assert.deepEqual(dense.slice(84, 89), [0, 0, 0, 0, 0], 'Hidden hand ages must stay masked');
+            liveRows.push({ dense, history });
+        }
         return { tokens, events, turn, dense, history };
     }
 
@@ -278,7 +281,7 @@ async function verifyLiveAdvisor(model) {
         assert(simulated, 'Expected a simulation with one appended event');
         near(simulated.dense[100], .6);
         near(simulated.dense[107], .8);
-        for (const i of [0, 1, 2, 3, 4, 11]) near(simulated.dense[84 + i], initial.temporal12[i]);
+        near(simulated.dense[95], initial.temporal12[11]);
         near(simulated.dense[89], 0);
         near(simulated.dense[91], 4 / 15);
         near(simulated.dense[93], .2);
