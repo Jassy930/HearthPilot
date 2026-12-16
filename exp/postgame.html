@@ -19,13 +19,16 @@ header,.row{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;justify-
 .pair>div:first-child b{color:var(--a)}.pair>div:last-child b{color:var(--b)}
 summary,select,button{cursor:pointer}button,select{color:inherit;font:inherit;background:var(--card);min-height:44px;
  padding:5px 12px;max-width:100%;border:1px solid var(--rule);border-radius:9px}
-summary{color:var(--a);padding:10px 0}hr{border:0;border-top:1px solid var(--rule);margin:14px 0}
+summary,a{color:var(--a);padding:10px 0}hr{border:0;border-top:1px solid var(--rule);margin:14px 0}
+article:target{outline:2px solid var(--a);scroll-margin:12px}
 @media(max-width:530px){.pair{grid-template-columns:1fr;gap:10px}}
 </style>
 <main>
  <header><div><small>HearthPilot　/　赛后复核</small><h1>同一局面，两份首选</h1></div>
  <button id="save">保存盲评记录</button></header>
  <p id="coverage"></p>
+ <nav id="inspect" class="row" aria-label="定位分歧和缺失记录"></nav>
+ <p id="skips" class="note"></p>
  <p class="note">普通动作核对发送时的类型、来源和目标。发现单列，换牌勾选、站位、分支和实际结算另查。同名牌可能有不同增益。</p>
  <section id="items" aria-label="按提交顺序复盘"></section>
  <details id="key"><summary>揭晓甲乙身份和首步耗时</summary><p id="models"></p></details>
@@ -46,11 +49,12 @@ const verbs={END_TURN:"结束回合",PLAY_CARD:"打出",HERO_ATTACK:"英雄攻�
  TRADE_CARD:"交易",PREPARE_CARD:"准备",CHOOSE:"选择"}
 const classes={DEATHKNIGHT:"死亡骑士",DEMONHUNTER:"恶魔猎手",DRUID:"德鲁伊",HUNTER:"猎人",MAGE:"法师",
  PALADIN:"圣骑士",PRIEST:"牧师",ROGUE:"潜行者",SHAMAN:"萨满祭司",WARLOCK:"术士",WARRIOR:"战士"}
-const passed=new Set(["首选来源目标一致","首选来源目标分歧","同名不同副本，单列"])
-let accepted=0,unmasked=false
+const {checked,different,skips,sides}=data.summary
+let unmasked=false
 const votes=[]
 data.rows.forEach((row,index)=>{
  const box=add(byId("items"),"article"),head=add(box,"header")
+ box.id="step-"+(index+1)
  add(head,"h2",(index+1)+"　"+(row.kind==="mulligan"?"起手换牌":"第 "+row.turn+" 回合"))
  add(head,"small","日志行 "+row.line)
  if(row.skip){add(box,"p","跳过 · "+row.skip,"note");return}
@@ -108,8 +112,7 @@ data.rows.forEach((row,index)=>{
  })
  const bottom=add(box,"div","","row")
  add(bottom,"div",row.actual?"本人发送　"+action(row.actual):"本人选择尚未核实")
- if(row.models.every(m=>passed.has(m.status))){
-   accepted++
+ if(checked.includes(index+1)){
    const select=add(bottom,"select")
    select.setAttribute("aria-label","第 "+(index+1)+" 步的偏好")
    for(const label of ["未评","偏好甲","偏好乙","两者都可以","无法判断"])add(select,"option",label)
@@ -119,9 +122,20 @@ data.rows.forEach((row,index)=>{
  }
 })
 byId("coverage").textContent="共 "+data.rows.length+" 次提交，"+data.rows.filter(r=>!r.skip).length+
- " 个操作前局面，"+accepted+" 步双侧通过来源与目标核对"
+ " 个操作前局面，"+checked.length+" 步双侧通过来源与目标核对。其中甲乙首选不同 "+different.length+" 步。"
+const firstSkip=data.rows.findIndex(r=>r.skip)+1
+for(const [step,label] of [[different[0],"首个甲乙分歧"],[firstSkip,"首次跳过"]]){
+ if(step)add(byId("inspect"),"a",label+" · 第 "+step+" 步").href="#step-"+step
+}
+byId("skips").textContent=Object.entries(skips).map(([reason,n])=>reason+" × "+n).join("　")
 byId("key").ontoggle=()=>{if(byId("key").open)unmasked=true}
 byId("models").textContent="甲　"+data.order[0]+"　　 乙　"+data.order[1]
+sides.forEach(({status,ms},i)=>{
+ if(!ms.length)return
+ add(byId("key"),"p",(i?"乙":"甲")+" 与本人一致 "+(status["首选来源目标一致"]||0)+" 步，分歧 "+
+    (status["首选来源目标分歧"]||0)+" 步，同名不同副本 "+(status["同名不同副本，单列"]||0)+
+    " 步。可比步骤耗时 P50 / P95 为 "+ms.join(" / ")+" ms。")
+})
 data.rows.forEach((r,i)=>{
  if(r.models?.every(m=>m.ms!=null))add(byId("key"),"p","第 "+(i+1)+" 步　甲 "+r.models[0].ms+" ms　乙 "+r.models[1].ms+" ms","note")
 })

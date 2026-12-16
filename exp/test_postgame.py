@@ -4,7 +4,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from postgame import MODELS, POOL, SEARCH, check_setup, closed_game, load_answers, main, read_code, render, review, save_latest
+from postgame import (MODELS, POOL, SEARCH, check_setup, closed_game, load_answers, main, read_code, render,
+                      review, review_summary, save_latest)
 
 
 def fixture():
@@ -253,6 +254,20 @@ class PostgameTest(unittest.TestCase):
         _, rows = review(self.log, 1, code(), replies)
         self.assertEqual([m["status"] for m in rows[0]["models"]],
                          ["首选来源目标一致", "同名不同副本，单列", "模型动作与来源不符"])
+
+    def test_summary_compares_only_paired_ordinary_actions(self):
+        a = dict(status="首选来源目标一致", step=dict(type="HERO_POWER", sourceEntityId=22), ms=5)
+        b = dict(a, step=dict(a["step"], targetEntityId=21), status="首选来源目标分歧", ms=20)
+        rows = [dict(skip="缺少本次合法选项"), dict(kind="choose", models=[a, b]),
+                dict(kind="advise", models=[a, dict(status="局面重建有警告")])]
+        self.assertFalse(review_summary(rows)["sides"][0]["ms"])
+        rows += [dict(kind="advise", models=[a, b]), dict(kind="advise", models=[a, a])]
+        summary = review_summary(rows)
+        self.assertEqual(summary["checked"], [4, 5])
+        self.assertEqual(summary["different"], [4])
+        self.assertEqual(summary["skips"], {"缺少本次合法选项": 1})
+        self.assertEqual(summary["sides"][1]["ms"], [5, 20])
+        self.assertEqual(summary["sides"][1]["status"]["首选来源目标分歧"], 1)
 
     def test_requires_fresh_options_and_valid_targets(self):
         send = next(line for line in fixture().splitlines() if "SendOption" in line)

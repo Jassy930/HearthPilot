@@ -4,6 +4,7 @@ import argparse
 from collections import Counter
 import configparser
 import json
+from math import ceil
 from pathlib import Path
 import re
 import secrets
@@ -357,6 +358,30 @@ def load_answers(data, requests):
     return {model: run["answers"] for model, run in data["runs"].items()}
 
 
+def review_summary(rows):
+    passed = {"首选来源目标一致", "首选来源目标分歧", "同名不同副本，单列"}
+    checked, different = [], []
+    skips = Counter()
+    for number, row in enumerate(rows, 1):
+        if "skip" in row:
+            skips[row["skip"]] += 1
+        elif row["kind"] == "advise" and len(row["models"]) == 2:
+            pair = row["models"]
+            if all(m.get("status") in passed for m in pair):
+                checked.append(number)
+                steps = [m["step"] for m in pair]
+                keys = {(s["type"], s.get("sourceEntityId") or 0, s.get("targetEntityId") or 0) for s in steps}
+                if len(keys) == 2:
+                    different.append(number)
+    sides = []
+    for i in range(2):
+        models = [rows[n - 1]["models"][i] for n in checked]
+        times = sorted(m["ms"] for m in models)
+        sides.append(dict(status=Counter(m["status"] for m in models),
+                          ms=[times[ceil(p * len(times)) - 1] for p in (0.5, 0.95)] if times else []))
+    return dict(skips=skips, checked=checked, different=different, sides=sides)
+
+
 def render(rows, requests, order):
     names = json.loads((POOL.parents[1] / "client/card_names_zh.json").read_text(encoding="utf-8"))
     shown, used = [], {}
@@ -376,7 +401,7 @@ def render(rows, requests, order):
                     ids.update((item.get("cardId"), item.get("heroPowerId"), (item.get("weapon") or {}).get("cardId")))
         used.update({cid: names[cid] for cid in sorted(ids & names.keys())})
         shown.append(dict(row, state=state))
-    data = dict(rows=shown, names=used, order=[MODELS[m] for m in order])
+    data = dict(rows=shown, names=used, order=[MODELS[m] for m in order], summary=review_summary(rows))
     payload = json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
     return Path(__file__).with_suffix(".html").read_text(encoding="utf-8").replace("/*DATA*/null", payload)
 
