@@ -2806,7 +2806,7 @@ jq -c '.flips[] | select(.reference.result=="W" and .round=="opponent" and .play
 
 按冻结引擎 `ad0cfcf` 的 [哀嚎蒸汽规则](../../fasterstone/engine/SabberStoneCore/src/CardSets/Client/Sets/CORE/MageWarriorShaman/WailingVapor.cs)，己方每打出一个元素随从，场上的蒸汽加 1 攻。准备安保机器人不算打出。`MissedFreeDamage` 只检查点击结束时还能否追加一步，无法发现已用掉的攻击机会。
 
-12 月 16 日在 dt 用 `5edb84c` 的 `duel_report` 和 `duel_pass` 核对原始记录来源，用集成版 `replay-56-a` 核对已有复放。含两次换牌的前 15 项 `(Seat, Turn, LegalIndex, LegalCount)` 逐项相同。第 16 项是第 5 回合首个决策，依次为 `(1, 5, 7, 12)` 和 `(1, 5, 5, 12)`。点结束前双方场面列表逐位相同，萨满血甲均为 30，余费和仍可攻击的角色数均为 0。
+12 月 16 日在 dt 用 `5edb84c` 的 `duel_report` 和 `duel_pass` 核对原始记录来源，用与 `b60d04d` 逐字节相同的 [duel_replay.py](../../exp/duel_replay.py) 核对已有复放。含两次换牌的前 15 项 `(Seat, Turn, LegalIndex, LegalCount)` 逐项相同。第 16 项是第 5 回合首个决策，依次为 `(1, 5, 7, 12)` 和 `(1, 5, 5, 12)`。点结束前双方场面列表逐位相同，萨满血甲均为 30，余费和仍可攻击的角色数均为 0。
 
 在 `0b8e2b3` 或含相同复放入口的版本执行。先用原排表和 `duel-run.tsv` 核对主轮、两个 B 末步、同一 R12a 和固定搜索预算。按 `docs/experiments/field-test.md` 中「按原动作看第十四批评测」的命令分别得到 `b8`、`b50` 两个目录的 `games.jsonl` 与 `turns.jsonl`。每份包含同一种子的两座，须先通过原版 `autostone-replay-verify`。下面只核主座 1。原下标从零开始，属于过滤前的合法列表。
 
