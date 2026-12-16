@@ -3,6 +3,7 @@ import json
 import pytest
 
 from audit_rollouts import summarize
+from audit_search_logs import audit
 from test_audit_search_logs import write_shard
 from test_deck_pool import encode
 
@@ -60,3 +61,27 @@ def test_no_silent_drop_of_unmatched_anomalies_or_corrupt_checks(tmp_path):
         path.write_text(json.dumps(a))
         with pytest.raises(ValueError):
             summarize([p], 21, 2)
+
+
+def test_distinguish_two_decisions_in_one_rejected_game(tmp_path):
+    p = chunk(tmp_path / "train", 19, True)
+    game = "seed=19 primary=1 group=0"
+    where = "actor=2 turn=4 cursor=6 recorded=0 root=0 depth=1"
+    log = (f"GUMBEL_REJECT {game} worlds=0 actions=2 first {where}\n"
+           f"GUMBEL_ROOT_REJECT {game} {where} worlds=0 actions=2 "
+           "decision=1 budget=16 attempts=16 visits=14 fallback=0 timed=0\n")
+    write_shard(p, "rollout-0", 2, log)
+    report = p / "audit.json"
+    data = json.loads(report.read_text())
+    data["roots"] = audit(p, roots=True)["roots"]
+    report.write_text(json.dumps(data))
+    result = summarize([p], 19, 2)
+    assert result["totals"]["flagged_steps_without_logged_rejection"] == 0
+    assert result["totals"]["flagged_steps_without_rejected_root"] == 1
+    assert result["train"]["rejected_roots_with_visits"] == 1
+    assert result["validation"]["rejected_roots"] == 0
+    with pytest.raises(ValueError, match="Mixed per-root"):
+        summarize([p, chunk(tmp_path / "val", 20)], 19, 4)
+    write_shard(p, "rollout-0", 2, log.replace("recorded=0", "recorded=1"))
+    with pytest.raises(ValueError, match="Inconsistent root audit"):
+        summarize([p], 19, 2)

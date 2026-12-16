@@ -7,6 +7,7 @@ from functools import partial
 import json
 from pathlib import Path
 
+from audit_search_logs import audit as audit_logs
 from check_matchups import check, offline_rollout_shards, read_shard
 from decision_probe_own_deck import audit as review_deck
 from decision_probe_privacy import inspect_game, peak_prior, population
@@ -17,10 +18,23 @@ def _report():
     return dict(coverage=Counter(), violations=Counter(), review=Counter(), first={}, max_prior_error=0.)
 
 
-def _check_shard(task, *, decks, candidates, deck_review):
+def _check_shard(task, *, decks, candidates, deck_review, rejected):
     path, plan = task
     counts, report = Counter(), _report()
-    inspect = partial(inspect_game, decks=decks, prior=peak_prior(candidates), report=report, frozen_plays=True)
+    prior = peak_prior(candidates)
+
+    def inspect(game):
+        inspect_game(game, decks, prior, report, frozen_plays=True)
+        for row in rejected.get((game["Seed"], game["Seat"]), ()):
+            index = row["recorded"]
+            if not 0 <= index < len(game["Steps"]):
+                raise ValueError(f"Missing rejected search step: {row}")
+            step = game["Steps"][index]
+            if (len(step["Actions"]) < 2 or not -1 <= row["root"] < len(step["Actions"])
+                    or (step["Seat"], step["Turn"], step["EventCursor"], sum(step["SearchVisits"]))
+                    != (row["actor"], row["turn"], row["cursor"], row["visits"])):
+                raise ValueError(f"Rejected search differs from recorded step: {row}")
+
     unvisited, unusual = [], []
     summary = check(plan, read_shard(path), 1, audit=counts, inspect=inspect, unvisited=unvisited,
                     unusual_visits=unusual)
@@ -40,7 +54,7 @@ def _check_shard(task, *, decks, candidates, deck_review):
     return summary, counts, report, unvisited, unusual
 
 
-def audit(directory, expected, workers=1, *, deck_review=None):
+def audit(directory, expected, workers=1, *, deck_review=None, roots=False):
     decks = {}
     plan = directory / "plan.json"
     pairs = read_plan(plan, decks)
@@ -56,9 +70,20 @@ def audit(directory, expected, workers=1, *, deck_review=None):
         start, end = i * len(pairs) // n, (i + 1) * len(pairs) // n
         part = dict(raw, First=raw["First"] + start, Pairs=raw["Pairs"][start:end])
         tasks.append((paths[f"rollout-{i}"], part))
+    rejected = {}
+    if roots:
+        details = audit_logs(directory, roots=True)["roots"]
+        if details["unreported_games"]:
+            raise ValueError("Missing per-root rejection logs")
+        for row in details["observed"]:
+            key = row["seed"], row["primary"]
+            game = rejected.setdefault(key, [])
+            if game and row["recorded"] <= game[-1]["recorded"]:
+                raise ValueError(f"Out-of-order rejected search step: {row}")
+            game.append(row)
     if deck_review is not None:
         deck_review.mkdir()
-    run = partial(_check_shard, decks=decks, candidates=candidates, deck_review=deck_review)
+    run = partial(_check_shard, decks=decks, candidates=candidates, deck_review=deck_review, rejected=rejected)
     if workers == 1:
         results = list(map(run, tasks))
     else:
@@ -87,6 +112,8 @@ def audit(directory, expected, workers=1, *, deck_review=None):
         counts["zstd"] = sum(p.stat().st_size for p in paths.values())
     report["pools"] = [dict(source=source, size=len(candidates))]
     result = dict(summary=summary, other=counts, privacy=report)
+    if roots:
+        result["roots"] = details
     if unvisited:
         result["unvisited"] = unvisited
     if unusual:
@@ -99,11 +126,12 @@ if __name__ == "__main__":
     parser.add_argument("directory", type=Path)
     parser.add_argument("--population", type=Path, required=True, help="独立指定的公开牌池")
     parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--roots", action="store_true", help="按实际步骤核对每个拒绝根的行动者、回合、事件位置及访问数")
     parser.add_argument("--deck-review", type=Path, help="新建目录，仅为同游标余牌差异分片写逐卡 CSV 和原局 JSONL")
     args = parser.parse_args()
     if args.workers < 1:
         parser.error("Expected positive --workers")
-    result = audit(args.directory, args.population, args.workers, deck_review=args.deck_review)
+    result = audit(args.directory, args.population, args.workers, deck_review=args.deck_review, roots=args.roots)
     print(json.dumps(result, ensure_ascii=False, allow_nan=False))
     if result["privacy"]["violations"]:
         raise SystemExit("Public input check failed")

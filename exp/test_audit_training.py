@@ -6,6 +6,7 @@ import pytest
 from audit_training import audit
 from check_matchups import check
 from decision_probe_privacy import audit as inspect
+from test_audit_search_logs import write_shard
 from test_decision_probe_privacy import fixture
 from test_deck_pool import encode
 
@@ -87,6 +88,22 @@ def test_shards_match_both_independent_checks_and_reject_cross_shard_duplicates(
         other = result["other"]
         assert other["other_q12"] == 1 and other["at64"] == 1
         assert other["at16"] + other["at64"] + other["other_q12"] + len(result["unusual_visits"]) == stats["search_steps"]
+    write_shard(tmp_path, "rollout-0", 2)
+    game = "seed=33 primary=2 group=0"
+    where = "actor=2 turn=1 cursor=2 recorded=1 root=0 depth=2"
+    failure = f"GUMBEL_REJECT {game} worlds=0 actions=16 first {where}\n"
+    detail = (f"GUMBEL_ROOT_REJECT {game} {where} worlds=0 actions=16 "
+              "decision=2 budget=16 attempts=16 visits=0 fallback=1 timed=0\n")
+    write_shard(tmp_path, "rollout-1", 4, failure + detail)
+    assert audit(tmp_path, pool, workers=2, roots=True)["roots"]["full_rejections"] == 1
+    write_shard(tmp_path, "rollout-1", 4, failure)
+    with pytest.raises(ValueError, match="Missing per-root"):
+        audit(tmp_path, pool, roots=True)
+    for before, after in (("recorded=1", "recorded=-1"), ("actor=2", "actor=1"), ("root=0", "root=2"),
+                          ("cursor=2", "cursor=1"), ("visits=0 fallback=1", "visits=1 fallback=0")):
+        write_shard(tmp_path, "rollout-1", 4, (failure + detail).replace(before, after))
+        with pytest.raises(ValueError, match="rejected search|Rejected search"):
+            audit(tmp_path, pool, roots=True)
     checked.write_text(json.dumps(dict(stats, games=5)))
     with pytest.raises(ValueError, match="native validation"):
         audit(tmp_path, pool)

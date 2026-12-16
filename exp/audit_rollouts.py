@@ -14,6 +14,7 @@ def summarize(directories, first, games):
                             unusual_steps=0, unvisited_steps=0) for name in ("train", "validation")}
     decks = {}
     cursor = first
+    roots = None
 
     def split(seed):
         return splits["train" if seed % 10 else "validation"]
@@ -27,7 +28,15 @@ def summarize(directories, first, games):
         summary, other = report["summary"], report["other"]
         privacy = report["privacy"]
         coverage = privacy["coverage"]
-        logs = audit(folder)
+        if roots is None:
+            roots = "roots" in report
+            if roots:
+                totals["flagged_steps_without_rejected_root"] = 0
+                for counts in splits.values():
+                    counts.update(rejected_roots=0, fallbacks=0, rejected_roots_with_visits=0)
+        if roots != ("roots" in report):
+            raise ValueError("Mixed per-root and legacy training audits")
+        logs = audit(folder, roots=roots)
         n = 2 * len(plan)
         if (summary != json.loads((folder / "checked.json").read_text())
                 or logs["games"] != n or summary["games"] != n or coverage["games"] != n):
@@ -53,7 +62,15 @@ def summarize(directories, first, games):
         for row in logs["observed"]:
             rejected.add((row["seed"], row["primary"]))
             split(row["seed"]).update(rejected_games=1, actions=row["actions"], worlds=row["worlds"])
-        # 旧日志只给出整局合计。即便与异常访问出现在同局，两者也未必属于同一根。
+        recorded = set()
+        if roots:
+            if logs["roots"] != report["roots"] or logs["roots"]["unreported_games"]:
+                raise ValueError(f"Inconsistent root audit in {folder}")
+            for row in logs["roots"]["observed"]:
+                recorded.add((row["seed"], row["primary"], row["recorded"]))
+                split(row["seed"]).update(rejected_roots=1, fallbacks=row["fallback"],
+                                          rejected_roots_with_visits=int(row["visits"] > 0))
+        # 旧日志只能关联到整局。逐根日志可区分同一局的不同决策。
         seen = set()
         for key, rows in (("unusual_steps", unusual), ("unvisited_steps", empty)):
             for row in rows:
@@ -65,6 +82,8 @@ def summarize(directories, first, games):
                 split(game[0])[key] += 1
                 if game not in rejected:
                     totals["flagged_steps_without_logged_rejection"] += 1
+                if roots and decision not in recorded:
+                    totals["flagged_steps_without_rejected_root"] += 1
     if not games or totals["games"] != games:
         raise ValueError(f"Expected {games} games, found {totals['games']}")
     return dict(first=first, decks=len(decks), totals=totals, **splits)
