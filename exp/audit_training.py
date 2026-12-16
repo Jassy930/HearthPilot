@@ -22,15 +22,34 @@ def _check_shard(task, *, decks, candidates, deck_review, rejected):
     path, plan = task
     counts, report = Counter(), _report()
     prior = peak_prior(candidates)
+    aya = ["JAIL_504" in decks[d["Label"]].main for d in plan["Decks"]]
 
     def inspect(game):
+        # check 已核对两座开局互补且后续标记一致。只有座 1 单独携带艾雅时才改由座 2 先手。
+        a, b = plan["Pairs"][game["Seed"] - plan["First"]]
+        if game["Seat"] == 2:
+            a, b = b, a
+        first = 2 if aya[a] and not aya[b] else 1
+        if any(s["State"]["Dense128"][33] != int(s["Seat"] == first) for s in game["Turn0Samples"]):
+            raise ValueError(f"Wrong opening initiative for seed {game['Seed']}, "
+                             f"primary {game['Seat']}, expected seat {first}")
         inspect_game(game, decks, prior, report, frozen_plays=True)
-        for row in rejected.get((game["Seed"], game["Seat"]), ()):
+        rows = rejected.get((game["Seed"], game["Seat"]))
+        if not rows:
+            return
+        # recorded 是双座步骤下标，decision 按行动座从换牌后计数，包含强制动作。
+        decisions = [0, 0, 0]
+        cursor = 0
+        for row in rows:
             index = row["recorded"]
             if not 0 <= index < len(game["Steps"]):
                 raise ValueError(f"Missing rejected search step: {row}")
+            while cursor <= index:
+                decisions[game["Steps"][cursor]["Seat"]] += 1
+                cursor += 1
             step = game["Steps"][index]
             if (len(step["Actions"]) < 2 or not -1 <= row["root"] < len(step["Actions"])
+                    or decisions[step["Seat"]] != row["decision"]
                     or (step["Seat"], step["Turn"], step["EventCursor"], sum(step["SearchVisits"]))
                     != (row["actor"], row["turn"], row["cursor"], row["visits"])):
                 raise ValueError(f"Rejected search differs from recorded step: {row}")
@@ -126,7 +145,7 @@ if __name__ == "__main__":
     parser.add_argument("directory", type=Path)
     parser.add_argument("--population", type=Path, required=True, help="独立指定的公开牌池")
     parser.add_argument("--workers", type=int, default=1)
-    parser.add_argument("--roots", action="store_true", help="按实际步骤核对每个拒绝根的行动者、回合、事件位置及访问数")
+    parser.add_argument("--roots", action="store_true", help="按实际步骤核对每个拒绝根的行动者、决策序号、回合、事件位置及访问数")
     parser.add_argument("--deck-review", type=Path, help="新建目录，仅为同游标余牌差异分片写逐卡 CSV 和原局 JSONL")
     args = parser.parse_args()
     if args.workers < 1:
