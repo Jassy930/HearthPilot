@@ -9,6 +9,7 @@ import filecmp
 from itertools import islice, zip_longest
 import json
 import math
+import os
 from pathlib import Path
 import random
 from queue import Empty, Queue
@@ -4146,7 +4147,8 @@ def main():
             parser.error("--pbrs-coef requires --pbrs-unistone")
         if args.bc_aux_weight < 0 or (args.bc_aux_weight and not args.bc_aux_dirs):
             parser.error("A positive --bc-aux-weight requires --bc-aux-dirs")
-    torch.set_num_threads(2)
+    # oneDNN 的 BF16 线性层在请求线程数超过 OpenMP 硬上限时可能漏算尾行。
+    torch.set_num_threads(min(2, int(os.getenv("OMP_THREAD_LIMIT") or 2)))
     torch.manual_seed(args.seed)
     if args.mode == "exit" and args.dry_run_target_kl:
         return train_exit_offline(args)
