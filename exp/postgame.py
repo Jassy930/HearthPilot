@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter
 import configparser
+from functools import cache
 import json
 from math import ceil
 from pathlib import Path
@@ -108,6 +109,110 @@ def deck_limitation(deck, kind):
         return "下水道之王的剩余备牌无法核实，暂只复盘换牌"
 
 
+@cache
+def elite_cards():
+    # ChainbreakerHogger 检查 ELITE，随从、法术和组件都可能被复制。
+    path = POOL.parents[1] / "fasterstone/facts/violet-hold-2026-09.json"
+    facts = json.loads(path.read_text(encoding="utf-8"))
+    return {c["id"] for c in facts["cards"] + facts["overlay"]["cards"] if dict(c["tags"]).get(114) == 1}
+
+
+class HoggerOpening:
+    """只接受换牌到首回合之间，原牌没变、霍格独立生成整批副本的开局。"""
+
+    def __init__(self, tracker, deck, offer):
+        self.owner = tracker.local_player_id
+        self.main = deck.main
+        self.copies = Counter(c for c in self.main.elements() if c != "JAIL_384" and c in elite_cards())
+        self.original = self.zone(tracker, "DECK") | {c["entityId"] for c in offer}
+        self.valid = (len(self.original) == sum(self.main.values()) and self.main["JAIL_384"] == 1
+                      and not self.main.keys() & {"TIME_020", "TIME_875t", "CATA_EVENT_110", "JAIL_397"})
+        self.created = None
+        self.added = set()
+        self.ready = False
+
+    def zone(self, tracker, zone):
+        return {e.id for e in tracker.entities.values() if e.itag("CONTROLLER") == self.owner and e.tag("ZONE") == zone}
+
+    def observe(self, tracker, line):
+        if not self.valid or (self.ready and "tag=CONTROLLER" not in line and "START_OF_GAME_KEYWORD" not in line):
+            return
+        power = RE_POWER.search(line)
+        if not power:
+            return
+        body = power[1].strip()
+        if "tag=CONTROLLER" in body:
+            change = RE_TAG_CHANGE.match(body)
+            entity = tracker.entities.get(tracker._resolve_entity_ref(change[1])) if change else tracker.current_entity
+            if (entity and entity.itag("CONTROLLER") != self.owner and
+                    (entity.id in self.original or entity.id in self.added or self.created and entity.id in self.created)):
+                self.valid = False
+                return
+        game = tracker.entities[tracker.game_entity_id]
+        if not self.ready and game.tag("STEP") == "MAIN_READY":
+            self.ready = True
+            self.valid = (bool(self.added) and self.zone(tracker, "DECK") == self.before | self.added
+                          and all(tracker.entities[i].deck_source is None for i in self.original | self.added))
+        if body.startswith("BLOCK_START"):
+            # 嵌套触发中新增的牌不能记给外层霍格。
+            if self.created is not None:
+                self.valid = False
+                return
+            action = tracker._active_action_block
+            if (not action or action.kind != 12 or action.source_player != self.owner
+                    or (action.source.card_id or action.source_card) != "JAIL_384"):
+                return
+            self.before = self.zone(tracker, "DECK")
+            hand = {i for i in self.zone(tracker, "HAND") if tracker.entities[i].card_id != "GAME_005"}
+            self.valid = (not self.added and not self.ready and action.source.id in self.original
+                          and action.source_card in ("", "JAIL_384")
+                          and game.itag("TURN") == 1 and game.tag("STEP") in ("BEGIN_MULLIGAN", "MAIN_BEGIN")
+                          and all(tracker.entities[p].tag("MULLIGAN_STATE") == "DONE" for p in tracker.players.values())
+                          and self.before | hand == self.original
+                          and not Counter(tracker.entities[i].card_id for i in hand) - self.main)
+            self.existing = set(tracker.entities)
+            self.created = {}
+        elif self.created is not None:
+            entity = tracker.current_entity
+            if body.startswith("FULL_ENTITY"):
+                if not entity or entity.id in self.created or entity.id in self.existing:
+                    self.valid = False
+                else:
+                    self.created[entity.id] = None
+            elif body.startswith("tag=ZONE ") and entity and entity.id in self.created and not self.created[entity.id]:
+                self.created[entity.id] = entity.tag("ZONE")
+            elif body == "BLOCK_END":
+                self.added = {i for i, zone in self.created.items() if zone == "DECK"}
+                self.valid = (self.zone(tracker, "DECK") == self.before | self.added
+                              and len(self.added) == sum(self.copies.values()))
+                self.created = None
+
+    def remaining(self, tracker):
+        if not self.valid or not self.ready or self.owner != tracker.local_player_id:
+            return None
+        # 只按原牌和副本两组扣除已亮出的离库牌。发现抽取可以改写 CREATOR，不能靠来源标签认副本。
+        remaining = self.main + self.copies
+        for group, cards in ((self.original, self.main), (self.added, self.copies)):
+            known = Counter()
+            for eid in group:
+                e = tracker.entities[eid]
+                if e.itag("CONTROLLER") != self.owner or not e.tag("ZONE"):
+                    return None
+                original = e.deck_source[0] if e.deck_source else e.card_id
+                if original:
+                    known[original] += 1
+                if e.tag("ZONE") != "DECK" or e.deck_source is not None:
+                    if not original:
+                        return None
+                    remaining[original] -= 1
+                    if e.tag("ZONE") == "DECK":
+                        remaining[e.card_id] += 1
+            # 仍在牌库的明示牌号也应能解释，但不把任何牌号分配给匿名实体。
+            if known - cards:
+                return None
+        return sorted(remaining.elements())
+
+
 def check_setup(config, source):
     cfg = configparser.ConfigParser(interpolation=None)
     with config.open(encoding="utf-8-sig") as f:
@@ -136,7 +241,7 @@ def save_latest(logs_root, folder):
     return dest
 
 
-def snapshot(tracker, deck, choice_id):
+def snapshot(tracker, deck, choice_id, hogger=None):
     # 重来会回滚实体与牌库，后续回合号重新追平也不代表已恢复历史。
     if tracker.history_reset_seen:
         return None, "重来后局面和历史未核实"
@@ -231,6 +336,10 @@ def snapshot(tracker, deck, choice_id):
             if req["turn"] != 1 or first != "1":
                 return None, "对手法力上限未知"
             req["enemyHero"]["baseMana"] = 0
+        if "JAIL_384" in deck.main:
+            req["ownDeckRemaining"] = hogger.remaining(tracker) if hogger else None
+            if req["ownDeckRemaining"] is None:
+                return None, "霍格开局副本或离库牌无法核实"
         remaining = req["ownDeckRemaining"]
         size = sum(e.tag("ZONE") == "DECK" and e.itag("CONTROLLER") == local
                    for e in tracker.entities.values())
@@ -390,6 +499,7 @@ def review(path, number, code="", answers=(), *, deck_context=False):
     beatrix = next((card for owner, card in deck.sideboards if owner == "JAIL_397"), "") if deck else ""
     tracker = PowerLogTracker("own", deck.main.elements() if deck else [], code, beatrix_card=beatrix,
                               pad_unknown_deck=False)
+    hogger = None
     options = {}
     incomplete = False
     sent = set()
@@ -399,7 +509,7 @@ def review(path, number, code="", answers=(), *, deck_context=False):
         choice = re.search(r"GameState\.SendChoices\(\)\s*-\s*id=(\d+)\b", line)
         if send or choice:
             # 先冻结请求。发送内容、真人选项和后续结算都不能进入推理文件。
-            req, reason = snapshot(tracker, deck, int(choice[1]) if choice else None)
+            req, reason = snapshot(tracker, deck, int(choice[1]) if choice else None, hogger)
             key = ("choice", int(choice[1])) if choice else ("option", tracker.options_id)
             if key in sent:
                 req, reason = None, "重复发送选择"
@@ -409,6 +519,8 @@ def review(path, number, code="", answers=(), *, deck_context=False):
             row = dict(line=i, turn=None if tracker.history_reset_seen else tracker.event_turn,
                        kind="option" if send else "choice")
             if req:
+                if req["type"] == "mulligan" and "JAIL_384" in deck.main:
+                    hogger = HoggerOpening(tracker, deck, req["offered"])
                 if deck_context:
                     # 顾问在累计公开事件后再截窗。换牌估值与自博弈相同，起点为空历史。
                     req.update(matchId=0, postgameDeckConfirmed=True, postgameHistoryComplete=True,
@@ -427,6 +539,8 @@ def review(path, number, code="", answers=(), *, deck_context=False):
             options.clear()
             incomplete = True
         tracker.feed_line(line)
+        if hogger:
+            hogger.observe(tracker, line)
         event = RE_OPTIONS.search(line)
         if event:
             body = event[1].strip()

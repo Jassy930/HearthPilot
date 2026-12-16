@@ -1,4 +1,5 @@
 import base64
+from collections import Counter
 import csv
 import json
 from pathlib import Path
@@ -47,8 +48,13 @@ def fixture():
     return "\n".join(lines) + "\n"
 
 
-def code():
-    return json.loads(Path(__file__).with_name("standard-decks-v3722.json").read_text(encoding="utf-8"))["防战"]
+def code(*, hogger=False):
+    submitted = json.loads(POOL.read_text(encoding="utf-8"))["防战"]
+    if hogger:
+        return submitted
+    # 通用夹具没有开局副本，将防战的 JAIL_384 换成 CORE_REV_990。
+    raw = base64.b64decode(submitted)
+    return base64.b64encode(raw.replace(base64.b64decode(encode(126002)), base64.b64decode(encode(111459)))).decode()
 
 
 def choices():
@@ -83,6 +89,44 @@ def choices():
     return text[:start] + "\n".join(mull) + "\n" + text[start:end] + "\n".join(discover) + "\n" + text[end:]
 
 
+def power(*lines):
+    return "".join("GameState.DebugPrintPower() - " + line + "\n" for line in lines)
+
+
+def hogger_game(draw=77, creator=61):
+    text = (choices().replace("TURN value=5", "TURN value=1").replace("STEP value=MAIN_ACTION", "STEP value=BEGIN_DRAW", 1)
+            .replace("tag=RESOURCES value=3", "tag=RESOURCES value=1")
+            .replace("ID=31 CardID=CORE_EX1_606", "ID=31 CardID=TLC_602")
+            .replace("id=31 cardId=CORE_EX1_606", "id=31 cardId=TLC_602")
+            .replace(power("tag=ZONE_POSITION value=1", "tag=COST value=2"),
+                     power("tag=ZONE_POSITION value=1", "tag=COST value=1"))
+            .replace("selectedOption=3", "selectedOption=2"))
+    text = text[:text.index(power("TAG_CHANGE Entity=32 tag=ZONE value=GRAVEYARD"))]
+    text += power("TAG_CHANGE Entity=2 tag=PLAYSTATE value=WON", "TAG_CHANGE Entity=GameEntity tag=STATE value=COMPLETE")
+    for eid in (22, 32):
+        text = text.replace(f"mainEntity=[id={eid}] error=NONE", f"mainEntity=[id={eid}] error=REQ_NOT_ENOUGH_MANA")
+    opening = power("TAG_CHANGE Entity=3 tag=MULLIGAN_STATE value=DONE",
+                    "FULL_ENTITY - Creating ID=96 CardID=", "tag=ZONE value=DECK", "tag=CONTROLLER value=2")
+    for eid, card in ((60, "EDR_000"), (61, "JAIL_384")):
+        opening += power(f"BLOCK_START BlockType=TRIGGER Entity={eid} EffectIndex=3",
+                         f"SHOW_ENTITY - Updating Entity={eid} CardID={card}", "tag=ZONE value=DECK",
+                         "tag=CONTROLLER value=1", "tag=ELITE value=1", "BLOCK_END",
+                         f"BLOCK_START BlockType=TRIGGER Entity={eid} TriggerKeyword=START_OF_GAME_KEYWORD")
+        if eid == 60:
+            opening += power("TAG_CHANGE Entity=2 tag=MAXRESOURCES value=15", "TAG_CHANGE Entity=3 tag=MAXRESOURCES value=15")
+        else:
+            # 公开回放 f3_opponent_chainbreaker_hogger 同块另有四个暂存实体。
+            for i in range(76, 87):
+                opening += power(f"FULL_ENTITY - Creating ID={i} CardID=",
+                                 "tag=ZONE value=" + ("DECK" if i < 83 else "SETASIDE"), "tag=CONTROLLER value=1")
+        opening += power(f"HIDE_ENTITY - Entity={eid} tag=ZONE value=DECK", "BLOCK_END")
+    opening += power("TAG_CHANGE Entity=GameEntity tag=STEP value=MAIN_READY",
+                     f"SHOW_ENTITY - Updating Entity={draw} CardID=EDR_856", "tag=ZONE value=HAND",
+                     "tag=CONTROLLER value=1", "tag=CARDTYPE value=MINION", "tag=ZONE_POSITION value=4",
+                     "tag=COST value=4", f"tag=CREATOR value={creator}")
+    return text.replace(power("TAG_CHANGE Entity=40 tag=ZONE value=DECK"), opening)
+
+
 class PostgameTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -92,16 +136,90 @@ class PostgameTest(unittest.TestCase):
 
     def test_preflight_reads_only_config_and_deck(self):
         cfg, deck = self.log.with_name("log.config"), self.log.with_name("own.txt")
-        deck.write_text("# demo\n" + code())
+        deck.write_text("# demo\n" + code(hogger=True))
         good = "[Power]\nFilePrinting=true\nVerbose=true\nLogLevel=1\n[Other]\nkeep=true\n"
         cfg.write_text(good, encoding="utf-8-sig")
-        self.assertEqual(check_setup(cfg, deck).hero_class, "WARRIOR")
+        checked = check_setup(cfg, deck)
+        self.assertEqual(checked.hero_class, "WARRIOR")
+        self.assertEqual(checked.main["JAIL_384"], 1)
         for key in ("Power", "FilePrinting", "Verbose", "LogLevel"):
             bad = good.replace(key, "missing")
             cfg.write_text(bad)
             with self.assertRaisesRegex(ValueError, "Power"):
                 check_setup(cfg, deck)
             self.assertEqual(cfg.read_text(), bad)
+
+    def test_hogger_after_both_mulligans_accounts_for_the_whole_batch_once(self):
+        submitted = code(hogger=True)
+        copies = Counter("BE_009 BE_055 BE_557 DINO_401 EDR_000 EDR_856 TLC_602".split())
+        expected = submitted_deck(submitted).main + copies - Counter("TLC_602 CORE_EX1_606 DINO_401 EDR_856".split())
+        for context in (False, True):
+            for draw, creator in ((41, 0), (77, 0), (77, 61), (82, 77)):
+                text = hogger_game(draw, creator)
+                self.log.write_text(text)
+                requests, rows = review(self.log, 1, submitted, deck_context=context)
+                with self.subTest(context=context, draw=draw, creator=creator):
+                    self.assertEqual([row["kind"] for row in rows], ["mulligan", "advise"], rows)
+                    mull, play = map(json.loads, requests)
+                    self.assertEqual(mull["deckCode"], submitted)
+                    self.assertNotIn("ownDeckRemaining", mull)
+                    self.assertEqual(play["deckCode"], submitted)
+                    self.assertEqual(Counter(play["ownDeckRemaining"]), expected)
+                    self.assertEqual([e["sourceCardId"] for e in play["historyEvents"] if e["eventType"] == 12],
+                                     ["EDR_000", "JAIL_384"])
+                    self.log.write_text(text.replace("ID=99 CardID=", "ID=99 CardID=TIME_875t")
+                                        .replace("ID=96 CardID=", "ID=96 CardID=JAIL_384")
+                                        .replace("value=WON", "value=LOST"))
+                    self.assertEqual(review(self.log, 1, submitted, deck_context=context)[0], requests)
+
+    def test_hogger_copy_returns_and_leaves_without_recounting_the_batch(self):
+        text = hogger_game()
+        end = power("TAG_CHANGE Entity=2 tag=PLAYSTATE value=WON")
+        options = text[text.index("GameState.DebugPrintOptions() - id=16"):text.index(end)]
+        follow = (power("TAG_CHANGE Entity=77 tag=ZONE value=DECK") + options.replace("id=16", "id=17")
+                  + power("TAG_CHANGE Entity=77 tag=ZONE value=HAND") + options.replace("id=16", "id=18"))
+        self.log.write_text(text.replace(end, follow + end))
+        requests, rows = review(self.log, 1, code(hogger=True), deck_context=True)
+        self.assertEqual([r["kind"] for r in rows], ["mulligan", "advise", "advise", "advise"], rows)
+        before, returned, after = (Counter(json.loads(q)["ownDeckRemaining"]) for q in requests[1:])
+        self.assertEqual(before, after)
+        self.assertEqual(before["EDR_856"], 1)
+        self.assertEqual(returned, before + Counter(EDR_856=1))
+
+    def test_hogger_incomplete_or_ambiguous_opening_preserves_only_the_mulligan(self):
+        text = hogger_game()
+        trigger = power("BLOCK_START BlockType=TRIGGER Entity=61 TriggerKeyword=START_OF_GAME_KEYWORD")
+        ready = power("TAG_CHANGE Entity=GameEntity tag=STEP value=MAIN_READY")
+        extra = power("FULL_ENTITY - Creating ID=97 CardID=", "tag=ZONE value=DECK", "tag=CONTROLLER value=1")
+        last = power("FULL_ENTITY - Creating ID=82 CardID=", "tag=ZONE value=DECK", "tag=CONTROLLER value=1")
+        for case, bad in {
+            "no trigger": choices(),
+            "missing keyword": text.replace(trigger, power("BLOCK_START BlockType=TRIGGER Entity=61")),
+            "other seat": text.replace(trigger, trigger.replace("Entity=61", "Entity=99")),
+            "too early": text.replace("Entity=3 tag=MULLIGAN_STATE value=DONE", "Entity=3 tag=MULLIGAN_STATE value=INPUT"),
+            "late": text.replace(trigger, ready + trigger),
+            "duplicate": text.replace(ready, trigger + power("BLOCK_END") + ready),
+            "missing": text.replace(last, ""),
+            "nested": text.replace(last, power("BLOCK_START BlockType=TRIGGER Entity=40") + last + power("BLOCK_END")),
+            "mixed": text.replace(trigger, extra + trigger),
+            "after": text.replace(ready, extra + ready),
+            "moved from setaside": text.replace(last, last.replace("value=DECK", "value=SETASIDE") +
+                                                power("TAG_CHANGE Entity=82 tag=ZONE value=DECK")),
+            "changed original": text.replace(trigger, power("CHANGE_ENTITY - Updating Entity=60 CardID=BE_557") + trigger),
+            "wrong undrawn copy": text.replace("ID=82 CardID=", "ID=82 CardID=CORE_EX1_391"),
+            "same copy twice": text.replace("ID=82 CardID=", "ID=82 CardID=EDR_856"),
+            "repeated slot": text.replace(last, last + last),
+            "unrecognized copy": text.replace("CardID=EDR_856", "CardID=CORE_EX1_391"),
+            "control changed": text.replace(ready, ready + power("TAG_CHANGE Entity=41 tag=CONTROLLER value=2") + extra),
+            "control restored": text.replace(ready, ready + power("TAG_CHANGE Entity=77 tag=CONTROLLER value=2",
+                                                                  "TAG_CHANGE Entity=77 tag=CONTROLLER value=1")),
+            "same total": text.replace(last, "").replace(ready, extra + ready),
+        }.items():
+            self.log.write_text(bad)
+            requests, rows = review(self.log, 1, code(hogger=True), deck_context=True)
+            with self.subTest(case=case):
+                self.assertEqual([json.loads(r)["type"] for r in requests], ["mulligan"], rows)
+                self.assertIn("霍格", rows[1]["skip"])
 
     def test_beatrix_copies_are_drawable_before_mulligan_and_counted_once(self):
         with (POOL.parents[1] / "native/hsguru-37.2.2-20261214.tsv").open() as f:
