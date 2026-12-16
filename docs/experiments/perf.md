@@ -3154,3 +3154,124 @@ dt RTX 5090，`diag9410095-rpc.trKrR0YB`。主控用 `a49abe0` 按上述命令�
 - 后续 R12a 根帧中，序号 75–77 的事件依次是选择、英雄攻击、出牌。按 `ad0cfcf` 的 `AutoStoneSeatPolicy.Choose` 和 `TryReusePlan`，可推断后两步沿用序号 75 的计划。两步分别有 12 和 10 个合法动作，正常行动时 `FilterLegalTasks` 保留结束回合及至少一个其他动作，`lethal_ms=0` 且根策略绕过 op3 缓存。该推断没有逐步命中日志。现有证据仍不能分离更早的回包变化、未送服缓存行和模拟随机数消费，也不能直接归因于 BF16。
 
 **离线定位修正。** 旧版把 8×1 的 RPC 1042、1043 记为未定位。1042 是 R12a 根，84 个事件里当回合有 15 个动作、无爆牌，对应 T17 的第 16 个决策（序号 86），1043 是随后的估值。旧版预读这个饱和根时按整回合停止比较，连序号 75 开头的 3 个相同请求也被跳过。用修正后的解析逻辑只读核对同一份录制，`unplaced` 从 2 降至 0，主座 2 可比同请求从 579 增至 582，回包差异仍为 143，动作首差仍为 77。原始录制和旧报告未改。
+
+#### 2026-12-16 17:43–17:47 北京时间，序号 74 的双向回包交换
+
+**只换 RPC 1022 的策略分数，两个方向都能让下一次请求逐字节切换到另一份录制。** 只换这帧的估值没有切换。结论止于 RPC 1023，未检验后续的序号 77 改选或胜负。
+
+沿用 `diag9410095-rpc.trKrR0YB` 两份主轮首片。run48 引擎 `ad0cfcf`、原录制服务 `29541b1`、Top100、种子 9410095、第十三批 5 万局 seed42 mixed-flat 对 R12a，BF16、K16/K64、计划复用和客户端缓存开启。主控在 `diag9410095-check.UYjZAZOc` 用 `906e59e` 通过全部 10 项检查，原录制核验输出 `RPC_9410095_OK`，并完成下表第一组。A 在 `duel-rpc55.WcBBKCIO` 用同版客户端和回放函数完成其余六组。
+
+主座 2、T17、行动座 1 的 R12a 在序号 74 发出根请求 1013。每次从进程起点重放本臂前缀，逐帧核对角色及请求字节。1013–1022 两臂请求完全相同，只有三份 op3 回复不同。每次只替换指定回复或指定浮点字段，保留行数、每行动作数、顺序及其他字节。到 1023 比较角色及整份请求后停止，不向不同请求发送回包。
+
+| 交换内容 | 从 single 开始，1023 匹配 | 从 many 开始，1023 匹配 |
+| --- | --- | --- |
+| 1013–1022 全部回复 | many | single |
+| 只换 1014 | single | many |
+| 只换 1018 | single | many |
+| 同换 1014、1018 | single | many |
+| 只换 1022 | many | single |
+| 只换 1022 估值 | single | many |
+| 只换 1022 策略 | many | single |
+
+七组均无提前偏离。1023 的 single 为 13 行，many 为 14 行。1014、1018、1022 各有 2、13、14 行，三帧均无策略首选翻转。1022 有 8 行估值和 9 行策略不同，最大绝对差分别为 0.0078125 和 0.03125。
+
+`exp/AutoStoneSearch.cs` 的这段 Gumbel 分支推进读取 `PolicyLogits`。正温度的 `V7Select` 使用整组分数，小型选择任务还可能按尚未覆盖的选项排序。因此首选不变不能保证模拟路径不变。录制没有逐条模拟的选择记录或随机数，无法据此判定是哪条路径，也没有固定原服务的真实合批形状来解释数值差异的来源。
+
+A 的 12 次前缀回放在 dt（RTX 5090 主机）核 21 串行执行，nice 19，禁 CUDA，无模型或推理服务。17:46:52 预检至 17:47:07 结束，内存峰值 460.75 MiB，交换 0，新增 196 KiB。未改冻结包和原录制。
+
+<details>
+<summary>仅复核这两份录制的七组成对对照</summary>
+
+`V` 和 `suite` 同上，`scratch` 是已有的私有临时目录，`cpu` 是获分配的单个逻辑核。确认余量后执行。仅第 0 片客户端与本地回放程序通信。输出目录内的截断对局不用于评测。全部 14 次的观察点均符合上表才打印 `RPC_1022_OK`。
+
+```bash
+set -euo pipefail
+umask 077
+suite=$(realpath -e "${suite:?}")
+V=$(realpath -e "${V:?}")
+scratch=$(realpath -e "${scratch:?}")
+D=$V/runs/diag9410095-rpc.trKrR0YB
+out=$(mktemp -d "$scratch/reply-1022.XXXXXXXX")
+echo "$out"
+cd -P "$V/build/run48"
+ulimit -c 0
+ulimit -f 512
+CUDA_VISIBLE_DEVICES='' TMPDIR="$out" OMP_NUM_THREADS=1 nice -n 19 taskset -c "${cpu:?}" \
+    systemd-run --user --scope --quiet -p MemoryMax=1300M -p MemorySwapMax=0 \
+    taskset -c "$cpu" timeout -k 1s 80s python3 -IBS - "$suite" "$D" "$out" <<'PY'
+from contextlib import ExitStack, closing
+from itertools import islice
+import json, sys
+from pathlib import Path
+suite, d, out = map(Path, sys.argv[1:])
+sys.path.insert(0, str(suite))
+from trace_duel_rpc import ENGINE, Call, play, require, tape
+
+names = ('single', 'many')
+records = []
+for name in names:
+    m = json.loads((d/name/'trace.json').read_bytes())
+    require(m['cache'] and m['identity']['first']=='9410095' and ENGINE.samefile(m['identity']['engine']), '版本或缓存不符')
+    with closing(tape(d/name)) as calls:
+        records.append(list(islice(calls, 1024)))
+a, b = records
+changed = (1014, 1018, 1022)
+for i in range(1013, 1023):
+    x, y = a[i], b[i]
+    require(x.role == y.role == 'baseline' and x.request == y.request, '不同输入')
+    require((x.reply != y.reply) == (i in changed), '回包差异不符')
+require(a[1023].role == b[1023].role == 'baseline' and a[1023].request != b[1023].request
+        and [len(r[1023].scores) for r in records] == [13, 14], '观察点不符')
+
+def swap(x, y, part):
+    require(x.request == y.request and x.op == 3 and x.role == y.role == 'baseline', '只换相同请求')
+    if part == 'all':
+        return y.reply
+    buf = bytearray(x.reply)
+    pos = 5
+    for (_, p), (_, q) in zip(x.scores, y.scores, strict=True):
+        require(len(p) == len(q), '策略宽度不同')
+        end = pos + 8 + 4*len(p)
+        field = slice(pos, pos+4) if part == 'value' else slice(pos+8, end)
+        buf[field] = y.reply[field]
+        pos = end
+    require(pos == len(buf) == len(y.reply), '长度不同')
+    return Call(x.number, x.role, x.request, bytes(buf)).decode().reply
+
+class Observed(Exception): pass
+
+def probe(ids, part, expect_other):
+    for side, name in enumerate(names):
+        src, dst = records[side], records[1-side]
+        index = iter(range(1024))
+        directory = out/(name+'-'+part+'-'+'-'.join(map(str, ids)))
+        directory.mkdir()
+        def reply(role, req):
+            i = next(index)
+            x, y = src[i], dst[i]
+            own = (role, req) == (x.role, x.request)
+            if i == 1023:
+                other = (role, req) == (y.role, y.request)
+                print(name, ids, part, 'own', own, 'other', other, flush=True)
+                require(own != other and other == expect_other, '1023 未复现')
+                raise Observed
+            require(own, f'在 {i} 提前偏离')
+            return swap(x, y, part) if i in ids else x.reply
+        try:
+            with ExitStack() as stack:
+                play(stack, directory, d/name/'plan.json', 9410095, True, reply)
+        except Observed:
+            continue
+        raise RuntimeError('未到观察点')
+
+probe(changed, 'all', True)
+for i in changed:
+    probe((i,), 'all', i == 1022)
+probe((1022,), 'value', False)
+probe((1022,), 'policy', True)
+probe((1014, 1018), 'all', False)
+print('RPC_1022_OK')
+PY
+```
+
+</details>
