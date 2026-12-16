@@ -168,6 +168,21 @@ def test_each_state_type_catches_one_leak(key, failure):
     assert report["first"][failure]["field"] == key
 
 
+@pytest.mark.parametrize("zone", [6, 7])
+@pytest.mark.parametrize("key", ["Turn0Samples", "Steps", "EotSamples"])
+def test_cthun_entity_handle_is_not_a_public_counter(key, zone):
+    g = fixture()
+    token = dict(Zone=zone, CardId="TAG_434", Attrs=[0.] * 44)
+    token["Attrs"][4] = 1
+    token["Attrs"][8] = 4.25
+    g[key][0]["State"]["Tokens"].append(token)
+    result = run(g)
+    assert result["violations"] == {"entity_id_tag": 1}
+    assert result["first"]["entity_id_tag"]["zone"] == zone
+    token["CardId"] = "OG_279"
+    assert not run(g)["violations"]
+
+
 def test_deck_alignment_uses_opposite_step_at_same_cursor_and_allows_partial_knowledge():
     g = fixture()
     g["Steps"][2]["OppDeckCounts"] = [dict(Id="different", Count=1)]

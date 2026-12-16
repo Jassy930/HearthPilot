@@ -193,6 +193,9 @@ def inspect_game(game, decks, prior, report, *, frozen_plays=False):
                 roles = token.get("CompRoles", ())
                 if zone in (2, 5, 7) and 5 in roles:
                     note(errors, "opponent_stored_spell", key, j, card=card)
+                # PROXY_CTHUN 是按整局创建顺序分配的实体号，即使显示在本人一侧也不公开。
+                if zone in (6, 7) and card == "TAG_434":
+                    note(errors, "entity_id_tag", key, j, card=card, zone=zone)
                 if zone != 7:
                     continue
                 if a[0]:
