@@ -435,6 +435,76 @@ def test_validation_workers_can_change_at_resume(tmp_path, compressed_tail, monk
     compare()
 
 
+def test_two_epoch_tail_resume_and_audited_snapshots(tmp_path, monkeypatch, capsys):
+    from distill_probe import main as probe
+    from test_duel_external import deck, plan
+
+    monkeypatch.setattr("deck_pool.decode_deck", deck)
+    monkeypatch.setattr(distill, "random_model", tiny)
+    folder, prior, index = tmp_path / "data", tmp_path / "prior.pt", tmp_path / "index.pt"
+    path = plan(folder, 10, {"other": "c", "mine": "bb"})
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), Pairs=[[0, 1]] * 4)))
+    with (folder / "rollout-0.jsonl").open("w") as f:
+        for seed in range(10, 14):
+            for seat in (1, 2):
+                g = dict(sample(0.), Seed=seed, Seat=seat, Winner=seat, GroupId=0)
+                g["Steps"][0]["State"]["Dense128"][17] = seed
+                g["Steps"][1].update(Seat=2, EventCursor=0)  # 第二条零访问，不计策略目标
+                print(json.dumps(g), file=f)
+    auto.save_checkpoint(prior, tiny(5, 17, mask_hand_age=True), VOCAB)
+    common = ["--collector", str(prior), "--offline-dirs", str(folder), "--data-index", str(index), "--mask-hand-age"]
+
+    def fit(out, *flags):
+        argv = ["train", *common, "--student", "base", "--out", str(out), "--epochs", "2",
+                "--seed", "42", "--batch-games", "4", "--save-every", "1", *flags]
+        with patch.object(sys, "argv", argv):
+            distill.main()
+
+    single, direct, split = tmp_path / "single", tmp_path / "direct", tmp_path / "split"
+    fit(single, "--epochs", "1")
+    fit(direct)
+    fit(split, "--max-updates", "2")
+    half = split / "step-2.pt"
+    half.write_bytes((split / "resume.pt").read_bytes())
+    with pytest.raises(ValueError, match="training budget"):
+        fit(split, "--resume", "--epochs", "1")
+    fit(split, "--resume", "--max-updates", "1")
+    fit(split, "--resume")
+    a, b = (torch.load(root / "resume.pt", weights_only=True) for root in (direct, split))
+    for key in ("state_dict", "optimizer", "rng", "train_totals"):
+        torch.testing.assert_close(a[key], b[key], rtol=0, atol=0)
+    assert [r.get("search_policy_steps") for r in b["history"]] == [None, 4, 6, 4, 6]
+    points = curves(dict(split=read_run(split)))["points"]
+    assert [(p["games_seen"], p["window_targets"]) for p in points] == [(0, 0), (4, 4), (6, 2), (10, 4), (12, 2)]
+    assert torch.equal(b["state_dict"]["dense_mean"], torch.load(index, weights_only=True)["mean"])
+
+    args = [*common, "--all", "--model", f"single={single / 'final.pt'}", "--trained-on", "single", str(index), "2",
+            "--model", f"half={half}", "--trained-on", "half", str(index), "2",
+            "--model", f"full={split / 'final.pt'}", "--trained-on", "full", str(index), "4"]
+    with pytest.raises(ValueError, match="epoch budget"):
+        probe(args)
+    with pytest.raises(SystemExit):
+        probe([*args, "--two-epochs", "unknown"])
+    capsys.readouterr()
+    args.extend(["--two-epochs", "half", "--two-epochs", "full"])
+    probe(args)
+    result = json.loads(capsys.readouterr().out)["validation"]
+    assert result["games"] == result["rows"] == 2
+    budgets = result["training_budgets"]
+    assert budgets["half"]["total_steps"] == budgets["full"]["total_steps"] == 4
+    assert budgets["single"]["search_policy_steps"] == budgets["half"]["search_policy_steps"] == 6
+    assert budgets["single"]["step_lrs"] != budgets["half"]["step_lrs"]
+    assert budgets["full"]["search_policy_steps"] == 12
+
+    # 两轮都少算同样的目标，单看末步无法发现。用同一索引的一轮记录交叉核对。
+    for row in b["history"][2::2]:
+        row["search_policy_steps"] -= 1
+    b["train_totals"] = (5, b["train_totals"][1])
+    torch.save(b, split / "resume.pt")
+    with pytest.raises(ValueError, match="target count at the same step"):
+        probe(args)
+
+
 @pytest.mark.parametrize("flat", [False, True])
 def test_exit_skip_epoch_copies_preserves_tail_recovery_and_evaluation(tmp_path, compressed_tail, flat):
     args, _ = compressed_tail

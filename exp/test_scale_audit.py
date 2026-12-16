@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from distill_budget import rate
 from scale_audit import check_index, training_budget
 from test_duel_external import deck, plan
 
@@ -83,13 +84,14 @@ class ScaleAuditTest(unittest.TestCase):
 
         legacy = read()
         self.assertEqual(legacy["total_steps"], 2)
+        self.assertNotIn("epochs", legacy)
         self.assertIsNone(legacy["peak_lr"])
         self.assertEqual(legacy["step_lrs"], [])
         self.assertEqual(read(from_v3=True, initial_weights=self.collector)["mode"], "transfer")
         self.assertEqual(read(from_collector=True)["mode"], "self")
         for wrong in (dict(collector=self.index), dict(from_v3=True, initial_weights=self.index),
                       dict(from_collector=True, student="base"), dict(source=self.data(2)["source"]),
-                      dict(single_win_odds=2)):
+                      dict(single_win_odds=2), dict(epochs=2)):
             with self.subTest(wrong=wrong), self.assertRaises(ValueError):
                 read(**wrong)
         data = self.data(held=[12])
@@ -111,11 +113,11 @@ class ScaleAuditTest(unittest.TestCase):
         ids = list(range(6))
         random.Random(42).shuffle(ids)
 
-        def read(stamps=files, step=1, policy=37, step_lr=3e-6, **extra):
+        def read(stamps=files, step=1, policy=37, step_lr=3e-6, two_epochs=False, **extra):
             saved = dict(settings=json.dumps(dict(options=opts | extra, files=stamps)), epoch=1, ids=ids,
                          optimizer=dict(param_groups=[dict(lr=step_lr)]),
                          updates=[dict(search_policy_steps=37, policy_steps=policy)])
-            return training_budget(saved, data, self.collector, self.index, step)
+            return training_budget(saved, data, self.collector, self.index, step, two_epochs=two_epochs)
 
         self.assertEqual(read()["step_lrs"], [3e-6])
         with self.assertRaisesRegex(ValueError, "learning rate"):
@@ -124,7 +126,7 @@ class ScaleAuditTest(unittest.TestCase):
         self.assertEqual(read(flat_lr_scale=5.475312)["search_policy_steps"], 37)
         for wrong in (dict(stamps=files[:-1]), dict(stamps=files[:-2] + files[-2:][::-1]),
                       dict(anchor="other.pt"), dict(omniscient_critic=True), dict(step=2), dict(q_norm="minmax"),
-                      dict(policy=38)):
+                      dict(policy=38), dict(two_epochs=True)):
             with self.subTest(wrong=wrong), self.assertRaises(ValueError):
                 read(**wrong)
         ids.reverse()
@@ -160,3 +162,42 @@ class ScaleAuditTest(unittest.TestCase):
             read(90000)
         warmup["lr"] = 3e-4 / 1125
         self.assertEqual(read(90000)["total_steps"], 22500)
+
+    def test_two_epoch_budget_requires_global_rate_and_complete_boundaries(self):
+        data = self.data()
+        data["splits"] = [range(45000), range(5000), ()]
+        opts = dict(source=data["source"], collector=self.collector, student="base",
+                    seed=42, batch_games=4, epochs=2, bf16=True, lr=3e-4)
+        history = []
+        for step, count in ((0, 0), (1, 8), (11250, 37), (11251, 9), (22500, 37)):
+            row = dict(step=step, epoch=(step + 11249) // 11250, train_games=45000, val_games=5000, holdout_games=0)
+            row["probe_policy_kl" if step % 11250 else "val_policy_kl"] = .1
+            if step:
+                row.update(lr=rate(step, 22500, opts["lr"]), search_policy_steps=count)
+            history.append(row)
+
+        def read(rows, *, count=None, group_lr=None, **extra):
+            last = rows[-1]
+            saved = dict(settings=opts | extra, history=rows, train_totals=(count or last["search_policy_steps"], 0.),
+                         optimizer=dict(param_groups=[dict(lr=group_lr or last["lr"])]))
+            return training_budget(saved, data, self.collector, self.index, last["step"], two_epochs=True)
+
+        self.assertAlmostEqual(read(history[:3])["step_lrs"][0], 0.00017614821163876486, places=15)
+        self.assertEqual(read(history[:4])["search_policy_steps"], 46)
+        result = read(history)
+        self.assertEqual((result["total_steps"], result["search_policy_steps"]), (22500, 74))
+        self.assertEqual(result["epoch_search_policy_steps"], [37, 37])
+        for change in (dict(epochs=1), dict(from_collector=True, student="multideck"),
+                       dict(from_v3=True, initial_weights=self.collector), dict(count=74), dict(group_lr=3e-4)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                read(history, **change)
+        for i, change in ((0, None), (1, dict(lr=3e-4 / 562)), (2, None), (2, dict(val_games=4999)),
+                          (3, dict(epoch=1)), (3, dict(lr=3e-4 / 1125)), (3, dict(search_policy_steps=38)),
+                          (4, dict(search_policy_steps=36)), (4, dict(search_policy_steps=74))):
+            rows = deepcopy(history)
+            if change is None:
+                del rows[i]
+            else:
+                rows[i].update(change)
+            with self.subTest(i=i, change=change), self.assertRaises(ValueError):
+                read(rows)

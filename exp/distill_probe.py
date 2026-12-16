@@ -329,7 +329,9 @@ def main(argv=None):
                         help="按总访问次数和该回合实胜分组，报告候选相对参照的改判和配对差")
     parser.add_argument("--model", action="append", required=True, help="NAME=CHECKPOINT，首个模型作配对差值基准")
     parser.add_argument("--trained-on", nargs=3, action="append", metavar=("NAME", "INDEX", "STEP"),
-                        help="每个学生给出本轮训练索引和步数，按规模递增核对同一采集器、冻结统计与普通验证前缀")
+                        help="每个学生给出训练索引和全局步数，按规模递增核对同一采集器、冻结统计与普通验证前缀")
+    parser.add_argument("--two-epochs", action="append", default=[], metavar="NAME",
+                        help="声明某个 --trained-on 随机蒸馏学生按两轮总预算训练，可重复。其余仍要求单轮")
     parser.add_argument("--reference", nargs=2, action="append", default=[], metavar=("MODEL", "BASE"),
                         help="指定该学生的配对 KL 参照，可用 collector。每个学生至多指定一次")
     parser.add_argument("--d1-flat", nargs=4, metavar=("C", "D1", "FLAT", "BOTH"),
@@ -337,6 +339,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.per_dir is not None and args.per_dir < 1:
         parser.error("Expected positive --per-dir")
+    twice = set(args.two_epochs)
+    if len(twice) != len(args.two_epochs) or twice - {name for name, _, _ in args.trained_on or ()}:
+        parser.error("Expected unique --two-epochs names declared in --trained-on")
     if args.trained_on and any(Path(spec.partition("=")[2]).resolve().name == "resume.pt" for spec in args.model):
         raise ValueError("Use a step-N.pt snapshot, not the live recovery point")
     args.model.insert(0, f"collector={args.collector}")
