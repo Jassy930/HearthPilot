@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>HearthPilot · 赛后盲评</title>
+<style>
+:root{color-scheme:light dark;--ink:light-dark(#152c2b,#eff6f4);--weak:light-dark(#4c6261,#b2c7c7);
+ --base:light-dark(#f1f4f2,#111a1f);--card:light-dark(#fff,#1d2930);--rule:light-dark(#d6dfdd,#40535c);
+ --a:light-dark(#006958,#70ddbe);--b:light-dark(#904310,#ffc080)}
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.6 system-ui,sans-serif;background:var(--base);color:var(--ink)}
+main{max-width:860px;margin:auto;padding:clamp(14px,4vw,32px);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+h1,h2,p{margin:0}h1{font-size:26px}h2{font-size:19px}
+small,.note,footer{font-size:14px;color:var(--weak)}
+article{margin:16px 0;padding:clamp(14px,3vw,24px);background:var(--card);border-radius:14px}
+header,.row{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;justify-content:space-between}
+.row{margin:12px 0}.pair{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+.pair>div:first-child b{color:var(--a)}.pair>div:last-child b{color:var(--b)}
+summary,select,button{cursor:pointer}button,select{color:inherit;font:inherit;background:var(--card);min-height:44px;
+ padding:5px 12px;max-width:100%;border:1px solid var(--rule);border-radius:9px}
+summary{color:var(--a);padding:10px 0}hr{border:0;border-top:1px solid var(--rule);margin:14px 0}
+@media(max-width:530px){.pair{grid-template-columns:1fr;gap:10px}}
+</style>
+<main>
+ <header><div><small>HearthPilot　/　赛后复核</small><h1>同一局面，两份首选</h1></div>
+ <button id="save">保存盲评记录</button></header>
+ <p id="coverage"></p>
+ <p class="note">只核对发送时的动作类型、来源和目标。站位、分支和实际结算另查。同名牌可能有不同增益。</p>
+ <section id="items" aria-label="按提交顺序复盘"></section>
+ <details id="key"><summary>揭晓甲乙身份和首步耗时</summary><p id="models"></p></details>
+ <footer>偏好只保留到关闭页面。保存的记录不含游戏日志、牌表或账号。真人后续牌局不能计为模型胜负。</footer>
+</main>
+<script>
+const data=/*DATA*/null
+const byId=id=>document.getElementById(id)
+const add=(parent,tag,text="",cls="")=>{
+ const e=document.createElement(tag)
+ e.textContent=text
+ e.className=cls
+ parent.append(e)
+ return e
+}
+const verbs={END_TURN:"结束回合",PLAY_CARD:"打出",HERO_ATTACK:"英雄攻击",MINION_ATTACK:"随从攻击",
+ HERO_POWER:"英雄技能",ACTIVATE_LOCATION:"使用地标"}
+const passed=new Set(["首选来源目标一致","首选来源目标分歧","同名不同副本，单列"])
+let accepted=0,unmasked=false
+const votes=[]
+data.rows.forEach((row,index)=>{
+ const box=add(byId("items"),"article"),head=add(box,"header")
+ add(head,"h2",(index+1)+"　"+(row.kind==="mulligan"?"起手换牌":"第 "+row.turn+" 回合"))
+ add(head,"small","日志行 "+row.line)
+ if(row.skip){add(box,"p","跳过 · "+row.skip,"note");return}
+ const s=row.state,labels=new Map()
+ const card=id=>data.names[id]||id||"未知"
+ const label=id=>labels.get(id)||("#"+id)
+ for(const group of [s.ownHand,s.ownBoard,s.enemyBoard,s.offered,s.choiceOptions]){
+   for(const x of group||[])labels.set(x.entityId,card(x.cardId)+" #"+x.entityId)
+ }
+ function hero(h,side){
+   labels.set(h.entityId,side+"英雄")
+   labels.set(h.heroPowerEntityId,card(h.heroPowerId))
+   return side+" "+card(h.cardId||h.class)+"　"+(h.baseHealth-h.damage)+" 血  "+h.armor+" 甲"
+ }
+ function list(group,board){
+   return group.map(x=>label(x.entityId)+(board?" "+x.attack+"/"+(x.health-x.damage):" "+x.cost+"费")).join("　")||"空"
+ }
+ const info=add(box,"section")
+ if(s.ownHero){
+   const h=s.ownHero
+   add(info,"p",hero(h,"我方")+"　"+(h.baseMana+h.tempMana-h.usedMana-h.overloadLocked)+" 可用法力")
+   add(info,"p",hero(s.enemyHero,"对方")+"　"+s.enemyHandCount+" 张手牌")
+   add(info,"p","我方场上　"+list(s.ownBoard,true),"note")
+   add(info,"p","对方场上　"+list(s.enemyBoard,true),"note")
+   add(info,"p","手牌　"+list(s.ownHand))
+ }else add(info,"p","起手　"+list(s.offered))
+ if(s.choiceOptions)add(info,"p","候选　"+list(s.choiceOptions))
+ function action(step){
+   if(!step)return "暂不判断"
+   const src=step.sourceEntityId??step.source,dst=step.targetEntityId??step.target
+   return (verbs[step.type]||step.type)+(src?" "+label(src):"")+(dst?" → "+label(dst):"")
+ }
+ add(box,"hr")
+ const pair=add(box,"div","","pair")
+ row.models.forEach((m,i)=>{
+   const col=add(pair,"div")
+   add(col,"b",i?"乙":"甲")
+   let pick=action(m.step)
+   if(m.keep)pick="留 "+(m.keep.map(label).join("、")||"无")+"　换 "+(m.replace.map(label).join("、")||"无")
+   if(m.entity)pick=label(m.entity)
+   add(col,"p",pick)
+   add(col,"p",m.status,"note")
+ })
+ const bottom=add(box,"div","","row")
+ add(bottom,"div",row.actual?"本人发送　"+action(row.actual):"本人选择尚未核实")
+ if(row.models.every(m=>passed.has(m.status))){
+   accepted++
+   const select=add(bottom,"select")
+   select.setAttribute("aria-label","第 "+(index+1)+" 步的偏好")
+   for(const label of ["未评","偏好甲","偏好乙","两者都可以","无法判断"])add(select,"option",label)
+   const vote={step:index+1,turn:row.turn,preference:"未评"}
+   votes.push(vote)
+   select.onchange=()=>{vote.preference=select.value;vote.revealed=unmasked||byId("key").open}
+ }
+})
+byId("coverage").textContent="共 "+data.rows.length+" 次提交，"+data.rows.filter(r=>!r.skip).length+
+ " 个操作前局面，"+accepted+" 步双侧通过来源与目标核对"
+byId("key").ontoggle=()=>{if(byId("key").open)unmasked=true}
+byId("models").textContent="甲　"+data.order[0]+"　　 乙　"+data.order[1]
+data.rows.forEach((r,i)=>{
+ if(r.models?.every(m=>m.ms!=null))add(byId("key"),"p","第 "+(i+1)+" 步　甲 "+r.models[0].ms+" ms　乙 "+r.models[1].ms+" ms","note")
+})
+byId("save").onclick=()=>{
+ const link=document.createElement("a")
+ link.href=URL.createObjectURL(new Blob([JSON.stringify({order:data.order,votes},null,2)],{type:"application/json"}))
+ link.download="hearthpilot-review.json"
+ link.click()
+ setTimeout(()=>URL.revokeObjectURL(link.href),1000)
+}
+</script>
+</html>

@@ -1,0 +1,349 @@
+"""从一局已经结算的本人对局导出操作前快照，赛后核对原生顾问给出的首步。"""
+
+import argparse
+from collections import Counter
+import json
+from pathlib import Path
+import re
+import secrets
+import sys
+import tempfile
+
+from deck_pool import decode_deck
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from client.hs_config import find_latest_session_dir
+from client.power_log_parser import (CLASS_ENUM_MAP, HERO_CLASS_PREFIX, OLD_GOD_CARD_IDS, PowerLogTracker,
+                                     RE_OPTION, RE_OPTIONS, RE_OPTION_TARGET, RE_POWER, RE_TAG_CHANGE)
+
+POOL = Path(__file__).with_name("standard-decks-v3722.json")
+SEARCH = ("search_mode=gumbel rollout_k=16 lethal_k=64 gumbel_m=8 rollout_temp=0.7 eot_eval=neural "
+          "q_agg=max q_norm=none lethal_ms=0 mull_draws=4 plan_reuse=0 ev_rerank_top=0").split()
+MODELS = {"exflat": "exflat · 5 万局", "r12a": "R12a"}
+
+
+def closed_game(path, number):
+    """按 CREATE_GAME 编号。None 只查最后一局，中断时绝不回退到上一局。"""
+    if number is not None and number < 1:
+        raise ValueError("局号从 1 开始")
+    lines = []
+    count = 0
+    complete = False
+    with path.open(encoding="utf-8-sig", newline="") as src:
+        for i, line in enumerate(src, 1):
+            power = RE_POWER.search(line)
+            body = power[1].strip() if power else ""
+            if body == "CREATE_GAME":
+                count += 1
+                if number is not None and count > number:
+                    break
+                lines.clear()
+                complete = False
+            if not count or complete or (number is not None and count != number):
+                continue
+            lines.append((i, line))
+            tag = RE_TAG_CHANGE.fullmatch(body)
+            if tag and tag[1] in ("GameEntity", "1") and tag[2] == "STATE" and tag[3] == "COMPLETE":
+                complete = True
+                if number is not None:
+                    break
+    if not complete:
+        raise ValueError("指定局没有完整的开局和结算标记")
+    return lines
+
+
+def read_code(path):
+    codes = [s.strip() for s in path.read_text(encoding="utf-8-sig").splitlines()
+             if s.strip() and not s.lstrip().startswith("#")]
+    if len(codes) != 1:
+        raise ValueError("请只保存一副牌。支持一行套牌代码或带 # 注释的游戏导出文本")
+    return codes[0]
+
+
+def save_latest(logs_root, folder):
+    session = find_latest_session_dir(logs_root)
+    if not session or not (session / "Power.log").is_file():
+        raise ValueError("最新游戏会话未生成 Power.log。请确认完全重启过游戏并已正常结算")
+    lines = closed_game(session / "Power.log", None)
+    folder.mkdir(mode=0o700, exist_ok=True, parents=True)
+    dest = Path(tempfile.mkdtemp(prefix=session.name + "-", dir=folder))
+    with (dest / "Power.log").open("x", encoding="utf-8", newline="") as out:
+        out.writelines(line for _, line in lines)
+    return dest
+
+
+def snapshot(tracker, deck, choice_id):
+    local = tracker.local_player_id
+    if local not in (1, 2) or set(tracker.players) != {1, 2}:
+        return None, "不能确定座位"
+    for eid in tracker.players.values():
+        hero = tracker.entities.get(tracker.entities[eid].itag("HERO_ENTITY"))
+        if not hero or (hero.tag("CLASS") not in CLASS_ENUM_MAP
+                        and not hero.card_id.startswith(tuple(HERO_CLASS_PREFIX))):
+            return None, "职业缺失"
+    req = tracker.advisor_request()
+    if not req or ((choice_id is None) != (req["type"] == "advise")):
+        return None, "缺少稳定的操作前状态"
+    if choice_id is not None and tracker.advisor_choice_id(req) != choice_id:
+        return None, "选择编号不符"
+    if not deck:
+        return None, "未提供起始牌表"
+    if tracker._hero_class_of(local) != deck.hero_class:
+        return None, "职业与牌表不符"
+    for field in ("offered", "ownHand", "choiceOptions"):
+        if any(not tracker.entities[c["entityId"]].tag("COST") for c in req.get(field, ())):
+            return None, "卡牌费用未知"
+    if req["type"] == "mulligan":
+        if (Counter(x["cardId"] for x in req["offered"]) - deck.main
+                or any(tracker.entities[c["entityId"]].itag("CONTROLLER") != local for c in req["offered"])):
+            return None, "起手与牌表不符"
+    else:
+        if req["type"] == "advise" and tracker.pending_choice:
+            return None, "尚有待选项"
+        if req["type"] == "choose" and (req["choiceType"] != "GENERAL" or
+                len(req["choiceOptions"]) < 2 or any(not x["cardId"] for x in req["choiceOptions"])):
+            return None, "特殊或不完整选择"
+        if any(x["cardId"] in ("", "INVALID", "UNKNOWN") for x in req["ownHand"]):
+            return None, "己方手牌不完整"
+        if not req["ownHero"]["heroPowerId"] or not req["enemyHero"]["heroPowerId"]:
+            return None, "英雄技能缺失"
+        if tracker._available_mana(local) is None:
+            return None, "可用法力未知"
+        remaining = req["ownDeckRemaining"]
+        size = sum(e.tag("ZONE") == "DECK" and e.itag("CONTROLLER") == local
+                   for e in tracker.entities.values())
+        if len(remaining) != size or remaining.count("CS2_182") > deck.main["CS2_182"]:
+            return None, "余牌不符或疑似占位"
+        req["matchId"] = 0
+    return req, None
+
+
+def source_action(tracker, source):
+    entity = tracker.entities.get(source)
+    if (not entity or not entity.card_id or entity.itag("CONTROLLER") != tracker.local_player_id
+            or len(tracker.option_entries.get(("POWER", source), ())) != 1
+            or tracker.sub_options.get(source)):
+        return None
+    if entity.tag("ZONE") == "HAND":
+        if entity.itag("PREPARE") or entity.itag("TRADEABLE"):
+            return None
+        return "PLAY_CARD"
+    if entity.tag("ZONE") == "PLAY" and entity.card_id not in OLD_GOD_CARD_IDS:
+        return {"HERO": "HERO_ATTACK", "MINION": "MINION_ATTACK", "HERO_POWER": "HERO_POWER",
+                "LOCATION": "ACTIVATE_LOCATION"}.get(entity.tag("CARDTYPE"))
+    return None
+
+
+def actual(line, options, tracker):
+    fields = dict(re.findall(r"selected(Option|Target|SubOption|Position)=(-?\d+)", line))
+    if "Option" not in fields or "Target" not in fields:
+        return None
+    entry = options.get(int(fields["Option"]))
+    if not entry:
+        return None
+    kind, source, error = entry
+    target = int(fields["Target"])
+    if kind == "END_TURN" and not target and error in ("NONE", "INVALID"):
+        return dict(type="END_TURN", source=0, target=0)
+    action = source_action(tracker, source)
+    if kind != "POWER" or error != "NONE" or not action or int(fields.get("SubOption", -1)) != -1:
+        return None
+    if action in ("HERO_ATTACK", "MINION_ATTACK") and not target:
+        return None
+    if not tracker.allows_advice(dict(type=action, sourceEntityId=source, targetEntityId=target)):
+        return None
+    return dict(type=action, source=source, target=target, card=tracker.entities[source].card_id,
+                position=fields.get("Position"))
+
+
+def compare(tracker, req, played, reply):
+    if not reply.get("ok") or reply.get("type") != req["type"] or reply.get("planReused"):
+        return dict(status="顾问响应异常")
+    if reply.get("warnings"):
+        return dict(status="局面重建有警告")
+    if req["type"] == "mulligan":
+        keep = [c["EntityId"] for c in reply["keep"]]
+        replace = [c["EntityId"] for c in reply["replace"]]
+        if sorted((c["EntityId"], c["CardId"]) for c in reply["keep"] + reply["replace"]) != sorted(
+                (c["entityId"], c["cardId"]) for c in req["offered"]):
+            return dict(status="换牌选项不符")
+        return dict(status="换牌单列", keep=keep, replace=replace)
+    if req["type"] == "choose":
+        picks = [x for x in reply["options"] if x["recommended"]]
+        if len(picks) != 1 or not any(x["entityId"] == picks[0]["entityId"] and x["cardId"] == picks[0]["cardId"]
+                                      for x in req["choiceOptions"]):
+            return dict(status="选择不在选项中")
+        return dict(status="选择单列", card=picks[0]["cardId"], entity=picks[0]["entityId"])
+    if not reply.get("line"):
+        return dict(status="缺少首步")
+    step = reply["line"][0]
+    result = dict(step=step, ms=reply["elapsedMs"], visits=reply["nodes"])
+    if step["type"] == "END_TURN":
+        if (step.get("sourceEntityId") or step.get("targetEntityId") or
+                tracker.options.get(("END_TURN", 0), ("",))[0] not in ("NONE", "INVALID")):
+            return dict(result, status="未通过客户端选项核对")
+    else:
+        kind = source_action(tracker, step["sourceEntityId"])
+        if not kind or step.get("chooseOne", 0) > 0:
+            return dict(result, status="模型动作类型不明确")
+        if kind != step["type"]:
+            return dict(result, status="模型动作与来源不符")
+        if kind in ("HERO_ATTACK", "MINION_ATTACK") and not step.get("targetEntityId"):
+            return dict(result, status="未通过客户端选项核对")
+    if not tracker.allows_advice(step):
+        return dict(result, status="未通过客户端选项核对")
+    if not played:
+        return dict(result, status="真人动作不明确")
+    # 站位和分支的编码随客户端版本变化。只比较类型、实体和目标，不声称整步相同。
+    if (played["type"] == step["type"] == "PLAY_CARD" and played["source"] != step["sourceEntityId"]
+            and played["target"] == step["targetEntityId"]
+            and played["card"] == tracker.entities[step["sourceEntityId"]].card_id):
+        return dict(result, status="同名不同副本，单列")
+    same = played["type"] == step["type"] and (played["type"] == "END_TURN" or
+            (played["source"], played["target"]) == (step["sourceEntityId"], step["targetEntityId"]))
+    return dict(result, status="首选来源目标一致" if same else "首选来源目标分歧")
+
+
+def review(path, number, code="", answers=()):
+    lines = closed_game(path, number)
+    deck = decode_deck(code) if code else None
+    if deck and deck.format != 2:
+        raise ValueError("这轮只接受标准模式套牌")
+    tracker = PowerLogTracker("own", deck.main.elements() if deck else [], code)
+    options = {}
+    incomplete = False
+    requests, rows = [], []
+    for i, line in lines:
+        send = re.search(r"GameState\.SendOption\(\)\s*-\s*", line)
+        choice = re.search(r"GameState\.SendChoices\(\)\s*-\s*id=(\d+)\b", line)
+        if send or choice:
+            # 先冻结请求。发送内容、真人选项和后续结算都不能进入推理文件。
+            req, reason = snapshot(tracker, deck, int(choice[1]) if choice else None)
+            if send and (not options or tracker.options_id is None or incomplete):
+                req, reason = None, "缺少本次合法选项"
+            row = dict(line=i, turn=tracker.event_turn, kind="option" if send else "choice")
+            if req:
+                row["id"] = tracker.advisor_choice_id(req)
+                row["request"] = len(requests)
+                requests.append(json.dumps(req, separators=(",", ":")))
+                row["kind"] = req["type"]
+                row["actual"] = actual(line, options, tracker) if send else None
+                row["models"] = [compare(tracker, req, row["actual"], a[row["request"]]) for a in answers]
+            else:
+                row["skip"] = reason
+            rows.append(row)
+            options.clear()
+            incomplete = True
+        tracker.feed_line(line)
+        event = RE_OPTIONS.search(line)
+        if event:
+            body = event[1].strip()
+            if body.startswith("id="):
+                options.clear()
+                incomplete = not re.fullmatch(r"id=\d+", body)
+            opt = RE_OPTION.match(body)
+            if opt:
+                index = int(body.split()[1])
+                entry = tracker.option_entry
+                if index in options:
+                    incomplete = True
+                options[index] = (*entry, opt[3]) if entry and index not in options else None
+            elif body.startswith("option "):
+                incomplete = True
+            elif body.startswith("target "):
+                target = RE_OPTION_TARGET.match(body)
+                if not target or (target[2] == "NONE" and not tracker._resolve_entity_ref(target[1])):
+                    incomplete = True
+    if tracker.in_game or any(len(a) != len(requests) for a in answers):
+        raise ValueError("结算或回包数量不符")
+    return requests, rows
+
+
+def load_answers(data, requests):
+    if data["requests"] != requests or data["search"] != SEARCH or set(data["runs"]) != set(MODELS):
+        raise ValueError("响应对应的请求、参数或模型不符")
+    pool = list(json.loads(POOL.read_text(encoding="utf-8")))
+    for model, run in data["runs"].items():
+        info = run["ready"]
+        expected = dict(status="ready", model=model, backend="autostone", eotEval="neural", rolloutK=16, decks=pool)
+        if any(info.get(k) != v for k, v in expected.items()):
+            raise ValueError("顾问配置不符")
+        if len(run["answers"]) != len(requests):
+            raise ValueError("回包数量不符")
+        for raw, reply in zip(requests, run["answers"]):
+            kind = json.loads(raw)["type"]
+            if reply.get("ok") and (reply.get("type") != kind or
+                                   (kind != "mulligan" and reply.get("model") != model)):
+                raise ValueError("返回类型或模型不符")
+    return {model: run["answers"] for model, run in data["runs"].items()}
+
+
+def render(rows, requests, order):
+    names = json.loads((POOL.parents[1] / "client/card_names_zh.json").read_text(encoding="utf-8"))
+    shown, used = [], {}
+    for row in rows:
+        if "skip" in row:
+            shown.append(row)
+            continue
+        req = json.loads(requests[row["request"]])
+        state = {k: req[k] for k in ("ownHero", "enemyHero", "ownBoard", "enemyBoard", "ownHand",
+                                    "offered", "choiceOptions", "enemyHandCount", "opponentClass") if k in req}
+        for group in state.values():
+            for item in group if isinstance(group, list) else [group]:
+                if isinstance(item, dict):
+                    for key in ("cardId", "heroPowerId"):
+                        cid = item.get(key)
+                        if cid and cid in names:
+                            used[cid] = names[cid]
+        shown.append(dict(row, state=state))
+    data = dict(rows=shown, names=used, order=[MODELS[m] for m in order])
+    payload = json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
+    return Path(__file__).with_suffix(".html").read_text(encoding="utf-8").replace("/*DATA*/null", payload)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("log", type=Path)
+    parser.add_argument("--game", required=True, type=int, help="从 1 起，按 CREATE_GAME 顺序")
+    parser.add_argument("--deck", type=Path, help="含一副本人套牌代码的文本，省略时只核查日志")
+    parser.add_argument("--out", type=Path, help="新建私有目录，保存请求与单独的人类操作记录")
+    parser.add_argument("--answers", type=Path, help="由 postgame_infer.py 生成的双模型结果")
+    args = parser.parse_args()
+    if bool(args.out) != bool(args.deck) or (args.answers and not args.out):
+        parser.error("导出或复核需要同时指定 --deck 和 --out")
+    code = read_code(args.deck) if args.deck else ""
+    requests, rows = review(args.log, args.game, code)
+    print(json.dumps(dict(sends=len(rows), requests=len(requests),
+                          counts=Counter(row.get("skip", row["kind"]) for row in rows)), ensure_ascii=False))
+    if not args.out:
+        return
+    batch = "".join(r + "\n" for r in requests)
+    req_file = args.out / "requests.jsonl"
+    if not requests:
+        raise ValueError("没有可用的操作前状态")
+    if args.answers:
+        if req_file.read_text(encoding="utf-8") != batch:
+            raise ValueError("待核对的请求与本次对局不一致")
+        if json.loads((args.out / "observed.json").read_text(encoding="utf-8")) != rows:
+            raise ValueError("本人的原始操作记录已改变")
+        answers = load_answers(json.loads(args.answers.read_text(encoding="utf-8")), requests)
+        order = list(answers)
+        secrets.SystemRandom().shuffle(order)
+        verified, rows = review(args.log, args.game, code, [answers[m] for m in order])
+        if verified != requests:
+            raise ValueError("复盘时请求发生变化")
+        with (args.out / "review.html").open("x", encoding="utf-8") as f:
+            f.write(render(rows, requests, order))
+        rows = dict(order=order, rows=rows)
+        name = "review.json"
+    else:
+        args.out.mkdir(mode=0o700)
+        with req_file.open("x", encoding="utf-8") as f:
+            f.write(batch)
+        name = "observed.json"
+    with (args.out / name).open("x", encoding="utf-8") as f:
+        json.dump(rows, f, ensure_ascii=False, indent=2)
+
+
+if __name__ == "__main__":
+    main()

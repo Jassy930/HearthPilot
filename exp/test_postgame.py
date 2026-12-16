@@ -1,0 +1,214 @@
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from postgame import MODELS, POOL, SEARCH, closed_game, load_answers, main, read_code, render, review, save_latest
+
+
+def fixture():
+    def power(*items):
+        return ["GameState.DebugPrintPower() - " + body for body in items]
+
+    lines = power("CREATE_GAME", "GameEntity EntityID=1", "tag=TURN value=5", "tag=STEP value=MAIN_ACTION",
+                  "Player EntityID=2 PlayerID=1 GameAccountId=[hi=42 lo=55]",
+                  "tag=HERO_ENTITY value=20", "tag=CURRENT_PLAYER value=1", "tag=RESOURCES value=3",
+                  "tag=FIRST_PLAYER value=1", "Player EntityID=3 PlayerID=2 GameAccountId=[hi=3 lo=5]",
+                  "tag=HERO_ENTITY value=21")
+    lines += ["GameState.DebugPrintGame() - PlayerID=1, PlayerName=Fixture#1234"]
+    for eid, cid, kind, seat in ((20, "HERO_01", "HERO", 1), (21, "HERO_08", "HERO", 2),
+                                 (22, "CS2_102", "HERO_POWER", 1), (23, "CS2_034", "HERO_POWER", 2)):
+        lines += power(f"FULL_ENTITY - Creating ID={eid} CardID={cid}", "tag=ZONE value=PLAY",
+                       f"tag=CONTROLLER value={seat}", f"tag=CARDTYPE value={kind}",
+                       "tag=HEALTH value=30" if kind == "HERO" else "tag=COST value=2")
+    for eid in (31, 32):
+        lines += power(f"FULL_ENTITY - Creating ID={eid} CardID=CORE_EX1_606", "tag=ZONE value=HAND",
+                       "tag=CONTROLLER value=1", "tag=CARDTYPE value=SPELL",
+                       f"tag=ZONE_POSITION value={eid - 30}", "tag=COST value=2")
+    for eid in range(40, 68):
+        lines += power(f"FULL_ENTITY - Creating ID={eid} CardID=", "tag=CONTROLLER value=1", "tag=ZONE value=DECK")
+    lines += power("FULL_ENTITY - Creating ID=99 CardID=", "tag=ZONE value=HAND", "tag=CONTROLLER value=2",
+                   "tag=ZONE_POSITION value=1")
+    for option in ("id=16", "option 0 type=END_TURN mainEntity= error=INVALID errorParam=",
+                   "option 1 type=POWER mainEntity=[id=22] error=NONE errorParam=",
+                   "option 2 type=POWER mainEntity=[id=31] error=NONE errorParam=",
+                   "option 3 type=POWER mainEntity=[id=32] error=NONE errorParam="):
+        lines.append("GameState.DebugPrintOptions() - " + option)
+    lines.append("GameState.SendOption() - selectedOption=3 selectedSubOption=-1 selectedTarget=0 selectedPosition=0")
+    lines += power("SHOW_ENTITY - Updating Entity=99 CardID=FUTURE", "TAG_CHANGE Entity=2 tag=PLAYSTATE value=WON",
+                   "TAG_CHANGE Entity=GameEntity tag=STATE value=COMPLETE")
+    return "\n".join(lines) + "\n"
+
+
+def code():
+    return json.loads(Path(__file__).with_name("standard-decks-v3722.json").read_text(encoding="utf-8"))["防战"]
+
+
+def choices():
+    text = fixture()
+    pre = "GameState.DebugPrintPower() - "
+    offer = "GameState.DebugPrintEntityChoices() - "
+    start = text.index("GameState.DebugPrintOptions")
+    end = text.index("GameState.DebugPrintPower() - SHOW_ENTITY")
+    mull = [pre + "SHOW_ENTITY - Updating Entity=40 CardID=DINO_401", pre + "tag=ZONE value=HAND",
+            pre + "tag=ZONE_POSITION value=3", pre + "tag=COST value=8",
+            pre + "TAG_CHANGE Entity=GameEntity tag=STEP value=BEGIN_MULLIGAN",
+            pre + "TAG_CHANGE Entity=2 tag=MULLIGAN_STATE value=INPUT",
+            offer + "id=1 Player=Fixture#1234 ChoiceType=MULLIGAN CountMin=0 CountMax=3",
+            offer + "Entities[0]=[id=31 cardId=CORE_EX1_606 player=1]",
+            offer + "Entities[1]=[id=32 cardId=CORE_EX1_606 player=1]",
+            offer + "Entities[2]=[id=40 cardId=DINO_401 player=1]",
+            "GameState.SendChoices() - id=1",
+            pre + "TAG_CHANGE Entity=2 tag=MULLIGAN_STATE value=DONE",
+            pre + "TAG_CHANGE Entity=40 tag=ZONE value=DECK",
+            pre + "TAG_CHANGE Entity=GameEntity tag=STEP value=MAIN_ACTION"]
+    discover = [pre + "TAG_CHANGE Entity=32 tag=ZONE value=GRAVEYARD",
+                pre + "TAG_CHANGE Entity=2 tag=RESOURCES_USED value=2",
+                pre + "FULL_ENTITY - Creating ID=72 CardID=CORE_EX1_606", pre + "tag=COST value=2",
+                pre + "FULL_ENTITY - Creating ID=73 CardID=CORE_EX1_391", pre + "tag=COST value=1",
+                pre + "FULL_ENTITY - Creating ID=74 CardID=CATA_581", pre + "tag=COST value=5",
+                offer + "id=43 Player=Fixture#1234 ChoiceType=GENERAL CountMin=1 CountMax=1",
+                offer + "Source=[id=71 cardId=EDR_856 player=1]",
+                offer + "Entities[0]=[id=72 cardId=CORE_EX1_606 player=1]",
+                offer + "Entities[1]=[id=73 cardId=CORE_EX1_391 player=1]",
+                offer + "Entities[2]=[id=74 cardId=CATA_581 player=1]",
+                "GameState.SendChoices() - id=43"]
+    return text[:start] + "\n".join(mull) + "\n" + text[start:end] + "\n".join(discover) + "\n" + text[end:]
+
+
+class PostgameTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.log = Path(tmp.name) / "Power.log"
+        self.log.write_text(fixture(), encoding="utf-8")
+
+    def test_rejects_partial_and_does_not_stitch_across_game_boundaries(self):
+        self.log.write_text(fixture().split("SHOW_ENTITY")[0] + "\n" + fixture(), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            closed_game(self.log, 1)
+        self.assertEqual(len(review(self.log, 2, code())[0]), 1)
+        with self.assertRaises(ValueError):
+            closed_game(self.log, 3)
+
+    def test_saves_only_the_last_complete_game_of_the_latest_session(self):
+        old, new = (self.log.parent / f"Hearthstone_{n}" for n in (1, 2))
+        folder = self.log.parent / "out"
+        old.mkdir()
+        new.mkdir()
+        (old / "Power.log").write_text(fixture())
+        with self.assertRaises(ValueError):
+            save_latest(self.log.parent, folder)
+        power = new / "Power.log"
+        power.write_text(fixture() + fixture().split("SHOW_ENTITY")[0])
+        with self.assertRaises(ValueError):
+            save_latest(self.log.parent, folder)
+        self.assertFalse(folder.exists())
+        power.write_text(fixture().replace("Fixture#", "Earlier#") + fixture() + "extra\n")
+        dest = save_latest(self.log.parent, folder)
+        self.assertEqual((dest / "Power.log").read_text(), fixture())
+        self.assertEqual(dest.stat().st_mode & 0o777, 0o700)
+        note = folder / "deck.txt"
+        note.write_text("### demo\n\n" + code() + "\n# end\n")
+        self.assertEqual(read_code(note), code())
+        note.write_text(code() + "\n" + code())
+        with self.assertRaises(ValueError):
+            read_code(note)
+
+    def test_only_prefix_and_no_player_names_or_private_cards(self):
+        original, rows = review(self.log, 1, code())
+        self.assertEqual(len(original), 1)
+        self.assertEqual(rows[0]["actual"]["source"], 32)
+        for text in ("Fixture#", "FUTURE", "GameAccountId", "selectedOption", "PLAYSTATE", "enemyHandIds"):
+            self.assertNotIn(text, original[0])
+        self.assertEqual(json.loads(original[0])["enemyHandCount"], 1)
+        changed = fixture().replace("FUTURE", "OTHER").replace("WON", "LOST").replace(
+            "selectedOption=3", "selectedOption=2").replace("ID=99 CardID=", "ID=99 CardID=PRIVATE")
+        self.log.write_text(changed, encoding="utf-8")
+        requests, rows = review(self.log, 1, code())
+        self.assertEqual(requests, original)
+        self.assertEqual(rows[0]["actual"]["source"], 31)
+
+    def test_no_default_deck_or_silent_placeholders(self):
+        self.assertEqual(review(self.log, 1)[0], [])
+        self.log.write_text(fixture().replace("ID=32 CardID=CORE_EX1_606", "ID=32 CardID=UNKNOWN"))
+        self.assertEqual(review(self.log, 1, code())[0], [])
+
+    def test_distinguishes_free_cards_from_absent_cost(self):
+        self.log.write_text(fixture().replace("tag=COST value=2", "tag=COST value=0"))
+        self.assertEqual(len(review(self.log, 1, code())[0]), 1)
+        self.log.write_text(fixture().replace("tag=COST value=2", ""))
+        self.assertEqual(review(self.log, 1, code())[1][0]["skip"], "卡牌费用未知")
+
+    def test_compare_sources_and_reject_wrong_types(self):
+        def reply(kind, source):
+            return [dict(ok=True, type="advise", nodes=16, elapsedMs=4, planReused=False,
+                         line=[dict(type=kind, sourceEntityId=source, targetEntityId=0)])]
+
+        replies = [reply("PLAY_CARD", 32), reply("PLAY_CARD", 31), reply("HERO_POWER", 32)]
+        _, rows = review(self.log, 1, code(), replies)
+        self.assertEqual([m["status"] for m in rows[0]["models"]],
+                         ["首选来源目标一致", "同名不同副本，单列", "模型动作与来源不符"])
+
+    def test_requires_fresh_options_and_valid_targets(self):
+        send = next(line for line in fixture().splitlines() if "SendOption" in line)
+        self.log.write_text(fixture().replace(send, send + "\n" + send))
+        requests, rows = review(self.log, 1, code())
+        self.assertEqual((len(requests), len(rows)), (1, 2))
+        self.assertIn("skip", rows[1])
+        for bad in ("GameState.DebugPrintOptions() - option 3 type=POWER mainEntity=[id=31] error=NONE",
+                    "GameState.DebugPrintOptions() - target 1 entity=[id=42]",
+                    "GameState.DebugPrintOptions() - target 1 entity=UNKNOWN error=NONE",
+                    "GameState.DebugPrintPower() - TAG_CHANGE Entity=GameEntity tag=TURN value=6"):
+            self.log.write_text(fixture().replace(send, bad + "\n" + send))
+            self.assertFalse(review(self.log, 1, code())[0])
+        self.log.write_text(fixture().replace("selectedTarget=0", "selectedTarget=99"))
+        reply = dict(ok=True, type="advise", nodes=16, elapsedMs=5,
+                     line=[dict(type="PLAY_CARD", sourceEntityId=32, targetEntityId=99)])
+        _, rows = review(self.log, 1, code(), [[reply]])
+        self.assertIsNone(rows[0]["actual"])
+        self.assertEqual(rows[0]["models"][0]["status"], "未通过客户端选项核对")
+
+    def test_real_action_edits_do_not_silently_relabel_a_frozen_request(self):
+        deck = self.log.with_name("own.txt")
+        deck.write_text(code())
+        argv = ["postgame", str(self.log), "--game", "1", "--deck", str(deck),
+                "--out", str(self.log.parent / "first")]
+        with patch("sys.argv", argv):
+            main()
+        self.log.write_text(fixture().replace("selectedOption=3", "selectedOption=2"))
+        with patch("sys.argv", argv + ["--answers", "not-read.json"]):
+            with self.assertRaisesRegex(ValueError, "原始操作记录已改变"):
+                main()
+
+    def test_mulligan_and_discover_use_only_matching_choice_ids(self):
+        self.log.write_text(choices())
+        requests, rows = review(self.log, 1, code())
+        self.assertEqual([json.loads(q)["type"] for q in requests], ["mulligan", "advise", "choose"])
+        self.assertEqual([r["id"] for r in rows], [1, 16, 43])
+        for raw in requests:
+            self.assertNotIn("Fixture#", raw)
+        self.log.write_text(choices().replace("SendChoices() - id=43", "SendChoices() - id=42"))
+        self.assertEqual(review(self.log, 1, code())[1][-1]["skip"], "选择编号不符")
+
+    def test_checks_requests_and_models_before_revealing_results(self):
+        requests = review(self.log, 1, code())[0]
+        runs = {}
+        for m in MODELS:
+            ready = dict(status="ready", model=m, backend="autostone", eotEval="neural", rolloutK=16,
+                         decks=list(json.loads(POOL.read_text(encoding="utf-8"))))
+            runs[m] = dict(ready=ready, answers=[dict(ok=True, type="advise", model=m, elapsedMs=1, nodes=16,
+                                                     line=[dict(type="END_TURN", sourceEntityId=0, targetEntityId=0)])])
+        data = dict(requests=requests, search=SEARCH, runs=runs)
+        answers = load_answers(data, requests)
+        _, rows = review(self.log, 1, code(), list(answers.values()))
+        page = render(rows, requests, list(answers))
+        for private in (code(), "Fixture#", "deckCode", "historyEvents", "/*DATA*/null"):
+            self.assertNotIn(private, page)
+        self.assertIn("首选来源目标分歧", page)
+        with self.assertRaises(ValueError):
+            load_answers(data, [requests[0].replace('"turn":5', '"turn":6')])
+        runs["exflat"]["answers"][0]["model"] = "r12a"
+        with self.assertRaises(ValueError):
+            load_answers(data, requests)
