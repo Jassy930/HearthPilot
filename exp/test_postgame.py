@@ -199,6 +199,10 @@ class PostgameTest(unittest.TestCase):
         text = choices()
         for bad in (text.replace("tag=ZONE_POSITION value=3", "tag=ZONE_POSITION value=2"),
                     text.replace("tag=FIRST_PLAYER value=1", "tag=FIRST_PLAYER value=0"),
+                    text.replace("id=32 cardId=CORE_EX1_606 player=1", "id=32 cardId=CORE_EX1_606 player=2"),
+                    text.replace("id=1 Player=Fixture#1234", "id=1 Player=Other").replace(
+                        "GameState.DebugPrintGame()", "GameState.DebugPrintGame() - PlayerID=2, PlayerName=Other\n"
+                        "GameState.DebugPrintGame()"),
                     text.replace("Entities[1]=[id=32", "Entities[1]=[id=31")):
             self.log.write_text(bad)
             self.assertIn("skip", review(self.log, 1, code())[1][0])
@@ -208,6 +212,18 @@ class PostgameTest(unittest.TestCase):
                                 "GameState.DebugPrintPower() - TAG_CHANGE Entity=" + change
                                 + "\nGameState.DebugPrintOptions() - id=16"))
             self.assertEqual(review(self.log, 1, code())[0], [])
+
+    def test_first_seat_must_be_known_and_consistent(self):
+        text = fixture().replace("tag=FIRST_PLAYER value=1", "")
+        self.log.write_text(text)
+        self.assertEqual(review(self.log, 1, code())[0], [])
+        other = "tag=HERO_ENTITY value=21"
+        for marker in ("0", "1"):
+            tag = other + "\nGameState.DebugPrintPower() - tag=FIRST_PLAYER value=" + marker
+            self.log.write_text(text.replace(other, tag))
+            self.assertEqual(json.loads(review(self.log, 1, code())[0][0])["weWentFirst"], marker == "0")
+        self.log.write_text(fixture().replace(other, tag))
+        self.assertEqual(review(self.log, 1, code())[0], [])
 
     def test_distinguishes_free_cards_from_absent_cost(self):
         self.log.write_text(fixture().replace("tag=COST value=2", "tag=COST value=0"))
@@ -243,6 +259,12 @@ class PostgameTest(unittest.TestCase):
         _, rows = review(self.log, 1, code(), [[reply]])
         self.assertIsNone(rows[0]["actual"])
         self.assertEqual(rows[0]["models"][0]["status"], "未通过客户端选项核对")
+
+    def test_unmapped_target_cannot_pass_as_targetless(self):
+        answer = dict(ok=True, type="advise", nodes=16, elapsedMs=5,
+                      line=[dict(type="PLAY_CARD", sourceEntityId=32, target="CS2_106", targetEntityId=0)])
+        _, rows = review(self.log, 1, code(), [[answer]])
+        self.assertEqual(rows[0]["models"][0]["status"], "目标无法映射")
 
     def test_real_action_edits_do_not_silently_relabel_a_frozen_request(self):
         deck = self.log.with_name("own.txt")
@@ -290,6 +312,25 @@ class PostgameTest(unittest.TestCase):
             answers = [dict(ok=False), dict(ok=False), dict(ok=True, type="choose", options=subset)]
             _, rows = review(self.log, 1, code(), [answers])
             self.assertEqual(rows[-1]["models"][0]["status"] == "选择单列", valid)
+
+    def test_discover_never_recovers_hidden_card_from_entity_cache(self):
+        src = "GameState.DebugPrintEntityChoices() - Source="
+        line = "Entities[2]=[id=74 cardId=CATA_581 player=1]"
+        text = choices().replace(src, "GameState.DebugPrintPower() - TAG_CHANGE Entity=99 tag=COST value=4\n" + src)
+        for private in ("CS2_029", "CS2_024", ""):
+            base = text.replace("ID=99 CardID=", "ID=99 CardID=" + private)
+            for ref in ("id=99 zone=HAND cardId= player=2", "id=99", "id=99 zone=DECK cardId= player=1",
+                        "id=99 zone=HAND cardId=CS2_029 player=2"):
+                self.log.write_text(base.replace(line, "Entities[2]=[" + ref + "]"))
+                requests, rows = review(self.log, 1, code())
+                self.assertEqual(len(requests), 2)
+                self.assertIn("skip", rows[-1])
+            self.log.write_text(base.replace(line, "Entities[2]=[id=74 zone=GRAVEYARD cardId=CATA_581 player=2]"))
+            req = json.loads(review(self.log, 1, code())[0][2])
+            self.assertEqual(req["choiceOptions"][2]["cardId"], "CATA_581")
+        self.log.write_text(text.replace(line, "Entities[2]=[id=31 zone=HAND cardId= player=1]"))
+        req = json.loads(review(self.log, 1, code())[0][2])
+        self.assertEqual(req["choiceOptions"][2]["cardId"], "CORE_EX1_606")
 
     def test_mulligan_and_discover_use_only_matching_choice_ids(self):
         self.log.write_text(choices())

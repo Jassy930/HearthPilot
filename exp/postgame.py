@@ -104,6 +104,12 @@ def snapshot(tracker, deck, choice_id):
         return None, "未提供起始牌表"
     if tracker._hero_class_of(local) != deck.hero_class:
         return None, "职业与牌表不符"
+    first = tracker.entities[tracker.players[local]].tag("FIRST_PLAYER")
+    other_first = tracker.entities[tracker.players[3 - local]].tag("FIRST_PLAYER")
+    if other_first in ("0", "1"):
+        if first == other_first:
+            return None, "先后手冲突"
+        first = "0" if other_first == "1" else "1"
     if tracker.mulligan_offer:
         # 洗回牌库后只核对余牌张数会漏掉同职业的错误牌码。
         offered = tracker.mulligan_offer[1]["offered"]
@@ -114,7 +120,6 @@ def snapshot(tracker, deck, choice_id):
             return None, "卡牌费用未知"
     if req["type"] == "mulligan":
         hand = [tracker.entities[c["entityId"]] for c in req["offered"]]
-        first = tracker.entities[tracker.players[local]].tag("FIRST_PLAYER")
         if (len({c.id for c in hand}) != len(hand)
                 or sorted(c.itag("ZONE_POSITION") for c in hand) != list(range(1, len(hand) + 1))
                 or any(c.itag("CONTROLLER") != local or c.tag("ZONE") != "HAND" or c.card_id != row["cardId"]
@@ -122,6 +127,9 @@ def snapshot(tracker, deck, choice_id):
                 or (first in ("0", "1") and (first == "1") == req["hasCoin"])):
             return None, "换牌座位、手牌或先后手不符"
     else:
+        if first not in ("0", "1"):
+            return None, "先后手未知"
+        req["weWentFirst"] = first == "1"
         if tracker.entities[tracker.players[3 - local]].itag("CURRENT_PLAYER") == 1:
             return None, "双方同时标记为当前玩家"
         if req["type"] == "advise" and tracker.pending_choice:
@@ -212,6 +220,8 @@ def compare(tracker, req, played, reply):
         return dict(status="缺少首步")
     step = reply["line"][0]
     result = dict(step=step, ms=reply["elapsedMs"], visits=reply["nodes"])
+    if step.get("target") and not step.get("targetEntityId"):
+        return dict(result, status="目标无法映射")
     if step["type"] == "END_TURN":
         if (step.get("sourceEntityId") or step.get("targetEntityId") or
                 tracker.options.get(("END_TURN", 0), ("",))[0] not in ("NONE", "INVALID")):

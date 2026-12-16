@@ -1143,19 +1143,24 @@ class PowerLogTracker:
             return None
         eid = int(entity_id.group(1))
         card = RE_CHOICE_CARD.search(ref)
-        cid = normalize_card_id(card.group(1) if card else self._get_entity(eid).card_id)
-        if cid:
-            self._get_entity(eid).card_id = cid
-        if self.pending_choice["type"] == "MULLIGAN":
-            choice = self.pending_choice
-            player = re.search(r"\bplayer=(\d+)\b", ref)
-            choice_pid = int(player.group(1)) if player else self.player_names.get(choice["player"])
-            if choice_pid is None:
-                choice_pid = self._get_entity(eid).itag("CONTROLLER")
+        entity = self._get_entity(eid)
+        choice = self.pending_choice
+        fields = dict(RE_BLOCK_REF_FIELD.findall(ref))
+        owner = _to_int(fields.get("player"), entity.itag("CONTROLLER"))
+        chooser = self.player_names.get(choice["player"])
+        cid = normalize_card_id(card.group(1) if card else entity.card_id)
+        if choice["type"] == "MULLIGAN":
+            seats = {s for s in (chooser, owner, entity.itag("CONTROLLER"), self.local_player_id) if s}
+            if len(seats) != 1 or int(me.group(1)) != len(choice["entities"]):
+                choice["discover_layout"] = False
+            if not choice["discover_layout"]:
+                return None
+            if cid:
+                entity.card_id = cid
             choice["entities"].append((eid, cid))
             self._infer_local_player()
             count_max = choice["count_max"]
-            if len(choice["entities"]) != count_max or choice_pid != self.local_player_id or not choice_pid:
+            if len(choice["entities"]) != count_max or self.local_player_id not in seats:
                 return None
             offered = [
                 {"entityId": i, "cardId": c, "cost": self._get_entity(i).itag("COST")}
@@ -1169,26 +1174,31 @@ class PowerLogTracker:
                 if len(offered) == (4 if has_coin else 3):
                     self.mulligan_offer = (choice["id"], request)
                 return ("mulligan", request)
-        elif self.pending_choice["type"] == "GENERAL":
-            choice_pid = self.player_names.get(self.pending_choice["player"])
-            if choice_pid is None:
-                player = re.search(r"\bplayer=(\d+)\b", ref)
-                choice_pid = int(player.group(1)) if player else self._get_entity(eid).itag("CONTROLLER")
-            if (choice_pid != self.local_player_id or cid in ("", "UNKNOWN", "INVALID", "UNKNOWN_SECRET")
-                    or any(i == eid for i, _ in self.pending_choice["entities"])):
-                self.pending_choice["discover_layout"] = False
+        elif choice["type"] == "GENERAL":
+            # 选择人不一定是牌主。缺少当次亮牌时，只能从本人手牌或公开区补卡号。
+            zone = fields.get("zone", entity.tag("ZONE"))
+            own = owner == entity.itag("CONTROLLER", owner) == self.local_player_id
+            visible = zone == entity.tag("ZONE") and (zone == "GRAVEYARD" or (zone == "HAND" and own))
+            # 本次即使给出牌号，也不能拿对方暗区的旧费用和属性填充候选。
+            private = not own and (zone in ("HAND", "DECK", "SECRET")
+                                   or entity.tag("ZONE") in ("HAND", "DECK", "SECRET"))
+            if ((chooser or owner) != self.local_player_id or cid in ("", "UNKNOWN", "INVALID", "UNKNOWN_SECRET")
+                    or private or (not card and not visible)
+                    or any(i == eid for i, _ in choice["entities"])):
+                choice["discover_layout"] = False
             else:
                 # Discover popups can offer cards from SETASIDE, DECK (e.g. Xavius/Dredge), HAND, or GRAVEYARD;
                 # Rewind tokens use buttons, not the Discover card layout.
-                if (cid in ("TIME_000ta", "TIME_000tb") or re.search(r"\bzone=PLAY\b", ref)
-                        or int(me.group(1)) != len(self.pending_choice["entities"])):
-                    self.pending_choice["discover_layout"] = False
-                self.pending_choice["entities"].append((eid, cid))
+                if (cid in ("TIME_000ta", "TIME_000tb") or zone == "PLAY"
+                        or int(me.group(1)) != len(choice["entities"])):
+                    choice["discover_layout"] = False
+                choice["entities"].append((eid, cid))
                 return ("choice_update", None)
-        elif self.pending_choice["type"] == "TARGET":
-            choice_pid = self.player_names.get(self.pending_choice["player"])
-            if choice_pid == self.local_player_id and all(i != eid for i, _ in self.pending_choice["entities"]):
-                self.pending_choice["entities"].append((eid, cid))
+        elif choice["type"] == "TARGET":
+            if chooser == self.local_player_id and all(i != eid for i, _ in choice["entities"]):
+                if cid:
+                    entity.card_id = cid
+                choice["entities"].append((eid, cid))
                 return ("choice_update", None)
         return None
 
