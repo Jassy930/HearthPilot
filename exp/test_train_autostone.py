@@ -754,6 +754,30 @@ class VocabExpansionTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "collector checkpoints must share their vocabulary"):
                     trainer.train_exit_offline(args)
 
+    def test_zero_visits_never_become_winner_imitation_in_exit(self):
+        model = self.model()
+        games = []
+        for visits in ([0, 0], [2, 1], None):
+            for winner in (1, 2):
+                game = dict(DeltaFineTuningTest.game(len(games) + 1, trajectory=True), Seat=1, Winner=winner)
+                step = game["Steps"][0]
+                step["OldLogProb"] = -0.7
+                if visits is not None:
+                    step.update(SearchVisits=visits, SearchQ=[0.2, 0.5], RootValueLogit=0.)
+                games.append(game)
+        with tempfile.TemporaryDirectory() as out:
+            for mode, group, expected in (("exit", games[:2], (0, 0)), ("exit", games, (3, 2)),
+                                          ("grpo", games, (6, 0))):
+                argv = ["train_autostone.py", mode, "--init", "init.pt", "--out", out, "--device", "cpu",
+                        "--no-bf16", "--no-omniscient-critic", "--update-epochs", "1"]
+                with patch.object(sys, "argv", argv), patch.object(trainer, "train_online") as train:
+                    trainer.main()
+                [metrics] = trainer.online_update(model, model, model, torch.optim.SGD(model.parameters(), lr=0),
+                                                  group, self.vocab, train.call_args.args[0], [0.] * len(group),
+                                                  0., 0., None)
+                self.assertEqual((metrics["policy_steps"], metrics["search_policy_steps"]), expected)
+                self.assertGreater(metrics["vf_loss"], 0)
+
     def test_offline_exit_resume_keeps_batches_optimizer_and_validation(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

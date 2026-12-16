@@ -2424,6 +2424,9 @@ def online_update(model, anchor, rollout_policy, optimizer, group, vocab, args, 
     searched = []
     for output_idx, (row, has_search_q) in enumerate(zip(targets["policy_rows"].tolist(), search_flags)):
         game, step = policy_proposals[row]
+        # 零访问根只有回退动作。AWR 只用于没有搜索记录的旧轨迹。
+        if is_exit and not has_search_q and (step.get("SearchVisits") is not None or step.get("SearchQ") is not None):
+            continue
         if has_search_q or (step.get("OldLogProb") is not None and (not is_exit or game["Winner"] == step["Seat"])):
             eligible.append(output_idx)
             searched.append(has_search_q)
