@@ -16,7 +16,7 @@ header{margin-bottom:20px}small,footer,.note{font-size:14px;color:var(--sub)}
 button,select{font:inherit;cursor:pointer;color:inherit;min-height:44px;padding:5px 14px;border-radius:10px;
   border:1px solid var(--rule);background:var(--surface);max-width:100%}
 button:disabled{opacity:.45;cursor:default}button:not(:disabled):hover,select:hover{border-color:var(--ink)}
-button#play{background:var(--ink);color:var(--paper)}nav{justify-content:center;gap:7px}
+button#play,button[aria-pressed=true]{background:var(--ink);color:var(--paper)}nav{justify-content:center;gap:7px}
 input{display:block;width:100%;margin:10px 0;min-height:28px;accent-color:var(--a);cursor:pointer}
 article{margin-top:16px;padding:clamp(14px,3vw,25px);background:var(--surface);border-radius:16px;overflow-wrap:anywhere}
 .versus{display:grid;grid-template-columns:repeat(2,1fr);gap:20px}
@@ -46,7 +46,9 @@ footer{margin:18px 0}#at{font-weight:600}
   <div class="row"><label id="at" for="seek"></label><span id="active"></span></div>
   <input type="range" id="seek" min="0" value="0">
   <nav aria-label="控制回放"><button id="prev">上一回合</button><button id="play">播放</button><button id="next">下一回合</button>
+    <button id="steps" aria-pressed="false">逐步看</button><button id="reveal" hidden>下一步</button>
     <button id="split" hidden>首个行动分歧</button></nav>
+  <p id="progress" class="note" role="status" hidden></p>
   <div id="frames">
   <article>
     <p id="caption" class="caption" hidden></p>
@@ -101,7 +103,7 @@ if(data.comparison){
   $("frames").append(second)
   $("split").hidden=false
 }
-let timer,games,segmented
+let timer,games,segmented,shown=Infinity
 function frame(run,index,i){
   const part=id=>$(index?"other-"+id:id)
   const g=games[index], pos=Math.min(i,g.turns.length-1), t=g.turns[pos]
@@ -116,9 +118,10 @@ function frame(run,index,i){
     return
   }
   article.style.setProperty("--acting",t.actor?"var(--b)":"var(--a)")
+  const actions=t.actions.slice(0,pos<i?Infinity:shown), more=actions.length<t.actions.length
   caption.style.color=t.rewinder===undefined?"":t.rewinder?"var(--b)":"var(--a)"
   caption.hidden=series.length===1&&!segmented
-  const label=t.rewinder!==undefined?run.models[t.rewinder]+" 选择重来":
+  const label=t.rewinder!==undefined&&!more?run.models[t.rewinder]+" 选择重来":
     g.turns[pos-1]?.rewinder!==undefined?"重来后，"+run.models[t.actor]+" 继续行动":run.models[t.actor]+" 行动"
   caption.textContent="第 "+t.turn+" 回合　·　"+(pos<i?"本局已结束":label)
   part("versus").replaceChildren(...run.models.map((name,j)=>{
@@ -134,10 +137,10 @@ function frame(run,index,i){
   part("focus").textContent=run.models[t.actor]+(t.rewinder!==undefined?" · 回合方手牌":" · 手牌")
   part("mana").textContent="可用法力 "+t.mana
   part("hand").replaceChildren(...t.hand.map(c=>element("span",piece(c))))
-  part("budget").hidden=!t.clock
+  part("budget").hidden=!t.clock||!actions.length
   if(t.clock)part("budget").textContent=(g.budget?"按每回合 "+g.budget+" 毫秒调度":"固定搜索")+
-    "　·　本段决策合计 "+t.clock.reduce((n,c)=>n+c.ms,0).toFixed(1)+" 毫秒"
-  part("moves").replaceChildren(...t.actions.map((a,j)=>{
+    (more?"　·　已显示决策合计 ":"　·　本段决策合计 ")+t.clock.slice(0,actions.length).reduce((n,c)=>n+c.ms,0).toFixed(1)+" 毫秒"
+  part("moves").replaceChildren(...actions.map((a,j)=>{
     const label=t.rewinder!==undefined&&j===t.actions.length-1?run.models[t.rewinder]+" 选择重来，回到第 "+(t.turn-1)+" 回合":action(a)
     const line=element("li"), body=element("span",label), c=t.clock?.[j]
     if(c)body.append(element("small",(c.ms<.01?"不足 0.01":c.ms.toFixed(2))+" 毫秒"+
@@ -146,11 +149,12 @@ function frame(run,index,i){
     return line
   }))
   if(!t.actions.length) part("moves").append(element("li","回合结算时结束，无主动操作"))
-  part("end").textContent=t.rewinder!==undefined&&t.rewinder!==t.actor?"本段由另一方回答重来。上方手牌仅供赛后复盘。":
+  part("end").textContent=more?"":t.rewinder!==undefined&&t.rewinder!==t.actor?"本段由另一方回答重来。上方手牌仅供赛后复盘。":
     t.end?"点结束回合前　行动方 "+t.end[0]+" 血甲　对方 "+t.end[1]+" 血甲":""
-  part("raw").textContent=t.actions.join("\n")
-  part("outcome").textContent=t.terminal?(g.winner===null?"和局":run.models[g.winner]+" 获胜"):""
-  if(t.terminal&&g.budget)part("outcome").append(element("small",g.timeout===null?"双方均未超时":
+  part("raw").parentElement.hidden=!actions.length
+  part("raw").textContent=actions.join("\n")
+  part("outcome").textContent=t.terminal&&!more?(g.winner===null?"和局":run.models[g.winner]+" 获胜"):""
+  if(t.terminal&&!more&&g.budget)part("outcome").append(element("small",g.timeout===null?"双方均未超时":
     run.models[g.timeout]+" 最先超时，按时限规则判负","clock"))
 }
 function sameStart(a,b){
@@ -161,6 +165,10 @@ function draw(){
   $("at").textContent="第 "+(i+1)+" / "+(Number($("seek").max)+1)+(segmented?" 段":" 回合")
   $("prev").disabled=i===0
   $("next").disabled=last
+  const pending=games.some(g=>g.turns[i]?.actions.length>shown)
+  $("reveal").disabled=!pending
+  if(shown!==Infinity)$("progress").textContent=(pending?(shown?"已揭晓第 "+shown+" 步":"先想好你的第一步，再点「下一步」"):
+    "本段已全部显示")+"。手牌和场面固定在本段开始时。"
   series.forEach((run,j)=>frame(run,j,i))
   const [a,b]=games.map(g=>g.turns[i])
   if(a===null||b===null)$("active").textContent="无决策记录的回合不比较"
@@ -172,13 +180,18 @@ function draw(){
     const n=Math.max(a.actions.length,b.actions.length)
     let k=0
     while(k<n&&a.actions[k]===b.actions[k])k++
-    $("active").textContent="回合初展示信息相同，"+(k===n?"行动记录相同":"第 "+(k+1)+" 步不同")
+    $("active").textContent="回合初展示信息相同"+(pending&&k>=shown?"":k===n?"，行动记录相同":"，第 "+(k+1)+" 步不同")
     if(k<n)for(const item of document.querySelectorAll("ol"))item.children[k]?.classList.add("different")
   }
-  if(last) stop()
+  if(last&&!pending) stop()
 }
 function stop(){ clearInterval(timer);timer=null;$("play").textContent="播放" }
-function jump(i){$("seek").value=i;draw()}
+function jump(i){$("seek").value=i;shown=$("reveal").hidden?Infinity:0;draw()}
+function advance(){
+  if($("reveal").disabled)return jump($("seek").valueAsNumber+1)
+  shown++
+  draw()
+}
 function select(){
   stop()
   games=series.map(run=>run.matches[$("game").selectedIndex])
@@ -202,14 +215,22 @@ $("meta").textContent="开发排表种子 "+data.seed+"　·　仅作打法复�
 if(series.some(run=>run.matches.some(g=>g.budget!==undefined)))$("meta").textContent+=" 耗时含并发等待。提前停搜时仍可能采用搜索结果，策略回退表示本步改用策略网络。终局先显示正常结算，有时限时另列首个超时方（含换牌）。"
 if(data.comparison)$("meta").textContent+=" 对比仅核对行动方、法力、血甲、场面、行动方手牌和对方手牌数。其他状态可能不同，不能用终局判定单步优劣。"
 $("game").onchange=select
-$("seek").oninput=()=>{stop();draw()}
+$("seek").oninput=()=>{stop();jump($("seek").value)}
+$("steps").onclick=()=>{
+  stop()
+  const on=$("reveal").hidden
+  $("steps").setAttribute("aria-pressed",String(on))
+  $("reveal").hidden=$("progress").hidden=!on
+  jump($("seek").value)
+}
+$("reveal").onclick=()=>{stop();advance()}
 $("prev").onclick=()=>{stop();jump($("seek").valueAsNumber-1)}
 $("next").onclick=()=>{stop();jump($("seek").valueAsNumber+1)}
 $("play").onclick=()=>{
   if(timer) return stop()
-  if($("next").disabled) jump(0)
+  if($("next").disabled&&$("reveal").disabled) jump(0)
   $("play").textContent="暂停"
-  timer=setInterval(()=>jump($("seek").valueAsNumber+1),5000)
+  timer=setInterval(advance,shown===Infinity?5000:2500)
 }
 document.addEventListener("visibilitychange",()=>{if(document.hidden)stop()})
 function followLink(){
