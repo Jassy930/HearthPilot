@@ -5,9 +5,11 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
-from postgame import (MODELS, POOL, SEARCH, check_setup, closed_game, load_answers, main, read_code, render,
+from postgame import (POOL, SEARCH, check_setup, closed_game, load_answers, main, read_code, render,
                       review, review_summary, save_latest)
+from postgame_infer import check_policy
 from test_deck_pool import encode
 
 
@@ -488,16 +490,42 @@ class PostgameTest(unittest.TestCase):
             self.log.write_text(choices().replace(send, wrong + pick))
             self.assertIsNone(review(self.log, 1, code())[1][2].get("actual"))
 
+    def test_policy_role_and_public_input_requirements(self):
+        path = self.log.with_name("policy.pt")
+        for name, extra in (("exflat", {"action_head": "flat"}), ("b100", {}), ("r12a", {"has_delta_head": True})):
+            info = dict(arch_version=3, mask_hand_age=True, history_mode="none",
+                        static_weights=True, has_delta_head=False)
+            info.update(extra)
+            for change in ({}, {"mask_hand_age": False}, {"use_deck_context": True}, {"mode": "flat_v1"},
+                           {"history_mode": "public"}, {"action_head": "query"}):
+                with ZipFile(path, "w") as z:
+                    z.writestr("policy/extra/vocab.json", json.dumps({**info, **change}))
+                    z.writestr("policy/extra/preprocess", "3 " + change.get("mode", "none_v2"))
+                for requested in ("exflat", "b100", "r12a"):
+                    with self.subTest(name=name, requested=requested, change=change):
+                        if requested == name and not change:
+                            check_policy(requested, path)
+                        else:
+                            with self.assertRaises(ValueError):
+                                check_policy(requested, path)
+
     def test_checks_requests_and_models_before_revealing_results(self):
         requests = review(self.log, 1, code())[0]
         runs = {}
-        for m in MODELS:
+        for m in ("exflat", "r12a", "b100"):
             ready = dict(status="ready", model=m, backend="autostone", eotEval="neural", rolloutK=16,
                          decks=list(json.loads(POOL.read_text(encoding="utf-8"))))
             runs[m] = dict(ready=ready, answers=[dict(ok=True, type="advise", model=m, elapsedMs=1, nodes=16,
                                                      rootChoices=4, searchRejected=False, policyFallback=False,
                                                      line=[dict(type="END_TURN", sourceEntityId=0, targetEntityId=0)])])
-        data = dict(requests=requests, search=SEARCH, runs=runs)
+        data = dict(requests=requests, search=SEARCH, runs=runs.copy())
+        for invalid in (runs, {"exflat": runs["exflat"], "b100": runs["b100"]}, {"r12a": runs["r12a"]}):
+            with self.assertRaises(ValueError):
+                load_answers({**data, "runs": invalid}, requests)
+        del data["runs"]["exflat"]
+        student = load_answers(data, requests)
+        self.assertIn("B · 10 万局", render([], [], list(student)))
+        data["runs"] = {m: runs[m] for m in ("exflat", "r12a")}
         answers = load_answers(data, requests)
         _, rows = review(self.log, 1, code(), list(answers.values()))
         page = render(rows, requests, list(answers))
@@ -518,7 +546,7 @@ class PostgameTest(unittest.TestCase):
         requests[1] = json.dumps(state)
         rows[1]["models"] = [dict(step=dict(type="ACTIVATE_OLD_GOD", ability=ability))
                              for ability in ("BE_013t1", "BE_013t2")]
-        page = render(rows, requests, list(MODELS))
+        page = render(rows, requests, ["exflat", "r12a"])
         for label in ("克苏恩的愤怒", "克苏恩的领域", "炽炎战斧", "梦魇之王萨维斯", '"hasCoin":false'):
             self.assertIn(label, page)
         self.assertNotIn(code(), page)

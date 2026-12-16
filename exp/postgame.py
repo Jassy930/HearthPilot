@@ -22,7 +22,7 @@ from client.power_log_parser import (CLASS_ENUM_MAP, HERO_CLASS_PREFIX, OLD_GOD_
 POOL = Path(__file__).with_name("standard-decks-v3722.json")
 SEARCH = ("search_mode=gumbel rollout_k=16 lethal_k=64 gumbel_m=8 rollout_temp=0.7 eot_eval=neural "
           "q_agg=max q_norm=none lethal_ms=0 mull_draws=4 plan_reuse=0 ev_rerank_top=0").split()
-MODELS = {"exflat": "exflat · 5 万局", "r12a": "R12a"}
+MODELS = {"exflat": "exflat · 5 万局", "b100": "B · 10 万局", "r12a": "R12a"}
 
 
 def closed_game(path, number):
@@ -389,7 +389,9 @@ def review(path, number, code="", answers=()):
 
 
 def load_answers(data, requests):
-    if data["requests"] != requests or data["search"] != SEARCH or set(data["runs"]) != set(MODELS):
+    pair = set(data["runs"])
+    if (data["requests"] != requests or data["search"] != SEARCH
+            or len(pair) != 2 or "r12a" not in pair or not pair <= MODELS.keys()):
         raise ValueError("响应对应的请求、参数或模型不符")
     pool = list(json.loads(POOL.read_text(encoding="utf-8")))
     for model, run in data["runs"].items():

@@ -135,12 +135,14 @@ python3 -B exp/postgame.py "$game/Power.log" --game 1 --deck "$game/own.txt" --o
 
 检查 `observed.json` 的时点和跳过原因。本机只整理记录。仅在授权范围内，将 `first/requests.jsonl` 放入 dt 的独立私有目录。它含本人套牌代码、本人当时的手牌、公开状态和事件，仍须按私人数据处理。核对不含账号、对手私牌、未来抽牌、本人将要做的选择或胜负。不能将原日志、截图、`observed.json` 或整个目录发给模型。
 
-确认 dt 实时余量、GPU 所有权和锁，使用下列原生命令。两个模型使用完全相同的请求和搜索参数。运行前核对实际权重路径，服务标签只用来核对路由。
+确认 dt 实时余量、GPU 所有权和锁，使用下列命令启动原生服务。两个模型使用完全相同的请求和搜索参数。运行前对照原实战目录 `duel-run.tsv` 的 `candidate` 和 `baseline`，逐个核实是同一文件。服务标签只用来核对路由。
 
 ```sh
 python3 -B exp/postgame_infer.py "$private/requests.jsonl" --build "$native_build" \
     --exflat "$exflat50/policy.pt" --r12a "$r12a/policy.pt" --out "$private/answers.json"
 ```
+
+另开独立目录时，可把上面的 `--exflat "$exflat50/policy.pt"` 换成 `--b100 "$base100/policy.pt"`，比较第十四批、种子 42、22,500 步的随机 V3 学生与 R12a。原 4,096 局对战记录为 2,311 胜、1,785 负。两种候选只能选一种。程序在启动任何服务前读取两份导出包，核对输入协议、历史、手牌年龄遮罩、动作头和价值头。单凭导出格式无法区分同一结构的五万局和十万局权重。要求起始牌表或公开历史的 V4 权重在此入口暂不接受。
 
 将结果取回到 `$game/first/answers.json`，再用原日志和同一牌码核验。程序同时检查重新解析的前缀、原始请求文件、送入原生程序的请求、返回条数、模型标签与响应类型。
 

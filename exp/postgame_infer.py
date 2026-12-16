@@ -6,8 +6,22 @@ import os
 from pathlib import Path
 import select
 import subprocess
+from zipfile import ZipFile
 
-from postgame import MODELS, POOL, SEARCH, load_answers
+from postgame import POOL, SEARCH, load_answers
+
+
+def check_policy(model, path):
+    # 顾问会原样回显传入的标签。导出元数据只能验证结构和遮罩，具体训练批次另核对对战清单。
+    with ZipFile(path) as package:
+        vocab, = [name for name in package.namelist() if name.endswith("/extra/vocab.json")]
+        info = json.loads(package.read(vocab))
+        mode = package.read(vocab.removesuffix("vocab.json") + "preprocess").split()[:2]
+    if (mode != [b"3", b"none_v2"] or info.get("arch_version") != 3 or info.get("static_weights") is not True
+            or info.get("mask_hand_age") is not True or info.get("history_mode") != "none"
+            or info.get("use_deck_context") or info.get("has_delta_head") is not (model == "r12a")
+            or info.get("action_head") != ("flat" if model == "exflat" else None)):
+        raise ValueError(f"{model} 的权重结构或公平输入设置不符")
 
 
 def run(build, model, policy, batch):
@@ -38,20 +52,26 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("requests", type=Path)
     parser.add_argument("--build", type=Path, required=True)
-    for name in MODELS:
-        parser.add_argument("--" + name, type=Path, required=True)
+    candidate = parser.add_mutually_exclusive_group(required=True)
+    candidate.add_argument("--exflat", type=Path)
+    candidate.add_argument("--b100", type=Path)
+    parser.add_argument("--r12a", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     batch = args.requests.read_text(encoding="utf-8")
     requests = batch.splitlines()
-    if not requests or args.out.exists() or args.exflat.samefile(args.r12a):
+    name = "b100" if args.b100 else "exflat"
+    policies = {name: getattr(args, name), "r12a": args.r12a}
+    if not requests or args.out.exists() or policies[name].samefile(args.r12a):
         parser.error("需要非空请求、全新输出路径和不同的模型文件")
     for raw in requests:
         req = json.loads(raw)
         if (req["type"] not in ("advise", "mulligan", "choose") or not req.get("deckCode")
                 or req.get("matchId", 0) != 0):
             parser.error("缺少本人牌表或请求类型不符")
-    runs = {m: run(args.build.resolve(), m, getattr(args, m), batch) for m in MODELS}
+    for model, path in policies.items():
+        check_policy(model, path)
+    runs = {m: run(args.build.resolve(), m, path, batch) for m, path in policies.items()}
     result = dict(search=SEARCH, requests=requests, runs=runs)
     load_answers(result, requests)
     with args.out.open("x", encoding="utf-8") as f:
