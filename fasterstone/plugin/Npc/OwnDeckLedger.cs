@@ -331,7 +331,7 @@ internal sealed class OwnDeckLedger
         {
             if (operation is CardPlayedFact)
             {
-                prepared.Add(new DeckOperation(effects[operation.Sequence], default, false));
+                prepared.Add(new DeckOperation(effects[operation.Sequence], default));
                 continue;
             }
             var move = (ResidenceChangedFact)operation;
@@ -339,7 +339,7 @@ internal sealed class OwnDeckLedger
             {
                 if (effects.TryGetValue(move.Sequence, out var kind))
                 {
-                    prepared.Add(new DeckOperation(kind, default, false));
+                    prepared.Add(new DeckOperation(kind, default));
                     continue;
                 }
                 Slot slot;
@@ -357,7 +357,7 @@ internal sealed class OwnDeckLedger
                         : !hiddenSource && previousAppearance != null ? DiscoverRealRules.VisibleBase(Cards.FromAssetId(previousAppearance.DbfId))?.Id : null;
                     slot = new Slot(definition, definition != null && Original(move.EntityId));
                 }
-                prepared.Add(new DeckOperation(DeckOperationKind.Add, slot, false));
+                prepared.Add(new DeckOperation(DeckOperationKind.Add, slot));
                 continue;
             }
             var destination = residences[move.EntityId].FirstOrDefault(f => f.Sequence > move.Sequence);
@@ -371,14 +371,19 @@ internal sealed class OwnDeckLedger
             bool departed = departure != null && Original(move.EntityId);
             bool known = (observed || moveDefinitions.ContainsKey(move.Sequence)) && departure != null;
             // 暂存只对应最后一次离库，不能靠当前实体反推它曾被换回或洗回。
-            bool retained = false;
+            var departureKind = DeckOperationKind.Remove;
             if (destination == null && game.IdEntityDic.TryGetValue(move.EntityId, out var actor)
                 && actor.Zone == player.SetasideZone && PayloadRules.IsStored(actor))
             {
-                retained = true;
-                if (actor[PayloadRules.Owner] == 0) (voidExits ??= new List<int>()).Add(prepared.Count);
+                if (actor[PayloadRules.Owner] == 0)
+                {
+                    departureKind = DeckOperationKind.Void;
+                    (voidExits ??= new List<int>()).Add(prepared.Count);
+                }
+                else if (game.IdEntityDic.TryGetValue(actor[PayloadRules.Owner], out var host) && host.Card.Id == "JAIL_509e")
+                    departureKind = DeckOperationKind.Backlog;
             }
-            prepared.Add(new DeckOperation(DeckOperationKind.Remove, new Slot(known ? departure : null, departed), retained));
+            prepared.Add(new DeckOperation(departureKind, new Slot(known ? departure : null, departed)));
         }
         if (voidExits != null)
         {
@@ -395,10 +400,10 @@ internal sealed class OwnDeckLedger
             {
                 var slot = prepared[voidExits[i]].Slot;
                 if (i < received.Length && slot.Definition == null) slot = new Slot(received[i], false);
-                prepared[voidExits[i]] = new DeckOperation(DeckOperationKind.Remove, slot, false);
+                prepared[voidExits[i]] = new DeckOperation(DeckOperationKind.Remove, slot);
             }
             // 若紧接着抽到了唯一幸存牌，先从同一袋中扣掉它，避免虚空再次采到这张牌。
-            if (single && after < prepared.Count && prepared[after].Kind == DeckOperationKind.Remove &&
+            if (single && after < prepared.Count && prepared[after].Kind is DeckOperationKind.Remove or DeckOperationKind.Backlog &&
                 prepared[after].Slot.Definition != null)
             {
                 var survivor = prepared[after];
@@ -411,7 +416,7 @@ internal sealed class OwnDeckLedger
         return new PreparedDeckSample(initialBag, prepared.ToArray(), player.DeckZone.Count, druidPool);
     }
 
-    internal enum DeckOperationKind { Add, Remove, Transform, ReplaceAll, CopySpells, CopyHoly, EmpowerCity, EmpowerWell }
+    internal enum DeckOperationKind { Add, Remove, Transform, ReplaceAll, CopySpells, CopyHoly, EmpowerCity, EmpowerWell, Void, Backlog }
     internal static DeckOperationKind AzsharaOption(int option) =>
         option == 1 ? DeckOperationKind.EmpowerCity : DeckOperationKind.EmpowerWell;
     internal static string EmpoweredLocation(DeckOperationKind kind) =>
@@ -467,9 +472,8 @@ internal sealed class OwnDeckLedger
     {
         internal readonly DeckOperationKind Kind;
         internal readonly Slot Slot;
-        internal readonly bool Retained;
-        internal DeckOperation(DeckOperationKind kind, Slot slot, bool retained)
-        { Kind = kind; Slot = slot; Retained = retained; }
+        internal DeckOperation(DeckOperationKind kind, Slot slot)
+        { Kind = kind; Slot = slot; }
     }
 
     internal sealed class PreparedDeckSample
@@ -490,9 +494,9 @@ internal sealed class OwnDeckLedger
         }
 
         internal Dictionary<string, int> Replay(int seed, List<string> retained, Dictionary<string, int> originals,
-            out bool randomized, out Dictionary<string, int> known)
+            out bool randomized, out Dictionary<string, int> known, List<string> backlog = null)
         {
-            var sampled = Replay(seed, retained, originals, false, out randomized);
+            var sampled = Replay(seed, retained, originals, false, out randomized, backlog);
             known = randomized ? Known() : sampled;
             return sampled;
         }
@@ -500,7 +504,7 @@ internal sealed class OwnDeckLedger
         internal Dictionary<string, int> Known() => Replay(0, null, null, true, out _);
 
         private Dictionary<string, int> Replay(int seed, List<string> retained, Dictionary<string, int> originals,
-            bool knownOnly, out bool randomized)
+            bool knownOnly, out bool randomized, List<string> backlog = null)
         {
             var bag = new List<Slot>(initialBag);
             Random random = null;
@@ -572,18 +576,22 @@ internal sealed class OwnDeckLedger
                     case DeckOperationKind.Add:
                         bag.Add(operation.Slot);
                         break;
+                    case DeckOperationKind.Backlog:
+                    case DeckOperationKind.Void:
                     case DeckOperationKind.Remove:
+                        var queue = operation.Kind == DeckOperationKind.Backlog ? backlog ?? retained :
+                            operation.Kind == DeckOperationKind.Void ? retained : null;
                         string definition = operation.Slot.Definition;
                         bool original = operation.Slot.Original;
                         if (definition != null && (Remove(definition, original)
                             || druidPool != null && druidPool.Any(c => c.Id == definition) && Remove(DruidSlot, original)
                             || Remove(null, original)))
                         {
-                            if (operation.Retained) retained?.Add(definition);
+                            queue?.Add(definition);
                             break;
                         }
                         var removed = RemoveUnknown();
-                        if (operation.Retained) retained?.Add(removed);
+                        queue?.Add(removed);
                         break;
                 }
             }

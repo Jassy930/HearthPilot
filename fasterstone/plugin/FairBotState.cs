@@ -1609,7 +1609,9 @@ public sealed class FairBotState
             && copy.IdEntityDic.TryGetValue(c[SabberStoneCore.Actions.PayloadRules.Owner], out var host)
             && (host.Card.Id == "JAIL_719e2" || host.Card.Id == "JAIL_509e"))
             .OrderBy(c => c.Id).Select(c => new { c.Id, Host = c[SabberStoneCore.Actions.PayloadRules.Owner],
-                Key = c[SabberStoneCore.Actions.PayloadRules.Key] }).ToArray();
+                Key = c[SabberStoneCore.Actions.PayloadRules.Key],
+                Backlog = copy.IdEntityDic[c[PayloadRules.Owner]].Card.Id == "JAIL_509e" }).ToArray();
+        bool separateBacklog = retainedSlots.Any(s => s.Backlog) && retainedSlots.Any(s => !s.Backlog);
 #endif
         int privateCount;
         do
@@ -1805,12 +1807,13 @@ public sealed class FairBotState
 #if ENGINE_SOURCE
         var preparedSample = samplingLedger?.Prepare(source, chooser);
         Dictionary<string, int> fixedKnown = null, fixedOriginals = null;
-        List<string> fixedRetained = null;
+        List<string> fixedRetained = null, fixedBacklog = null;
         if (template && preparedSample != null)
         {
             fixedOriginals = new Dictionary<string, int>(StringComparer.Ordinal);
             fixedRetained = new List<string>();
-            var candidate = preparedSample.Replay(artificialSeed, fixedRetained, fixedOriginals, out bool randomized, out _);
+            if (separateBacklog) fixedBacklog = new List<string>();
+            var candidate = preparedSample.Replay(artificialSeed, fixedRetained, fixedOriginals, out bool randomized, out _, fixedBacklog);
             if (!randomized) fixedKnown = candidate;
         }
         var fixedKnowledge = fixedKnown == null ? null :
@@ -1861,10 +1864,11 @@ public sealed class FairBotState
             var sampled = known;
             var originals = fixedKnown == null ? new Dictionary<string, int>(StringComparer.Ordinal) : fixedOriginals;
             var retained = fixedKnown == null ? new List<string>() : fixedRetained;
+            var backlog = fixedKnown == null && separateBacklog ? new List<string>() : fixedBacklog;
             if (!exact && options?.ExplicitOwnDeck != null)
                 foreach (var pair in options.ExplicitOwnDeck) known.Add(pair.Key, pair.Value);
             else if (fixedKnown == null && preparedSample != null)
-                sampled = preparedSample.Replay(seed, retained, originals, out _, out known);
+                sampled = preparedSample.Replay(seed, retained, originals, out _, out known, backlog);
             bool sharedOriginals = fixedKnown != null;
             var worldChooser = world.Player1.PlayerId == owner ? world.Player1 : world.Player2;
             if (!exact && worldChooser.Choice != null && world.Resolution.SuspendedEffect is { NextStep: 2 } frame
@@ -1993,17 +1997,27 @@ public sealed class FairBotState
 #if ENGINE_SOURCE
             if (options?.MaterializeOwnDeckTriggers == true && !exact && retainedSlots.Length != 0)
             {
-                if (fixedKnown != null) retained = new List<string>(retained);
-                retained.Sort(StringComparer.Ordinal);
                 var random = new Random(seed);
-                for (int i = retained.Count - 1; i > 0; i--) {
-                    int j = random.Next(i + 1); var card = retained[i]; retained[i] = retained[j]; retained[j] = card;
+                List<string> ShuffleQueue(List<string> cards)
+                {
+                    if (fixedKnown != null) cards = new List<string>(cards);
+                    cards.Sort(StringComparer.Ordinal);
+                    for (int i = cards.Count - 1; i > 0; i--) {
+                        int j = random.Next(i + 1); var card = cards[i]; cards[i] = cards[j]; cards[j] = card;
+                    }
+                    return cards;
                 }
+                retained = ShuffleQueue(retained);
+                if (separateBacklog) backlog = ShuffleQueue(backlog);
+                int nextRetained = 0, nextBacklog = 0;
                 for (int i = 0; i < retainedSlots.Length; i++)
                 {
                     var slot = retainedSlots[i];
                     int id = canonicalIds[slot.Id];
-                    if (i < retained.Count && retained[i] != null) ReplaceUnknown(world, worldChooser, world.IdEntityDic[id], retained[i]);
+                    bool fromBacklog = separateBacklog && slot.Backlog;
+                    var cards = fromBacklog ? backlog : retained;
+                    int index = fromBacklog ? nextBacklog++ : nextRetained++;
+                    if (index < cards.Count && cards[index] != null) ReplaceUnknown(world, worldChooser, world.IdEntityDic[id], cards[index]);
                     var sample = world.IdEntityDic[id];
                     sample[SabberStoneCore.Actions.PayloadRules.Owner] = slot.Host;
                     sample[SabberStoneCore.Actions.PayloadRules.Key] = slot.Key;
