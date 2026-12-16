@@ -9,10 +9,19 @@ struct Thread : recyclone::t_object<Type> {
     bool v__background = true;
 };
 
+struct Engine : recyclone::t_engine<Type> {
+    Engine() : t_engine({}) {}
+    void startFinalizer(Thread& finalizer) {
+        f_start(&finalizer, [&] { v_thread__finalizer = finalizer.v_internal; }, [this] { f_finalizer(); });
+    }
+};
+
 int main() {
-    recyclone::t_engine<Type> engine({});
-    Thread worker, replacement, foreground;
-    foreground.v__background = false;
+    Engine engine;
+    Thread worker, replacement, foreground, finalizer;
+    foreground.v__background = finalizer.v__background = false;
+    engine.startFinalizer(finalizer);
+    std::thread([] { Engine::t_attachment callback; assert(callback.v_thread); }).join();
     std::latch started(1), exiting(1);
     auto request = [&](Thread& thread) {
         engine.f_start(&thread, [] { std::abort(); }, [] { std::abort(); });
@@ -37,4 +46,6 @@ int main() {
     exiting.count_down();
     engine.f_join(&worker);
     assert(!worker.v_internal);
+    engine.f_quit_finalizer();
+    assert(!finalizer.v_internal);
 }

@@ -133,16 +133,18 @@ class t_engine {
         ++v_requests;
         v_requests.notify_one();
     }
-    void f_release(thread* item) {
+    void f_release(thread* item, thread** handle = nullptr) {
         auto unregister = item->v_registered;
         {
             std::lock_guard lock(v_thread__mutex);
+            // Join 看到空句柄后即可析构引擎。最后一次通知也要在解锁前完成。
+            if (handle) *handle = nullptr;
             std::erase(v_threads, item);
             delete item;
+            v_thread__condition.notify_all();
         }
         thread::v_current = nullptr;
         v_instance = nullptr;
-        v_thread__condition.notify_all();
         if (unregister) GC_unregister_my_thread();
     }
 protected:
@@ -218,11 +220,7 @@ public:
                     v_thread__condition.notify_all();
                 }
                 main();
-                {
-                    std::lock_guard guard(v_thread__mutex);
-                    owner->v_internal = nullptr;
-                }
-                f_release(item);
+                f_release(item, &owner->v_internal);
             }).detach();
         } catch (...) {
             owner->v_internal = nullptr;
