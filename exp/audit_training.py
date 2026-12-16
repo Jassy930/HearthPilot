@@ -18,7 +18,34 @@ def _report():
     return dict(coverage=Counter(), violations=Counter(), review=Counter(), first={}, max_prior_error=0.)
 
 
-def _check_shard(task, *, decks, candidates, deck_review, rejected):
+def _check_default_search(game, rows, counts):
+    """只适用 sample.sh 的单世界 max 训练。额外补招等诊断模式可为未访问动作记分。"""
+    rejected = {row["recorded"] for row in rows}
+    for index, step in enumerate(game["Steps"]):
+        if len(step["Actions"]) == 1:
+            continue
+        chosen = step["ChosenIdx"]
+        visits, q = step["SearchVisits"], step["SearchQ"]
+        total = sum(visits)
+        # AutoQAggregation.AggScore 对未访问动作返回根估值，Finish 再统一截断。
+        root = max(-12, min(12, step["RootValueLogit"]))
+        if total and not visits[chosen]:
+            problem = "unvisited choice"
+        elif any(not -12 <= score <= 12 for score in q):
+            problem = "Q outside [-12, 12]"
+        elif any(not n and score != root for n, score in zip(visits, q)):
+            problem = "unvisited Q differs from clipped root"
+        # Win 提前结束时一定选中获胜路径。零访问回退仍由 unvisited 单独记录。
+        elif total > 64 or (total not in (0, 16, 64) and index not in rejected and q[chosen] != 12):
+            problem = "unexplained visit count"
+        else:
+            counts["default_search_steps"] += 1
+            continue
+        raise ValueError(f"Default search {problem} at seed {game['Seed']}, primary {game['Seat']}, "
+                         f"step {index}, actor {step['Seat']}, turn {step['Turn']}, choice {chosen}, visits {total}")
+
+
+def _check_shard(task, *, decks, candidates, deck_review, rejected, default_search):
     path, plan = task
     counts, report = Counter(), _report()
     prior = peak_prior(candidates)
@@ -34,7 +61,9 @@ def _check_shard(task, *, decks, candidates, deck_review, rejected):
             raise ValueError(f"Wrong opening initiative for seed {game['Seed']}, "
                              f"primary {game['Seat']}, expected seat {first}")
         inspect_game(game, decks, prior, report, frozen_plays=True)
-        rows = rejected.get((game["Seed"], game["Seat"]))
+        rows = rejected.get((game["Seed"], game["Seat"]), ())
+        if default_search:
+            _check_default_search(game, rows, counts)
         if not rows:
             return
         # recorded 是双座步骤下标，decision 按行动座从换牌后计数，包含强制动作。
@@ -73,7 +102,8 @@ def _check_shard(task, *, decks, candidates, deck_review, rejected):
     return summary, counts, report, unvisited, unusual
 
 
-def audit(directory, expected, workers=1, *, deck_review=None, roots=False):
+def audit(directory, expected, workers=1, *, deck_review=None, roots=False, default_search=False):
+    roots = roots or default_search
     decks = {}
     plan = directory / "plan.json"
     pairs = read_plan(plan, decks)
@@ -102,7 +132,8 @@ def audit(directory, expected, workers=1, *, deck_review=None, roots=False):
             game.append(row)
     if deck_review is not None:
         deck_review.mkdir()
-    run = partial(_check_shard, decks=decks, candidates=candidates, deck_review=deck_review, rejected=rejected)
+    run = partial(_check_shard, decks=decks, candidates=candidates, deck_review=deck_review, rejected=rejected,
+                  default_search=default_search)
     if workers == 1:
         results = list(map(run, tasks))
     else:
@@ -146,11 +177,13 @@ if __name__ == "__main__":
     parser.add_argument("--population", type=Path, required=True, help="独立指定的公开牌池")
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--roots", action="store_true", help="按实际步骤核对每个拒绝根的行动者、决策序号、回合、事件位置及访问数")
+    parser.add_argument("--default-search", action="store_true", help="仅用于 sample.sh 默认 max K16/K64 训练，核对实选、访问和 Q，含 --roots")
     parser.add_argument("--deck-review", type=Path, help="新建目录，仅为同游标余牌差异分片写逐卡 CSV 和原局 JSONL")
     args = parser.parse_args()
     if args.workers < 1:
         parser.error("Expected positive --workers")
-    result = audit(args.directory, args.population, args.workers, deck_review=args.deck_review, roots=args.roots)
+    result = audit(args.directory, args.population, args.workers, deck_review=args.deck_review, roots=args.roots,
+                   default_search=args.default_search)
     print(json.dumps(result, ensure_ascii=False, allow_nan=False))
     if result["privacy"]["violations"]:
         raise SystemExit("Public input check failed")

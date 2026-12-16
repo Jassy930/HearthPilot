@@ -22,6 +22,58 @@ def training_game(seed, seat, primary, opponent, first):
     return game
 
 
+def test_default_search_checks_each_choice_even_when_total_visits_match(tmp_path):
+    decks = [dict(Label=name, Code=encode(0, 1, 2, 1, 637, 1, card, 0, 0))
+             for name, card in (("one", 8), ("two", 9))]
+    plan = dict(First=9000028, Decks=decks, Pairs=[[0, 1]])
+    (tmp_path / "plan.json").write_text(json.dumps(plan))
+    pool = tmp_path / "public.json"
+    pool.write_text(json.dumps({d["Label"]: d["Code"] for d in decks}))
+    games = [training_game(plan["First"], seat, "one", "two", first=1) for seat in (1, 2)]
+    # 只复用实测首步的访问、分数和实选下标。带噪声的采集允许实选低于最高 Q。
+    first, partial, forced, early = games[0]["Steps"]
+    first["Actions"].append(first["Actions"][0].copy())
+    first.update(ChosenIdx=2, SearchVisits=[2, 7, 7], SearchQ=[1.234375, 1.296875, 1.2734375])
+    partial.update(SearchVisits=[15, 0], SearchQ=[1., 0.])
+    forced["Actions"].pop()
+    for key in ("SearchVisits", "SearchQ", "RootValueLogit"):
+        forced.pop(key)
+    early.update(SearchVisits=[1, 0], SearchQ=[12., -12.], RootValueLogit=-20.)
+    games[1]["Steps"][0].update(SearchVisits=[0, 0], SearchQ=[12., 12.], RootValueLogit=13.)
+    games[1]["Steps"][1].update(SearchVisits=[32, 32])
+    game = "seed=9000028 primary=1 group=0"
+    where = "actor=2 turn=1 cursor=2 recorded=1 root=1 depth=0"
+    write_shard(tmp_path, "rollout-0", 2,
+                f"GUMBEL_REJECT {game} worlds=0 actions=1 first {where}\n"
+                f"GUMBEL_ROOT_REJECT {game} {where} worlds=0 actions=1 "
+                "decision=2 budget=16 attempts=16 visits=15 fallback=0 timed=0\n")
+
+    def save():
+        lines = [json.dumps(g) + "\n" for g in games]
+        (tmp_path / "rollout-0.jsonl").write_text("".join(lines))
+        (tmp_path / "checked.json").write_text(json.dumps(check(plan, lines, 1)))
+
+    save()
+    result = audit(tmp_path, pool, default_search=True)
+    assert result["other"]["default_search_steps"] == 7 and result["roots"]["reported"] == 1
+    assert len(result["unvisited"]) == len(result["unusual_visits"]) == 1
+    for change, problem in (
+        (dict(SearchVisits=[16, 0, 0]), "unvisited choice"),
+        (dict(SearchVisits=[2, 0, 14]), "unvisited Q"),
+        (dict(SearchQ=[-13., 0., 0.]), "Q outside"),
+        (dict(SearchVisits=[2, 6, 7], SearchQ=[12., 1., 0.]), "unexplained visit count"),
+        (dict(SearchVisits=[2, 6, 57], SearchQ=[0., 1., 12.]), "unexplained visit count"),
+    ):
+        games[0]["Steps"][0] = dict(first, **change)
+        save()
+        legacy = audit(tmp_path, pool, roots=True)
+        assert "default_search_steps" not in legacy["other"]
+        if problem == "unvisited choice":
+            assert legacy["summary"] == result["summary"]
+        with pytest.raises(ValueError, match=problem + ".*at seed 9000028, primary 1, step 0"):
+            audit(tmp_path, pool, default_search=True)
+
+
 def test_initiative_follows_planned_decks_after_seat_swap(tmp_path):
     decks = [dict(Label=name, Code=encode(0, 1, 2, 1, 637, 1, card, 0, 0))
              for name, card in (("plain", 8), ("aya", 125989))]
