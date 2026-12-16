@@ -3099,3 +3099,36 @@ PY
 逐座判断是否复现 `new86` 的首差。`vs_new1` 须匹配原首差的完整四元组变化，`vs_new86` 应为 `None` 或晚于该步，再核对 `pair.turns` 中的实际动作。
 
 短测中该种子位于第 0 片开头，正式 9410000 起的 1,024 种子中它排第 96，服务和线程缓存前缀不同。单个开发种子不估计发生率。要归因到数值，仍须从换牌起按模型和局内调用顺序找到首个相同请求、不同回包，先核验同批同序能否逐字节复现，再固定目标输入和缓存路径，仅改变合批上下文，观察分数变化能否传到同一改选。若请求先变，先查计划命中、合法顺序、模拟世界和随机数消费序号。现有回放只重做规则结算，没有这些搜索内部记录。
+
+### 9410095 主轮目标片的可选 RPC 对照（待原生验证）
+
+`native/trace_duel_rpc.py` 独立运行，原采集入口不加载。沿用上一节的 run48、服务 29541b1、Top100、5 万局 mixed-flat 对 R12a、双端 BF16 和固定 K16/K64。仅接受每片单种子、单路、无真限时的已完成参考目录。每次 `record` 自启两份本机服务，按原顺序预热四局，只重做主轮。只给第 0 片的两个客户端转发并保存原帧，其他片直连本次服务且不留对局和日志。无需重编。原始请求、响应、词表和轨迹只留在新建的私有目录，不上传。
+
+主控在 dt 检查余量、持有 GPU 锁后串行执行。`V` 同上，`suite` 指向这版源码的 `native` 目录，`py` 是已有训练环境的 Python。两次录制共 18 局加 8 局预热，CPU 回放共 4 局。预计合计 30–60 秒，临时空间预留 1 GiB，尚未实测。
+
+```bash
+set -euo pipefail
+umask 077
+V=$(realpath -e "${V:?}")
+suite=$(realpath -e "${suite:?}")
+py=${py:?}
+out=$(mktemp -d "$V/runs/diag9410095-rpc.XXXXXXXX")
+echo "$out"
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 TMPDIR="$out"
+cd -P "$V/build/run48"
+tool=$suite/trace_duel_rpc.py
+base=$V/runs/diag9410095-stage52/new1
+many=$V/runs/diag9410095-layout.8mW72ySW/new81
+nice -n 12 "$py" -B "$tool" record "$base" "$out/single" --probe 2 48
+nice -n 12 "$py" -B "$tool" record "$many" "$out/many" --probe 2 48
+for a in single many; do
+    CUDA_VISIBLE_DEVICES='' nice -n 18 "$py" -B "$tool" replay "$out/$a" "$out/replay-$a"
+done
+CUDA_VISIBLE_DEVICES='' nice -n 18 "$py" -B "$tool" compare "$out/single" "$out/many" | tee "$out/diff.json"
+```
+
+1. **先核复现。** 两份 `trace.json` 的 `vs_source` 给出各主座相对原样本的首差、胜方及去计时摘要是否相同。检查两条 `replay=ok`，要求双座按原顺序耗尽全部帧，每次核对模型和请求字节后才返回存档回复，最终去计时摘要和客户端计数相同。转发会影响到达顺序，即使压缩留到局后也可能改变结果。要复现目标，主座 2 的 `action` 必须仍为零起 48，T14 行动座 2，10 选 8 → 4，且两臂与原样本的前缀相符。
+2. **再看首差。** `compare` 从换牌到各座首个改选，含该步。根按原帧回合和步号扣除同回合爆牌定位，分支跟随该根。回合 ≥30 或步号 ≥15 饱和时计入 `unplaced`，`cutoff` 标出各座失去定位的首个回合，遇到后停止该座的 RPC 归因。计划复用或唯一动作可无请求。只比较同角色同请求，遇 `first_request_diff` 停止该根内配对，下个根重新定位。`first_reply_diff`、`first_values`、`first_policies`、`first_top1` 分列回包字节、估值、策略和首选首差。`at_action` 与 `at_action_request_diff` 限改选当步。换牌掩码按每组四抽均值，策略下标属于过滤后的动作，不能直接当作 `LegalIndex`。
+3. **核对批形和缓存范围。** `--probe 2 48` 仅在对局和计数结束后，抽该步每个操作的首帧，用同一服务独发两次要求回包逐字节相同。根策略先核 op1 与单行 op3，再将同段输入重复至多八份，比较原位置的 `live_vs_solo` 与 `solo_vs_repeated`。帧内 `rows` 和 `widths` 是送服行数及起始牌、余牌、对手已出、实体、事件、动作的最大宽度。实际 GPU 合批、填充和其他请求内容不可见。`service` 是全主轮计数差，`client` 仅首片 R12a 的 op3 汇总，送服行数须与录制相同。若需排查缓存，两条 `record` 同时追加 `--no-cache` 并换新目录，关闭跨批缓存和批内去重。不同开关不逐帧配对。
+
+相同请求先变回复只说明服务输出已变。重复输入改变模型首选也不能直接解释实局，仍缺真实合批及内部随机流。若请求先变，先查动作顺序、计划命中、缓存和模拟路径。当前仅用合成帧、双连接客户端替身和模拟回包检查，未运行真实引擎或模型。
