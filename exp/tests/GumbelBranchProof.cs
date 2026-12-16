@@ -11,6 +11,7 @@ internal static partial class TurnValueExperiment
     private static void GumbelBranchVerify()
     {
         DepthLimit();
+        RejectedSearches();
         foreach (int seat in new[] { 1, 2 })
         {
             var baseline = Search(seat);
@@ -76,6 +77,54 @@ internal static partial class TurnValueExperiment
             Require(fork.GumbelFailures(2, 7) == report.Replace("worlds=0", "worlds=1"),
                 "World rejections must retain the first action failure.");
             Console.WriteLine("PASS Gumbel depth limit: all 16 live paths evaluated at the pending choice");
+        }
+        static void RejectedSearches()
+        {
+            var game = FairFixture();
+            var owner = game.CurrentPlayer;
+            owner.BaseMana = 4;
+            var spell = Add(owner, "CS2_029", Zone.HAND);
+            var legal = LegalTasks(game);
+            var own = legal.Single(t => t.Source == spell && t.ActionTarget == owner.Hero);
+            var enemy = legal.Single(t => t.Source == spell && t.ActionTarget == owner.Opponent.Hero);
+            var pass = legal.Single(t => t is EndTurnTask);
+            // 保留旧动作但撤掉法力。先让两个目标都失败，再让同一游标上的结束回合成功。
+            owner.BaseMana = 0;
+            var trace = FairTrace(game);
+            var evaluator = new BeamVerifyEvaluator { Prior = (_, _, a) => a.TargetIsEnemyHero ? 9 : 0 };
+            var options = AutoSearch(new() { ["search_mode"] = "gumbel", ["rollout_k"] = "64",
+                ["q_agg"] = "world2max", ["plan_reuse"] = "0" });
+            var policy = new AutoStoneSeatPolicy(evaluator, 37, 1, null, 0, 0, options, trace, 0, 1);
+            GumbelSearchSnapshot run = null;
+            policy.ObserveGumbel = search => run = search;
+            var picked = policy.Choose(game, [enemy, own], recordPolicy: false);
+            Require(picked == enemy && run.Chosen == -1 && run.Visits.Sum() == 0 && run.AllRollouts.Count == 0,
+                "A fully rejected duel search must fall back to the root policy.");
+            picked = policy.Choose(game, [enemy, pass], recordPolicy: false);
+            Require(picked == pass && run.Chosen == 1 && run.Visits.SequenceEqual(new[] { 0, 32 }),
+                "A partially rejected search discarded its scored action.");
+            using var output = new StringWriter();
+            trace.WriteGumbelFailures(output, 2, 0);
+            var lines = output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            string first = $"actor=1 turn={game.Turn} cursor=0 recorded=0 root=0 depth=0";
+            string prefix = "GUMBEL_ROOT_REJECT seed=37 primary=2 group=0 " + first;
+            Require(lines.SequenceEqual(new[] {
+                $"GUMBEL_REJECT seed=37 primary=2 group=0 worlds=0 actions=96 first {first}",
+                prefix + " worlds=0 actions=64 decision=1 budget=64 attempts=64 visits=0 fallback=1 timed=0",
+                prefix + " worlds=0 actions=32 decision=2 budget=64 attempts=64 visits=32 fallback=0 timed=0"
+            }) && trace.Steps.Count == 0 && trace.ForkReplay().GumbelFailures(2, 0) == null,
+                "Rejections must stay separate by decision without changing duel records or replay siblings.");
+
+            // 采集交换动作顺序，验证回退选择根策略的最高分，并保留原来的零访问标签。
+            var rollout = trace.ForkReplay();
+            var sampler = new AutoStoneSeatPolicy(evaluator, 37, 1, null, 0, 0,
+                options with { RolloutK = 2, LethalK = 2 }, rollout, 0, 1);
+            List<PlayerTask> stale = [own, enemy];
+            var fallback = sampler.Choose(game, stale, recordPolicy: true);
+            rollout.BeforeTask(game, stale, fallback, true);
+            var step = rollout.Steps.Single();
+            Require(fallback == enemy && step.ChosenIdx == 1 && step.SearchVisits is [0, 0] &&
+                step.SearchQ is [0, 0] && step.RootValueLogit == 0, "Fallback fabricated a search label.");
         }
         static List<string> Watfin(int seat, bool redact)
         {
