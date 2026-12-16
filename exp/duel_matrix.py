@@ -8,8 +8,8 @@ from pathlib import Path
 import sys
 
 from deck_pool import read_holdout, read_plan
-from duel_report import (Cell, analyze, check_native_result, check_paired_inputs, checked_population, paired_rates,
-                         population, records, timed_result, training_pairs)
+from duel_report import (Cell, analyze, check_native_result, check_paired_inputs, checked_population,
+                         compare_openings, paired_rates, population, records, timed_result, training_pairs)
 from duel_table import summary
 
 
@@ -52,11 +52,10 @@ def read_run(folder, plan, train, decks, labels, initiative, turn_ms, budget, ma
     mode = {k: run[k] for k in ("search", "scoring", "turn_ms", "mulligan_only")}
     mode.update(clock=report.get("turn_budget", {}).get("mode", "none"),
                 primary_shards=len(parts[0]), opponent_shards=len(parts[1]))
-    offers = {key: cards for key, (cards, _) in hands.items()}
     table = (report["turn_budget"] if budget else report)[matrix + "_matrix"]
     if any(cell.report() != table[a][b] for (a, b), cell in cells.items()):
         raise ValueError("Directional results disagree with the four-game report")
-    return mode, offers, cells, details
+    return mode, hands, cells, details
 
 
 def per_seed(cell, mirror):
@@ -86,11 +85,12 @@ def rows(run, *, training, opponent, conditions, matrix, compare_run=None, holdo
         if name == ref or folder.resolve() == other.resolve():
             raise ValueError("Expected distinct runs and labels")
         check_paired_inputs(folder / "plan.json", other)
-    mode, offers, cells, details = read_run(folder, *args)
+    mode, hands, cells, details = read_run(folder, *args)
     if compare_run:
-        controls, offered, reference, _ = read_run(other, *args)
-        if controls != mode or offered != offers:
-            raise ValueError("Different time controls, shard counts or mulligan offers")
+        controls, ref_hands, reference, _ = read_run(other, *args)
+        if controls != mode:
+            raise ValueError("Different time controls, shard counts or mulligan mode")
+        compare_openings(ref_hands, hands)
 
     context = dict(run=name, declared_opponent=opponent, declared_conditions=conditions, **mode,
                    first_seed=min(plan), eval_seeds=len(plan), training_seeds=len(train), eval_decks=eval_decks,

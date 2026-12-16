@@ -372,7 +372,11 @@ uv run --active python exp/duel_report.py data/keep-test/plan.json --training "$
   --primary data/keep-test/primary-*.jsonl --opponent data/keep-test/opponent-*.jsonl --compare-run data/keep-ref
 ```
 
-`MulliganTrial` 按候选实际座次记录起手卡及各槽保留与否，排除硬币。报告会逐手核对两次发牌和座次，`paired.changed_hands` 统计至少一个槽选择不同的局数。胜率差用于衡量更换起手策略的影响。成本按座次汇总，包含换牌后的基线决策。专项不能与全程对战或限时搜索混用。
+`MulliganTrial` 按候选实际座次记录起手卡及各槽保留与否，排除硬币。报告按种子、首副牌座位和持牌方向核对起手顺序，`paired.changed_hands` 统计至少一个槽选择不同的局数。同名牌保留各自的槽位。原动作下标按实体号集合排序，不能直接当作保留位图。
+
+两批都有原动作下标时，`paired.mulligan_t0` 分别列出候选和固定方的下标相同、改变及上下文变化局数。提交次序或合法项数不同记为 `context`，其余情况要求候选下标与保留槽位同步变化。`outcomes` 按换牌变化分组，记录参照到本批的胜负和转移，双方都变时按谁先提交区分。两批均无下标时仅核对起手与保留槽，拒绝单边缺下标的比较。
+
+`paired.total` 始终保留全部四局配对。固定方也变了、或双方换牌相同仍翻转的局，不能直接归因为候选换牌。换牌耗时取 `DecisionTimes` 中各座的第 0 回合，`timing` 只统计换牌后由基线控制的决策。专项不能与全程对战或限时搜索混用。
 
 ### 相同回合时限
 

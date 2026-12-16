@@ -1,5 +1,6 @@
 from collections import Counter
 from contextlib import redirect_stdout
+from copy import deepcopy
 import csv
 import io
 import json
@@ -451,9 +452,12 @@ class DuelReportTests(unittest.TestCase):
                 compare_run(Path(tmp), self.plan, self.train, self.decks, current, None)
             trial = self.swapped[-1]["MulliganTrial"]
             trial["Kept"].reverse()
+            analyze(self.plan, self.train, self.decks, self.primary, self.swapped, by_seed=current, openings=hands)
             delta = compare_run(Path(tmp), self.plan, self.train, self.decks, current, None, openings=hands)
             self.assertEqual(delta["changed_hands"], 1)
+            self.assertNotIn("mulligan_t0", delta)
             trial["Cards"][0] = "b"
+            analyze(self.plan, self.train, self.decks, self.primary, self.swapped, by_seed=current, openings=hands)
             with self.assertRaisesRegex(ValueError, "Different mulligan offers"):
                 compare_run(Path(tmp), self.plan, self.train, self.decks, current, None, openings=hands)
             trial["Seat"] = self.swapped[-1]["Seat"]
@@ -462,6 +466,86 @@ class DuelReportTests(unittest.TestCase):
             del self.swapped[-1]["MulliganTrial"]
             with self.assertRaisesRegex(ValueError, "Mixed full"):
                 self.run_report()
+
+    def mulligan_pair(self):
+        for swap, rows in enumerate((self.primary, self.swapped)):
+            for row in rows:
+                seat = row["Seat"]
+                holder = 3 - seat if swap else seat
+                cards = ["a", "a", "b"] + (["c"] if holder == 2 else [])
+                row["MulliganTrial"] = dict(Seat=holder, Cards=cards, Kept=[True] + [False] * (len(cards) - 1))
+                # 物理座 2 先提交，首个行动座和实际先手不同。后手的合法集合含硬币。
+                times = [dict(Seat=s, Turn=0, Ms=1, LegalCount=n, LegalIndex=1) for s, n in ((2, 32), (1, 8))]
+                times += [dict(Seat=seat, Turn=1, Ms=2, LegalCount=1, LegalIndex=0) for _ in range(row["Steps"])]
+                row.update(FirstSeat=1, DecisionTimes=times, OpponentSteps=0)
+        return deepcopy((self.primary, self.swapped))
+
+    def compare_mulligan_pair(self, reference):
+        current, hands = {}, {}
+        analyze(self.plan, self.train, self.decks, self.primary, self.swapped, by_seed=current, openings=hands)
+        with tempfile.TemporaryDirectory() as tmp, patch("duel_report.read_plan", return_value=self.plan):
+            for name, rows in zip(("primary", "opponent"), reference):
+                (Path(tmp) / f"{name}-0.jsonl").write_text("\n".join(map(json.dumps, reversed(rows))))
+            return compare_run(Path(tmp), self.plan, self.train, self.decks, current, None, openings=hands)
+
+    def test_mulligan_pair_separates_fixed_side_choices_context_and_outcomes(self):
+        reference = self.mulligan_pair()
+        primary, swap = self.primary, self.swapped
+        primary[0]["DecisionTimes"][0]["LegalIndex"] = 0  # 只改固定方
+        primary[0]["Winner"] = 2
+        for row in (primary[1], primary[2], swap[0]):
+            trial = row["MulliganTrial"]
+            trial["Kept"][:2] = [False, True]
+            holder = trial["Seat"]
+            row["DecisionTimes"][2 - holder]["LegalIndex"] = 5 if holder == 1 else 17
+        primary[2]["DecisionTimes"][0]["LegalIndex"] = 0
+        primary[2]["Winner"] = 1
+        swap[0]["DecisionTimes"][1]["LegalIndex"] = 0
+        swap[0]["Winner"] = 1
+        # 合法数不同不能比较下标。既覆盖同下标换留牌，也覆盖换下标未换留牌。
+        primary[3]["DecisionTimes"][1].update(LegalCount=16, LegalIndex=0)
+        swap[1]["DecisionTimes"][0]["LegalIndex"] = 0
+        swap[1]["DecisionTimes"][1]["LegalCount"] = 16
+        swap[1]["MulliganTrial"]["Kept"][:2] = [False, True]
+        times = swap[2]["DecisionTimes"]
+        times[:2] = reversed(times[:2])
+        swap[3]["Winner"] = 1  # 换牌记录相同，平局变胜
+
+        paired = self.compare_mulligan_pair(reference)
+        self.assertEqual((paired["changed_hands"], paired["total"]["delta"]), (4, 0.))
+        t0 = paired["mulligan_t0"]
+        self.assertEqual(t0["candidate"], dict(same=3, index=3, context=2))
+        self.assertEqual(t0["baseline"], dict(same=2, index=4, context=2))
+        self.assertEqual(t0["outcomes"], {
+            "candidate_only": {"games": 1, "W->W": 1}, "baseline_only": {"games": 1, "W->L": 1},
+            "both_candidate_first": {"games": 1, "W->L": 1}, "both_baseline_first": {"games": 1, "L->W": 1},
+            "context": {"games": 3, "L->L": 2, "W->W": 1}, "same": {"games": 1, "D->W": 1}})
+
+    def test_mulligan_pair_keeps_flips_with_identical_openings(self):
+        reference = self.mulligan_pair()
+        self.swapped[0]["Winner"] = 1
+        self.swapped[0]["DecisionTimes"][2].update(LegalCount=2, LegalIndex=1)
+        paired = self.compare_mulligan_pair(reference)
+        self.assertEqual((paired["changed_hands"], paired["total"]["delta"]), (0, -1 / 8))
+        same = paired["mulligan_t0"]["outcomes"]["same"]
+        self.assertEqual((same["games"], same["W->L"]), (8, 1))
+
+    def test_mulligan_pair_requires_consistent_holder_slots_and_trace_on_both_arms(self):
+        reference = self.mulligan_pair()
+        for row in (self.primary[1], reference[1][0]):  # 两个持牌方向均由座 2 换牌
+            choice, trial = row["DecisionTimes"][0], row["MulliganTrial"]
+            for target, change in ((choice, dict(LegalIndex=17)), (trial, dict(Kept=[False, True, False, False]))):
+                with patch.dict(target, change), self.assertRaisesRegex(ValueError, "candidate mulligan"):
+                    self.compare_mulligan_pair(reference)
+            fixed = row["DecisionTimes"][1]
+            with patch.dict(fixed), self.assertRaisesRegex(ValueError, "Incomplete"):
+                del fixed["LegalIndex"], fixed["LegalCount"]
+                self.compare_mulligan_pair(reference)
+        for row in reference[0] + reference[1]:
+            for action in row["DecisionTimes"]:
+                del action["LegalIndex"], action["LegalCount"]
+        with self.assertRaisesRegex(ValueError, "trace coverage"):
+            self.compare_mulligan_pair(reference)
 
     def test_new_deck_side_follows_holder_across_rounds(self):
         self.train = {5: ("B #2", "B #2")}

@@ -7,6 +7,7 @@ import json
 import math
 from pathlib import Path
 from statistics import NormalDist
+from typing import NamedTuple
 
 from deck_pool import read_holdout, read_plan, read_plans, similar_groups
 
@@ -162,6 +163,73 @@ def paired_rates(current, reference):
     return dict(seeds=n, reference_winrate=sum(reference.values()) / (4 * n), delta=mean, ci95=ci)
 
 
+class Opening(NamedTuple):
+    cards: tuple[str, ...]
+    kept: tuple[bool, ...]
+    actions: dict[int, tuple[int, int, int]]
+    outcome: str
+
+
+def mulligan_actions(record):
+    # timed_result 已核对前两项恰好是两座的 T0。只保存这两项，不保留整局时序。
+    actions = {}
+    for order, t in enumerate(record.get("DecisionTimes", ())[:2]):
+        if "LegalIndex" not in t and "LegalCount" not in t:
+            continue
+        n, i = t.get("LegalCount"), t.get("LegalIndex")
+        if type(n) is not int or type(i) is not int or not 0 <= i < n:
+            raise ValueError("Invalid mulligan action index")
+        actions[t["Seat"]] = (order, n, i)
+    if len(actions) == 1:
+        raise ValueError("Incomplete mulligan action trace")
+    return actions
+
+
+def compare_openings(reference, current):
+    if reference.keys() != current.keys():
+        raise ValueError("Cannot compare full and mulligan-only duels")
+    if not reference:
+        return {}
+    changed = 0
+    roles = {role: Counter(same=0, index=0, context=0) for role in ("candidate", "baseline")}
+    outcomes = defaultdict(Counter)
+    for key, before in reference.items():
+        after = current[key]
+        if before.cards != after.cards:
+            raise ValueError(f"Different mulligan offers at {key}")
+        kept_changed = before.kept != after.kept
+        changed += kept_changed
+        if bool(before.actions) != bool(after.actions):
+            raise ValueError(f"Different mulligan trace coverage at {key}")
+        if not before.actions:
+            continue
+        _, seat, swap = key
+        holder = 3 - seat if swap else seat
+        changes = {}
+        for role, actor in (("candidate", holder), ("baseline", 3 - holder)):
+            a, b = before.actions[actor], after.actions[actor]
+            kind = "context" if a[:2] != b[:2] else "index" if a[2] != b[2] else "same"
+            roles[role][kind] += 1
+            changes[role] = kind
+        # LegalIndex 按实体号集合排序，Kept 按原手牌槽位。只在同一上下文核对两者是否同时变化。
+        if changes["candidate"] != "context" and (changes["candidate"] == "index") != kept_changed:
+            raise ValueError(f"Inconsistent candidate mulligan index and kept slots at {key}")
+        if "context" in changes.values():
+            group = "context"
+        elif kept_changed and changes["baseline"] == "index":
+            group = "both_candidate_first" if before.actions[holder][0] == 0 else "both_baseline_first"
+        elif kept_changed:
+            group = "candidate_only"
+        else:
+            group = "baseline_only" if changes["baseline"] == "index" else "same"
+        outcomes[group]["games"] += 1
+        outcomes[group][f"{before.outcome}->{after.outcome}"] += 1
+    result = dict(changed_hands=changed)
+    if outcomes:
+        result["mulligan_t0"] = dict(**roles, outcomes=outcomes)
+    return result
+
+
 def exposure_levels(decks):
     definitions = dict(exact={label: d.key() for label, d in decks.items()}, similar=similar_groups(decks))
     archetypes = {label: label.rsplit(" #", 1)[0] for label in decks}
@@ -231,6 +299,8 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_se
             candidate = seat
             if swapped:
                 a, b, candidate = b, a, 3 - seat
+            if turn_budget_ms is not None or any(timing_fields):
+                late = timed_result(record, candidate, turn_budget_ms or math.inf, turns, decisions)
             if "MulliganTrial" in record:
                 trial = record["MulliganTrial"]
                 cards, kept = trial["Cards"], trial["Kept"]
@@ -239,11 +309,10 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_se
                         or not all(isinstance(c, str) and c and c != "GAME_005" for c in cards)
                         or len(kept) != len(cards) or not all(type(k) is bool for k in kept)):
                     raise ValueError("Invalid mulligan trial")
-                hands[seed, seat, swapped] = (cards, kept)
+                hands[seed, seat, swapped] = Opening(tuple(cards), tuple(kept), mulligan_actions(record),
+                                                     "D" if not winner else "W" if winner == candidate else "L")
             result = seed, winner, candidate
             total.add(*result)
-            if turn_budget_ms is not None or any(timing_fields):
-                late = timed_result(record, candidate, turn_budget_ms or math.inf, turns, decisions)
             if turn_budget_ms is not None:
                 if late:
                     timeouts["candidate" if late == candidate else "baseline"] += 1
@@ -286,8 +355,10 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_se
     if hands:
         if len(hands) != total.games:
             raise ValueError("Mixed full and mulligan-only duels")
-        tables["mulligan_only"] = dict(games=len(hands), offered=sum(len(c) for c, _ in hands.values()),
-                                       kept=sum(sum(k) for _, k in hands.values()))
+        if len({bool(h.actions) for h in hands.values()}) != 1:
+            raise ValueError("Mixed mulligan action traces")
+        tables["mulligan_only"] = dict(games=len(hands), offered=sum(len(h.cards) for h in hands.values()),
+                                       kept=sum(sum(h.kept) for h in hands.values()))
         if openings is not None:
             openings.update(hands)
 
@@ -459,13 +530,8 @@ def compare_run(directory, plan, train, decks, current, budget, *, mode=None, op
         raise ValueError("Different search time controls")
     if current.get("initiative") != reference.get("initiative"):
         raise ValueError("Different or missing initiative across paired games")
-    if hands.keys() != (openings or {}).keys():
-        raise ValueError("Cannot compare full and mulligan-only duels")
     paired = {key: paired_rates(wins, reference[key]) for key, wins in current.items() if key != "initiative"}
-    if hands:
-        if any(cards != openings[key][0] for key, (cards, _) in hands.items()):
-            raise ValueError("Different mulligan offers")
-        paired["changed_hands"] = sum(kept != openings[key][1] for key, (_, kept) in hands.items())
+    paired.update(compare_openings(hands, openings or {}))
     return paired
 
 
