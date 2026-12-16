@@ -33,6 +33,7 @@ def rows(report, segmented=False):
                 continue
             row = dict(**key, **{k: data[k] for k in ("games", "seeds", "rows")}, **m["parameters"])
             row.update({k: m[k] for k in POLICY})
+            row["top1_gap"] = m.get("top1_gap")
             for name in ACTIONS + DECK:
                 part = segments.get(name, {"rows": 0, "contribution": 0.})
                 for k in ("rows", "kl", "contribution"):
@@ -43,7 +44,7 @@ def rows(report, segmented=False):
             ref, diff = next(((k.removeprefix("delta_kl_vs_"), v) for k, v in m.items()
                               if k.startswith("delta_kl_vs_")), (None, {}))
             row.update(reference=ref, actions_8_plus_seeds=data.get("actions_8_plus_seeds"))
-            for metric in ("kl", *POLICY[3:], "actions_8_plus"):
+            for metric in ("kl", *POLICY[3:], "actions_8_plus", "top1", "top1_gap"):
                 prefix = "" if metric == "kl" else metric + "_"
                 part = diff if metric == "kl" else diff.get(metric, {})
                 if part:

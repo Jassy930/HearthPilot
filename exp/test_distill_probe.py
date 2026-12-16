@@ -40,6 +40,17 @@ def test_top_three_ranks_legal_ties_in_original_order():
     s = scores(batch, groups(batch), target, target, logits)
     assert s["top3"].tolist() == [1., 0.]
     assert s["top1"].tolist() == [0., 0.]
+    assert s["top1_gap"].tolist() == [1., 1.]
+
+
+def test_top1_gap_distinguishes_tied_and_near_tied_targets():
+    info = torch.zeros((3, 3, 5), dtype=torch.long)
+    batch = dict(act_mask=torch.tensor([[True, True, False]] * 3), act_info=info, act_ids=info[:, :, :2])
+    target = torch.tensor([[.5, .5, 0.], [.505, .495, 0.], [.1, .9, 0.]], dtype=torch.double)
+    logits = torch.tensor([[0., 1., -torch.inf]] * 3)
+    s = scores(batch, groups(batch), target, target, logits)
+    assert s["top1"].tolist() == [0., 0., 1.]
+    assert s["top1_gap"].tolist() == pytest.approx([0., .01, 0.])
 
 
 def test_value_metrics_draws_and_empty_class():
@@ -78,7 +89,7 @@ def test_single_pass_can_pair_each_student_with_its_parent():
         delta = scores[model]["kl"] - scores[base]["kl"]
         diff = scores[model]["delta_kl_vs_" + base]
         assert diff["ci95"] == pytest.approx([delta, delta])
-        for key in ("type", "source", "target", "branch"):
+        for key in ("type", "source", "target", "branch", "top1", "top1_gap"):
             part = scores[model][key] - scores[base][key]
             assert diff[key]["ci95"] == pytest.approx([part, part])
     assert "delta_kl_vs_C" not in scores["E"]
@@ -101,6 +112,8 @@ def test_public_tables_keep_splits_paired_deltas_and_empty_buckets():
     assert len(table) == 6 and table[2]["split"] == "validation" and table[-1]["split"] == "holdout"
     assert table[2]["reference"] == "B" and table[2]["ci95_low"] is None
     assert table[2]["delta"] == pytest.approx(table[2]["kl"] - table[1]["kl"])
+    for metric in ("top1", "top1_gap"):
+        assert table[2][metric + "_delta"] == pytest.approx(table[2][metric] - table[1][metric])
     assert table[2]["actions_8_plus_kl"] is None and table[2]["eot_rows"] == 0
     assert {r["segment"] for r in rows(report, True)} >= {"class_MAGE", "class_ROGUE"}
     data["models"]["B"]["segments"]["actions_2"]["rows"] += 1

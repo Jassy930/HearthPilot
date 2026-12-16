@@ -44,8 +44,11 @@ def scores(batch, levels, target, prior, logits):
     # 并列概率按合法动作原顺序判定。短动作表不把填充位当作命中。
     order = prediction.argsort(dim=-1, descending=True, stable=True)
     best = target.argmax(-1, keepdim=True)
+    # 目标概率并列时，首选序号可能不同，但选择另一项没有概率损失。
+    gap = target.gather(1, best) - target.gather(1, order[:, :1])
     result = dict(kl=total, prior_to_model=divergence(prior, prediction).sum(-1),
                   top1=(order[:, 0] == best[:, 0]).double(), top3=(order[:, :3] == best).any(-1).double(),
+                  top1_gap=gap.squeeze(1),
                   entropy=-torch.xlogy(prediction, prediction).sum(-1),
                   **parts)
     for t in (.7, .85, 1.15, 1.3):
@@ -193,7 +196,7 @@ class DistillProbe:
             metrics = {k[1]: float(v.mean()) for k, v in data.items() if isinstance(k, tuple) and k[0] == name}
             metrics["segments"] = {key: dict(rows=int(mask.sum()), contribution=float(kl[mask].sum() / len(n)),
                                               **{m: float(data[name, m][mask].mean()) for m in
-                                                 ("kl", "top1", "top3", "type", "source", "target", "branch")})
+                                                 ("kl", "top1", "top3", "top1_gap", "type", "source", "target", "branch")})
                                    for key, mask in strata.items() if mask.any()}
             if self.pool is not None:
                 metrics["parameters"] = self.params[name]
@@ -211,7 +214,7 @@ class DistillProbe:
             if name != reference:
                 delta = data[name, "kl"] - data[reference, "kl"]
                 diff = paired_gain(delta, cluster)
-                for key in ("type", "source", "target", "branch"):
+                for key in ("type", "source", "target", "branch", "top1", "top1_gap"):
                     diff[key] = paired_gain(data[name, key] - data[reference, key], cluster)
                 if len(complex_seeds):
                     diff["actions_8_plus"] = paired_gain(delta[complex_rows], complex_cluster)
