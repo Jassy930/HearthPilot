@@ -487,6 +487,48 @@ class PostgameTest(unittest.TestCase):
         self.assertEqual(requests, [])
         self.assertEqual([r["skip"] for r in rows], ["起手与牌表不符"] * 3)
 
+    def test_mulligan_identity_conflict_invalidates_later_deck_accounting(self):
+        offer = "Entities[2]=[id=40 cardId=DINO_401"
+        send = "GameState.SendChoices() - id=1"
+        reveal = power("SHOW_ENTITY - Updating Entity=40 CardID=CORE_EX1_391", "tag=COST value=1")
+        for hogger, text in ((False, choices()), (True, hogger_game())):
+            for order, bad in (
+                ("reveal first", text.replace(offer, "Entities[2]=[id=40 cardId=CORE_EX1_391")),
+                ("offer first", text.replace("Entity=40 CardID=DINO_401", "Entity=40 CardID=")
+                                    .replace(send, reveal + send)),
+            ):
+                self.log.write_text(bad)
+                for context in (False, True):
+                    with self.subTest(hogger=hogger, order=order, context=context):
+                        requests, rows = review(self.log, 1, code(hogger=hogger), deck_context=context)
+                        self.assertEqual(len(requests), 0)
+                        self.assertEqual([row.get("skip") for row in rows],
+                                         ["换牌候选与手牌牌号冲突"] * (2 if hogger else 3))
+
+    def test_mulligan_missing_id_and_changes_after_send(self):
+        text = choices()
+        self.log.write_text(text)
+        baseline, _ = review(self.log, 1, code())
+        for field in ("Entity=40 CardID=", "id=40 cardId="):
+            self.log.write_text(text.replace(field + "DINO_401", field))
+            self.assertEqual(review(self.log, 1, code())[0], baseline)
+        returned = power("TAG_CHANGE Entity=40 tag=ZONE value=DECK")
+        played = power("TAG_CHANGE Entity=32 tag=ZONE value=GRAVEYARD")
+        for eid, events in (
+            (41, returned + power("SHOW_ENTITY - Updating Entity=41 CardID=CORE_EX1_391",
+                                  "tag=ZONE value=HAND", "tag=ZONE_POSITION value=3", "tag=COST value=1")),
+            (40, power("CHANGE_ENTITY - Updating Entity=40 CardID=CORE_EX1_391", "tag=COST value=1")),
+        ):
+            self.log.write_text(text.replace(returned, events).replace(
+                played, played + power(f"TAG_CHANGE Entity={eid} tag=ZONE_POSITION value=2")))
+            requests, rows = review(self.log, 1, code())
+            self.assertEqual(requests[0], baseline[0])
+            self.assertEqual([r["kind"] for r in rows], ["mulligan", "advise", "choose"])
+            play = json.loads(requests[1])
+            card = play["ownHand"][-1]
+            self.assertEqual((card["entityId"], card["cardId"], card["cost"]), (eid, "CORE_EX1_391", 1))
+            self.assertEqual(play["ownDeckRemaining"].count("DINO_401"), int(eid == 41))
+
     def test_mulligan_uses_latest_known_cost_and_class_only_once(self):
         text = choices()
         hero = text[text.index("GameState.DebugPrintPower() - FULL_ENTITY - Creating ID=21"):

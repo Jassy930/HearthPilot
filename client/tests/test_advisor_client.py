@@ -500,6 +500,16 @@ class AdvisorClientTests(unittest.TestCase):
         self.tracker.feed_line("PowerProcessor.EndCurrentTaskList() - m_currentTaskList=45")
         self.assertEqual("choose", self.tracker.advisor_request()["type"])
 
+    def test_conflicting_mulligan_preserves_revealed_hand_until_next_game(self):
+        offer = "GameState.DebugPrintEntityChoices() - "
+        self.tracker.feed_line(offer + "id=1 Player=Local ChoiceType=MULLIGAN CountMin=0 CountMax=3")
+        self.tracker.feed_line(offer + "Entities[0]=[id=31 cardId=TLC_602 player=1]")
+        self.assertTrue(self.tracker.mulligan_card_conflict)
+        hand = self.tracker.entities[31]
+        self.assertEqual((hand.card_id, hand.itag("COST")), ("CORE_EX1_606", 3))
+        self.tracker.feed_line("GameState.DebugPrintPower() - CREATE_GAME")
+        self.assertFalse(self.tracker.mulligan_card_conflict)
+
     def test_mulligan_count_max_4_without_coin_entity_still_sets_offer(self):
         power = "GameState.DebugPrintPower() - "
         offer = "GameState.DebugPrintEntityChoices() - "
@@ -1315,8 +1325,8 @@ class OverlayTests(unittest.TestCase):
         tracker.feed_line("GameState.DebugPrintPower() - TAG_CHANGE Entity=1 tag=STEP value=BEGIN_MULLIGAN")
         tracker.feed_line("GameState.DebugPrintPower() - TAG_CHANGE Entity=2 tag=MULLIGAN_STATE value=INPUT")
         tracker.feed_line(choices + "id=8 Player=Local ChoiceType=MULLIGAN CountMin=0 CountMax=3")
-        for index, entity in enumerate((31, 32, 33)):
-            tracker.feed_line(choices + f"Entities[{index}]=[id={entity} cardId=TEST_001 player=1]")
+        for index, card in enumerate(("CORE_EX1_606", "CORE_EX1_606", "TEST_001")):
+            tracker.feed_line(choices + f"Entities[{index}]=[id={31 + index} cardId={card} player=1]")
         app._request_current_advice()
         self.assertEqual("mulligan", app._submit_advice.call_args.args[0]["type"])
         tracker.feed_line("GameState.DebugPrintPower() - TAG_CHANGE Entity=2 tag=MULLIGAN_STATE value=DEALING")

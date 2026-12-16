@@ -213,6 +213,7 @@ class PowerLogTracker:
         self.last_attack = None
         self.last_deck_action = None
         self.mulligan_offer = None
+        self.mulligan_card_conflict = False
         self.mulligan_kept = None
         self.reading_mulligan_picks = False
         self.has_task_list_stream = False
@@ -1175,6 +1176,11 @@ class PowerLogTracker:
                 choice["discover_layout"] = False
             if not choice["discover_layout"]:
                 return None
+            # 换牌列表可补全匿名实体，但不能把另一张牌的牌号和已亮手牌的费用拼起来。
+            if entity.card_id not in ("", "UNKNOWN", "INVALID", "UNKNOWN_SECRET", cid):
+                self.mulligan_card_conflict = True
+                choice["discover_layout"] = False
+                return None
             if cid:
                 entity.card_id = cid
             choice["entities"].append((eid, cid))
@@ -1463,6 +1469,10 @@ class PowerLogTracker:
         if self.mulligan_offer and self.mulligan_kept is None and self._mulligan_input():
             # 选项 ID 先到，英雄和费用可能在发送换牌前才补齐。
             offer = self.mulligan_offer[1]
+            if any(self.entities[c["entityId"]].card_id != c["cardId"] for c in offer["offered"]):
+                self.mulligan_card_conflict = True
+            if self.mulligan_card_conflict:
+                return None
             cards = [dict(c, cost=self.entities[c["entityId"]].itag("COST")) for c in offer["offered"]]
             return self.build_mulligan_request(cards, offer["hasCoin"])
         if not self.is_our_main_turn():
