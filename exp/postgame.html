@@ -26,7 +26,7 @@ summary{color:var(--a);padding:10px 0}hr{border:0;border-top:1px solid var(--rul
  <header><div><small>HearthPilot　/　赛后复核</small><h1>同一局面，两份首选</h1></div>
  <button id="save">保存盲评记录</button></header>
  <p id="coverage"></p>
- <p class="note">只核对发送时的动作类型、来源和目标。站位、分支和实际结算另查。同名牌可能有不同增益。</p>
+ <p class="note">普通动作核对发送时的类型、来源和目标。发现单列，换牌勾选、站位、分支和实际结算另查。同名牌可能有不同增益。</p>
  <section id="items" aria-label="按提交顺序复盘"></section>
  <details id="key"><summary>揭晓甲乙身份和首步耗时</summary><p id="models"></p></details>
  <footer>偏好只保留到关闭页面。保存的记录不含游戏日志、牌表或账号。真人后续牌局不能计为模型胜负。</footer>
@@ -42,7 +42,10 @@ const add=(parent,tag,text="",cls="")=>{
  return e
 }
 const verbs={END_TURN:"结束回合",PLAY_CARD:"打出",HERO_ATTACK:"英雄攻击",MINION_ATTACK:"随从攻击",
- HERO_POWER:"英雄技能",ACTIVATE_LOCATION:"使用地标"}
+ HERO_POWER:"英雄技能",ACTIVATE_LOCATION:"使用地标",ACTIVATE_OLD_GOD:"激活古神",
+ TRADE_CARD:"交易",PREPARE_CARD:"准备",CHOOSE:"选择"}
+const classes={DEATHKNIGHT:"死亡骑士",DEMONHUNTER:"恶魔猎手",DRUID:"德鲁伊",HUNTER:"猎人",MAGE:"法师",
+ PALADIN:"圣骑士",PRIEST:"牧师",ROGUE:"潜行者",SHAMAN:"萨满祭司",WARLOCK:"术士",WARRIOR:"战士"}
 const passed=new Set(["首选来源目标一致","首选来源目标分歧","同名不同副本，单列"])
 let accepted=0,unmasked=false
 const votes=[]
@@ -60,10 +63,18 @@ data.rows.forEach((row,index)=>{
  function hero(h,side){
    labels.set(h.entityId,side+"英雄")
    labels.set(h.heroPowerEntityId,card(h.heroPowerId))
-   return side+" "+card(h.cardId||h.class)+"　"+(h.baseHealth-h.damage)+" 血  "+h.armor+" 甲"
+   const w=h.weapon
+   return side+" "+(data.names[h.cardId]||classes[h.class]||h.class)+"　"+(h.baseHealth-h.damage)+" 血  "+h.armor+" 甲"+
+     (h.frozen?" 冻结":"")+(h.immune?" 免疫":"")+(w?"　"+card(w.cardId)+" "+w.attack+" 攻 "+(w.durability-w.damage)+" 耐久":"")
  }
  function list(group,board){
-   return group.map(x=>label(x.entityId)+(board?" "+x.attack+"/"+(x.health-x.damage):" "+x.cost+"费")).join("　")||"空"
+   return group.map(x=>{
+     const name=label(x.entityId)
+     if(!board)return name+" "+x.cost+"费"
+     if(x.isLocation)return name+" "+(x.health-x.damage)+" 耐久"+(x.cooldown?" 冷却中":"")
+     return name+" "+x.attack+"/"+(x.health-x.damage)+(x.taunt?" 嘲讽":"")+(x.divineShield?" 圣盾":"")+
+       (x.frozen?" 冻结":"")+(x.dormant?" 休眠":"")+(x.stealth?" 潜行":"")+(x.immune?" 免疫":"")
+   }).join("　")||"空"
  }
  const info=add(box,"section")
  if(s.ownHero){
@@ -73,12 +84,16 @@ data.rows.forEach((row,index)=>{
    add(info,"p","我方场上　"+list(s.ownBoard,true),"note")
    add(info,"p","对方场上　"+list(s.enemyBoard,true),"note")
    add(info,"p","手牌　"+list(s.ownHand))
- }else add(info,"p","起手　"+list(s.offered))
- if(s.choiceOptions)add(info,"p","候选　"+list(s.choiceOptions))
+ }else{
+   add(info,"p","对手 "+(classes[s.opponentClass]||s.opponentClass)+"　"+(s.hasCoin?"后手 · 有硬币":"先手"))
+   add(info,"p","起手　"+list(s.offered))
+ }
+ if(s.choiceOptions)add(info,"p",(s.choiceSource?card(s.choiceSource)+" · ":"")+"候选　"+list(s.choiceOptions))
  function action(step){
    if(!step)return "暂不判断"
    const src=step.sourceEntityId??step.source,dst=step.targetEntityId??step.target
-   return (verbs[step.type]||step.type)+(src?" "+label(src):"")+(dst?" → "+label(dst):"")
+   return (verbs[step.type]||step.type)+(src?" "+label(src):"")+(step.ability?" · "+card(step.ability):"")+
+     (dst?" → "+label(dst):"")
  }
  add(box,"hr")
  const pair=add(box,"div","","pair")

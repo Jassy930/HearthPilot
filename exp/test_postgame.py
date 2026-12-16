@@ -342,6 +342,22 @@ class PostgameTest(unittest.TestCase):
         self.log.write_text(choices().replace("SendChoices() - id=43", "SendChoices() - id=42"))
         self.assertEqual(review(self.log, 1, code())[1][-1]["skip"], "选择编号不符")
 
+    def test_single_discover_send_is_separate_from_the_model_request(self):
+        send = "GameState.SendChoices() - id=43"
+        text = choices()
+        self.log.write_text(text)
+        requests, _ = review(self.log, 1, code())
+        pick = " m_chosenEntities[0]=[entityName=x id=73 zone=SETASIDE zonePos=0 cardId=CORE_EX1_391 player=1]"
+        for tail, result in ((pick, 73), (pick.replace("id=73", "id=74").replace("CORE_EX1_391", "CATA_581"), 74),
+                             ("", None), (pick.replace("73", "75"), None), (pick.replace("player=1", "player=2"), None),
+                             (pick * 2, None), (pick.replace("[0]", "[1]"), None), (pick.replace("391", "606"), None),
+                             ("\n" + pick, None)):
+            self.log.write_text(text.replace(send, send + tail))
+            current, rows = review(self.log, 1, code())
+            self.assertEqual(current, requests)
+            self.assertEqual(rows[2]["actual"], dict(type="CHOOSE", source=result, target=0) if result else None)
+            self.assertIsNone(rows[0]["actual"])
+
     def test_checks_requests_and_models_before_revealing_results(self):
         requests = review(self.log, 1, code())[0]
         runs = {}
@@ -362,3 +378,16 @@ class PostgameTest(unittest.TestCase):
         runs["exflat"]["answers"][0]["model"] = "r12a"
         with self.assertRaises(ValueError):
             load_answers(data, requests)
+
+    def test_review_names_choice_source_abilities_and_weapons_without_exporting_the_deck(self):
+        self.log.write_text(choices())
+        requests, rows = review(self.log, 1, code())
+        state = json.loads(requests[1])
+        state["ownHero"]["weapon"] = dict(cardId="CS2_106", attack=3, durability=2, damage=0)
+        requests[1] = json.dumps(state)
+        rows[1]["models"] = [dict(step=dict(type="ACTIVATE_OLD_GOD", ability=ability))
+                             for ability in ("BE_013t1", "BE_013t2")]
+        page = render(rows, requests, list(MODELS))
+        for label in ("克苏恩的愤怒", "克苏恩的领域", "炽炎战斧", "梦魇之王萨维斯", '"hasCoin":false'):
+            self.assertIn(label, page)
+        self.assertNotIn(code(), page)

@@ -14,7 +14,8 @@ from deck_pool import decode_deck
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from client.hs_config import find_latest_session_dir, log_roots
 from client.power_log_parser import (CLASS_ENUM_MAP, HERO_CLASS_PREFIX, OLD_GOD_CARD_IDS, PowerLogTracker,
-                                     RE_OPTION, RE_OPTIONS, RE_OPTION_TARGET, RE_POWER, RE_TAG_CHANGE)
+                                     RE_BLOCK_REF_FIELD, RE_OPTION, RE_OPTIONS, RE_OPTION_TARGET, RE_POWER,
+                                     RE_TAG_CHANGE, normalize_card_id)
 
 POOL = Path(__file__).with_name("standard-decks-v3722.json")
 SEARCH = ("search_mode=gumbel rollout_k=16 lethal_k=64 gumbel_m=8 rollout_temp=0.7 eot_eval=neural "
@@ -198,6 +199,22 @@ def actual(line, options, tracker, req):
                 position=fields.get("Position"))
 
 
+def sent_choice(tail, local, req):
+    # 仅接受与选择编号同行的一张明牌。换牌集合的极性及跨行回显都不推断。
+    match = re.fullmatch(r"\s+m_chosenEntities\[0\]=\[([^\[\]]+)\]\s*", tail)
+    if req["type"] != "choose" or not match:
+        return None
+    pairs = RE_BLOCK_REF_FIELD.findall(match[1])
+    fields = dict(pairs)
+    if len(fields) != len(pairs) or fields.get("player") != str(local):
+        return None
+    for card in req["choiceOptions"]:
+        if (str(card["entityId"]) == fields.get("id")
+                and card["cardId"] == normalize_card_id(fields.get("cardId"))):
+            return dict(type="CHOOSE", source=card["entityId"], target=0)
+    return None
+
+
 def compare(tracker, req, played, reply):
     if not reply.get("ok") or reply.get("type") != req["type"] or reply.get("planReused"):
         return dict(status="顾问响应异常")
@@ -276,7 +293,8 @@ def review(path, number, code="", answers=()):
                 row["request"] = len(requests)
                 requests.append(json.dumps(req, separators=(",", ":")))
                 row["kind"] = req["type"]
-                row["actual"] = actual(line, options, tracker, req) if send else None
+                row["actual"] = (actual(line, options, tracker, req) if send
+                                 else sent_choice(line[choice.end():], tracker.local_player_id, req))
                 row["models"] = [compare(tracker, req, row["actual"], a[row["request"]]) for a in answers]
             else:
                 row["skip"] = reason
@@ -335,15 +353,16 @@ def render(rows, requests, order):
             shown.append(row)
             continue
         req = json.loads(requests[row["request"]])
-        state = {k: req[k] for k in ("ownHero", "enemyHero", "ownBoard", "enemyBoard", "ownHand",
-                                    "offered", "choiceOptions", "enemyHandCount", "opponentClass") if k in req}
+        state = {k: req[k] for k in ("ownHero", "enemyHero", "ownBoard", "enemyBoard", "ownHand", "offered",
+                                    "choiceOptions", "choiceSource", "enemyHandCount", "opponentClass", "hasCoin")
+                 if k in req}
+        ids = {state.get("choiceSource")}
+        ids.update(m.get("step", {}).get("ability") for m in row["models"])
         for group in state.values():
             for item in group if isinstance(group, list) else [group]:
                 if isinstance(item, dict):
-                    for key in ("cardId", "heroPowerId"):
-                        cid = item.get(key)
-                        if cid and cid in names:
-                            used[cid] = names[cid]
+                    ids.update((item.get("cardId"), item.get("heroPowerId"), (item.get("weapon") or {}).get("cardId")))
+        used.update({cid: names[cid] for cid in sorted(ids & names.keys())})
         shown.append(dict(row, state=state))
     data = dict(rows=shown, names=used, order=[MODELS[m] for m in order])
     payload = json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
