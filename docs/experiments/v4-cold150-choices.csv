@@ -1,0 +1,6 @@
+group,roots,ended,before_keep,before_stop,before_spend,before_continue,no_visits,partial,chosen_unvisited,q_tied,chosen_outside_q_top,prior_tied,target_tied,to_end,from_end,same,other_action,seeds,end_rate_delta,ci95_low,ci95_high
+chose_continue,194,0,194,37,192,194,0,0,0,14,0,1,0,,,,,,,,
+chose_end,16,16,16,10,16,16,0,0,0,0,0,0,0,,,,,,,,
+forced,7,7,7,7,0,0,,,,,,,,,,,,,,,
+prior,195,,,,,,,,,,,,,0,16,126,53,108,-0.08205128205128205,-0.12652563487576446,-0.03757692922679966
+target,196,,,,,,,,,,,,,0,16,137,43,108,-0.08163265306122448,-0.1259036558025463,-0.03736165031990265
