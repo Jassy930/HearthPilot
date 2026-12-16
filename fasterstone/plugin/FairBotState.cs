@@ -2541,7 +2541,14 @@ public sealed class FairBotState
     // another stand-in, and removing the aura threw. The stand-in holds no buff, so the masked id leaves every aura.
     private static void ForgetAuraTarget(EngineGame game, int id)
     {
-        foreach (var aura in game.Auras) ForgetAuraTarget(aura, id);
+        for (int i = game.Auras.Count - 1; i >= 0; i--)
+        {
+            var aura = game.Auras[i];
+            // MultiAura.Remove 将容器留到下次更新，模板克隆会先按旧编号重新激活它。
+            if (aura is SabberStoneCore.Auras.MultiAura { On: false } && aura.Owner.Id == id)
+                game.RemoveAuraAt(i);
+            else ForgetAuraTarget(aura, id);
+        }
     }
 
     private static void ForgetAuraTarget(SabberStoneCore.Auras.IAura aura, int id)
