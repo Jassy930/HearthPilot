@@ -149,7 +149,15 @@ def source_action(tracker, source):
     return None
 
 
-def actual(line, options, tracker):
+def valid_target(req, action, target):
+    enemies = [req["enemyHero"], *req["enemyBoard"]]
+    if action in ("HERO_ATTACK", "MINION_ATTACK"):
+        return sum(e["entityId"] == target and not e.get("isLocation") for e in enemies) == 1
+    visible = [*enemies, req["ownHero"], *req["ownBoard"], *req["ownHand"]]
+    return not target or sum(e["entityId"] == target for e in visible) == 1
+
+
+def actual(line, options, tracker, req):
     fields = dict(re.findall(r"selected(Option|Target|SubOption|Position)=(-?\d+)", line))
     if "Option" not in fields or "Target" not in fields:
         return None
@@ -163,7 +171,7 @@ def actual(line, options, tracker):
     action = source_action(tracker, source)
     if kind != "POWER" or error != "NONE" or not action or int(fields.get("SubOption", -1)) != -1:
         return None
-    if action in ("HERO_ATTACK", "MINION_ATTACK") and not target:
+    if not valid_target(req, action, target):
         return None
     if not tracker.allows_advice(dict(type=action, sourceEntityId=source, targetEntityId=target)):
         return None
@@ -185,9 +193,9 @@ def compare(tracker, req, played, reply):
         return dict(status="换牌单列", keep=keep, replace=replace)
     if req["type"] == "choose":
         picks = [x for x in reply["options"] if x["recommended"]]
-        if len(picks) != 1 or not any(x["entityId"] == picks[0]["entityId"] and x["cardId"] == picks[0]["cardId"]
-                                      for x in req["choiceOptions"]):
-            return dict(status="选择不在选项中")
+        options = sorted((x["entityId"], x["cardId"]) for x in reply["options"])
+        if len(picks) != 1 or options != sorted((x["entityId"], x["cardId"]) for x in req["choiceOptions"]):
+            return dict(status="选择选项不符")
         return dict(status="选择单列", card=picks[0]["cardId"], entity=picks[0]["entityId"])
     if not reply.get("line"):
         return dict(status="缺少首步")
@@ -203,7 +211,7 @@ def compare(tracker, req, played, reply):
             return dict(result, status="模型动作类型不明确")
         if kind != step["type"]:
             return dict(result, status="模型动作与来源不符")
-        if kind in ("HERO_ATTACK", "MINION_ATTACK") and not step.get("targetEntityId"):
+        if not valid_target(req, kind, step.get("targetEntityId", 0)):
             return dict(result, status="未通过客户端选项核对")
     if not tracker.allows_advice(step):
         return dict(result, status="未通过客户端选项核对")
@@ -227,7 +235,7 @@ def review(path, number, code="", answers=()):
     tracker = PowerLogTracker("own", deck.main.elements() if deck else [], code)
     options = {}
     incomplete = False
-    sent_choices = set()
+    sent = set()
     requests, rows = [], []
     for i, line in lines:
         send = re.search(r"GameState\.SendOption\(\)\s*-\s*", line)
@@ -235,10 +243,10 @@ def review(path, number, code="", answers=()):
         if send or choice:
             # 先冻结请求。发送内容、真人选项和后续结算都不能进入推理文件。
             req, reason = snapshot(tracker, deck, int(choice[1]) if choice else None)
-            if choice:
-                if choice[1] in sent_choices:
-                    req, reason = None, "重复发送选择"
-                sent_choices.add(choice[1])
+            key = ("choice", int(choice[1])) if choice else ("option", tracker.options_id)
+            if key in sent:
+                req, reason = None, "重复发送选择"
+            sent.add(key)
             if send and (not options or tracker.options_id is None or incomplete):
                 req, reason = None, "缺少本次合法选项"
             row = dict(line=i, turn=tracker.event_turn, kind="option" if send else "choice")
@@ -247,7 +255,7 @@ def review(path, number, code="", answers=()):
                 row["request"] = len(requests)
                 requests.append(json.dumps(req, separators=(",", ":")))
                 row["kind"] = req["type"]
-                row["actual"] = actual(line, options, tracker) if send else None
+                row["actual"] = actual(line, options, tracker, req) if send else None
                 row["models"] = [compare(tracker, req, row["actual"], a[row["request"]]) for a in answers]
             else:
                 row["skip"] = reason

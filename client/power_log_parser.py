@@ -1133,10 +1133,13 @@ class PowerLogTracker:
             return None
         me = RE_CHOICE_ENT.match(body)
         if not me:
+            if body.startswith("Entities["):
+                self.pending_choice["discover_layout"] = False
             return None
         ref = me.group(2)
         entity_id = RE_BRACKET_ID.search(ref)
         if not entity_id:
+            self.pending_choice["discover_layout"] = False
             return None
         eid = int(entity_id.group(1))
         card = RE_CHOICE_CARD.search(ref)
@@ -1171,7 +1174,10 @@ class PowerLogTracker:
             if choice_pid is None:
                 player = re.search(r"\bplayer=(\d+)\b", ref)
                 choice_pid = int(player.group(1)) if player else self._get_entity(eid).itag("CONTROLLER")
-            if choice_pid == self.local_player_id and cid and all(i != eid for i, _ in self.pending_choice["entities"]):
+            if (choice_pid != self.local_player_id or cid in ("", "UNKNOWN", "INVALID", "UNKNOWN_SECRET")
+                    or any(i == eid for i, _ in self.pending_choice["entities"])):
+                self.pending_choice["discover_layout"] = False
+            else:
                 # Discover popups can offer cards from SETASIDE, DECK (e.g. Xavius/Dredge), HAND, or GRAVEYARD;
                 # Rewind tokens use buttons, not the Discover card layout.
                 if (cid in ("TIME_000ta", "TIME_000tb") or re.search(r"\bzone=PLAY\b", ref)

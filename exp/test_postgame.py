@@ -236,6 +236,41 @@ class PostgameTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "原始操作记录已改变"):
                 main()
 
+    def test_repeated_option_block_is_not_a_second_decision(self):
+        log = fixture()
+        block = log[log.index("GameState.DebugPrintOptions"):log.index("GameState.DebugPrintPower() - SHOW_ENTITY")]
+        self.log.write_text(log.replace(block, block * 2))
+        req, rows = review(self.log, 1, code())
+        self.assertEqual((len(req), len(rows)), (1, 2))
+        self.assertIn("skip", rows[1])
+
+    def test_attack_target_must_exist_in_the_frozen_enemy_board(self):
+        for target in (21, 20, 22, 722):
+            log = fixture().replace("mainEntity=[id=32] error=NONE errorParam=",
+                "mainEntity=[id=20] error=NONE errorParam=\n"
+                f"GameState.DebugPrintOptions() - target 0 entity=[id={target}] error=NONE")
+            self.log.write_text(log.replace("selectedTarget=0", f"selectedTarget={target}"))
+            answer = dict(ok=True, type="advise", nodes=16, elapsedMs=5,
+                          line=[dict(type="HERO_ATTACK", sourceEntityId=20, targetEntityId=target)])
+            _, rows = review(self.log, 1, code(), [[answer]])
+            self.assertEqual(rows[0]["actual"] is not None, target == 21)
+            self.assertEqual(rows[0]["models"][0]["status"] == "首选来源目标一致", target == 21)
+
+    def test_missing_duplicate_and_partial_discover_options(self):
+        log = choices()
+        for text in (log.replace("CATA_581", ""), log.replace("Entities[2]=[id=74", "Entities[2]=[id=73"),
+                     log.replace("Entities[2]=[id=74", "Entities[2]=[bad=74"),
+                     log.replace("Entities[2]=[id=74", "Entities[3]=[id=74")):
+            self.log.write_text(text)
+            self.assertIn("skip", review(self.log, 1, code())[1][-1])
+        self.log.write_text(log)
+        req, _ = review(self.log, 1, code())
+        offered = [dict(c, recommended=i == 1) for i, c in enumerate(json.loads(req[2])["choiceOptions"])]
+        for subset, valid in ((offered[::-1], True), (offered[:2], False), (offered[:2] + offered[:1], False)):
+            answers = [dict(ok=False), dict(ok=False), dict(ok=True, type="choose", options=subset)]
+            _, rows = review(self.log, 1, code(), [answers])
+            self.assertEqual(rows[-1]["models"][0]["status"] == "选择单列", valid)
+
     def test_mulligan_and_discover_use_only_matching_choice_ids(self):
         self.log.write_text(choices())
         requests, rows = review(self.log, 1, code())
