@@ -1,0 +1,3 @@
+model,seed,step,train_games,scope,games,params,policy_kl,turn0_auc,eot_auc,lr,elapsed_s,peak_cuda_bytes,train_wall_s
+exflat,42,0,7372,val,820,9735434,0.0461276,0.68456648,0.79433468,3e-06,,3235407872,
+exflat,42,1843,7372,val,820,9735434,0.0443834,0.69155116,0.79793311,3e-06,,3235407872,191.85
