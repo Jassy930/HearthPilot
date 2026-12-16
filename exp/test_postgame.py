@@ -268,12 +268,33 @@ class PostgameTest(unittest.TestCase):
     def test_compare_sources_and_reject_wrong_types(self):
         def reply(kind, source):
             return [dict(ok=True, type="advise", nodes=16, elapsedMs=4, planReused=False,
+                         rootChoices=4, searchRejected=False, policyFallback=False,
                          line=[dict(type=kind, sourceEntityId=source, targetEntityId=0)])]
 
         replies = [reply("PLAY_CARD", 32), reply("PLAY_CARD", 31), reply("HERO_POWER", 32)]
         _, rows = review(self.log, 1, code(), replies)
         self.assertEqual([m["status"] for m in rows[0]["models"]],
                          ["首选来源目标一致", "同名不同副本，单列", "模型动作与来源不符"])
+
+    def test_forced_moves_and_rejected_searches_stay_visible_but_do_not_score(self):
+        old = dict(ok=True, type="advise", nodes=16, elapsedMs=5,
+                   line=[dict(type="PLAY_CARD", sourceEntityId=32, targetEntityId=0)])
+        good = dict(old, rootChoices=4, searchRejected=False, policyFallback=False)
+        for reply, reason in ((old, "缺少搜索记录"),
+                              (dict(good, rootChoices=1, nodes=0), "引擎仅一项可选"),
+                              (dict(good, nodes=0), "搜索零访问"),
+                              (dict(good, nodes=0, searchRejected=True, policyFallback=True), "回退到策略网络"),
+                              (dict(good, searchRejected=True), "搜索存在拒绝")):
+            with self.subTest(reason):
+                _, rows = review(self.log, 1, code(), [[reply], [good]])
+                self.assertEqual(rows[0]["models"][0]["step"], old["line"][0])
+                self.assertEqual(rows[0]["models"][0]["status"], reason)
+                summary = review_summary(rows)
+                self.assertEqual(summary["excluded"], [1])
+                self.assertEqual(summary["checked"], [])
+                self.assertFalse(summary["sides"][1]["ms"])
+        _, rows = review(self.log, 1, code(), [[dict(good, lethal=True, nodes=2)], [good]])
+        self.assertEqual(review_summary(rows)["checked"], [1])
 
     def test_summary_compares_only_paired_ordinary_actions(self):
         a = dict(status="首选来源目标一致", step=dict(type="HERO_POWER", sourceEntityId=22), ms=5)
@@ -341,6 +362,7 @@ class PostgameTest(unittest.TestCase):
                 f"GameState.DebugPrintOptions() - target 0 entity=[id={target}] error=NONE")
             self.log.write_text(log.replace("selectedTarget=0", f"selectedTarget={target}"))
             answer = dict(ok=True, type="advise", nodes=16, elapsedMs=5,
+                          rootChoices=4, searchRejected=False, policyFallback=False,
                           line=[dict(type="HERO_ATTACK", sourceEntityId=20, targetEntityId=target)])
             _, rows = review(self.log, 1, code(), [[answer]])
             self.assertEqual(rows[0]["actual"] is not None, target == 21)
@@ -436,6 +458,7 @@ class PostgameTest(unittest.TestCase):
             ready = dict(status="ready", model=m, backend="autostone", eotEval="neural", rolloutK=16,
                          decks=list(json.loads(POOL.read_text(encoding="utf-8"))))
             runs[m] = dict(ready=ready, answers=[dict(ok=True, type="advise", model=m, elapsedMs=1, nodes=16,
+                                                     rootChoices=4, searchRejected=False, policyFallback=False,
                                                      line=[dict(type="END_TURN", sourceEntityId=0, targetEntityId=0)])])
         data = dict(requests=requests, search=SEARCH, runs=runs)
         answers = load_answers(data, requests)

@@ -238,6 +238,9 @@ async function verifyLiveAdvisor(model) {
 
     function afterFirst(request, response) {
         assert.equal(response.planReused, false);
+        assert(response.rootChoices > 1);
+        assert.equal(response.policyFallback, false);
+        assert.equal(response.searchRejected, false);
         assert.equal(response.line[0].type, 'PLAY_CARD');
         assert.equal(response.line[1]?.type, 'PLAY_CARD', JSON.stringify(response));
         const { sourceEntityId, position } = response.line[0];
@@ -321,6 +324,12 @@ async function verifyLiveAdvisor(model) {
     await withAdvisor(['plan_reuse=0'], async ask => {
         const next = afterFirst(initial, await ask(initial));
         assert.equal((await ask(next)).planReused, false);
+        const forced = await ask({ ...initial, ownHand: [], ownBoard: [] });
+        assert.equal(forced.line[0].type, 'END_TURN');
+        assert.equal(forced.rootChoices, 1);
+        assert.equal(forced.nodes, 0);
+        assert.equal(forced.policyFallback, false);
+        assert.equal(forced.searchRejected, false);
     });
     console.log('Live advisor history, card counts, temporal features, reuse, and invalidation passed.');
 }

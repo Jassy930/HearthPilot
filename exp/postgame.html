@@ -49,7 +49,7 @@ const verbs={END_TURN:"结束回合",PLAY_CARD:"打出",HERO_ATTACK:"英雄攻�
  TRADE_CARD:"交易",PREPARE_CARD:"准备",CHOOSE:"选择"}
 const classes={DEATHKNIGHT:"死亡骑士",DEMONHUNTER:"恶魔猎手",DRUID:"德鲁伊",HUNTER:"猎人",MAGE:"法师",
  PALADIN:"圣骑士",PRIEST:"牧师",ROGUE:"潜行者",SHAMAN:"萨满祭司",WARLOCK:"术士",WARRIOR:"战士"}
-const {checked,different,skips,sides}=data.summary
+const {checked,different,excluded,skips,sides}=data.summary
 let unmasked=false
 const votes=[]
 data.rows.forEach((row,index)=>{
@@ -122,9 +122,9 @@ data.rows.forEach((row,index)=>{
  }
 })
 byId("coverage").textContent="共 "+data.rows.length+" 次提交，"+data.rows.filter(r=>!r.skip).length+
- " 个操作前局面，"+checked.length+" 步双侧通过来源与目标核对。其中甲乙首选不同 "+different.length+" 步。"
+ " 个操作前局面。普通动作中 "+checked.length+" 步可比较，甲乙首选不同 "+different.length+" 步，另有 "+excluded.length+" 步仅供复核。"
 const firstSkip=data.rows.findIndex(r=>r.skip)+1
-for(const [step,label] of [[different[0],"首个甲乙分歧"],[firstSkip,"首次跳过"]]){
+for(const [step,label] of [[different[0],"首个甲乙分歧"],[excluded[0],"首个不可比动作"],[firstSkip,"首次跳过"]]){
  if(step)add(byId("inspect"),"a",label+" · 第 "+step+" 步").href="#step-"+step
 }
 byId("skips").textContent=Object.entries(skips).map(([reason,n])=>reason+" × "+n).join("　")
@@ -137,7 +137,10 @@ sides.forEach(({status,ms},i)=>{
     " 步。可比步骤耗时 P50 / P95 为 "+ms.join(" / ")+" ms。")
 })
 data.rows.forEach((r,i)=>{
- if(r.models?.every(m=>m.ms!=null))add(byId("key"),"p","第 "+(i+1)+" 步　甲 "+r.models[0].ms+" ms　乙 "+r.models[1].ms+" ms","note")
+ if(r.models?.length===2&&r.models.every(m=>m.ms!=null)){
+   const costs=r.models.map(m=>m.ms+" ms · "+m.visits+" 次访问")
+   add(byId("key"),"p","第 "+(i+1)+" 步　甲 "+costs[0]+"　乙 "+costs[1],"note")
+ }
 })
 byId("save").onclick=()=>{
  const link=document.createElement("a")

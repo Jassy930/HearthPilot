@@ -286,6 +286,18 @@ def compare(tracker, req, played, reply):
             return dict(result, status="未通过客户端选项核对")
     if not tracker.allows_advice(step):
         return dict(result, status="未通过客户端选项核对")
+    # 同一根可同时有成功访问和拒绝。旧回包的访问数无法区分这两种情况。
+    if (type(reply.get("rootChoices")) is not int or reply["rootChoices"] < 1
+            or type(reply.get("searchRejected")) is not bool or type(reply.get("policyFallback")) is not bool):
+        return dict(result, status="缺少搜索记录")
+    if reply["policyFallback"]:
+        return dict(result, status="回退到策略网络")
+    if reply["searchRejected"]:
+        return dict(result, status="搜索存在拒绝")
+    if reply["rootChoices"] == 1:
+        return dict(result, status="引擎仅一项可选")
+    if reply["nodes"] == 0:
+        return dict(result, status="搜索零访问")
     if not played:
         return dict(result, status="真人动作不明确")
     # 站位和分支的编码随客户端版本变化。只比较类型、实体和目标，不声称整步相同。
@@ -381,7 +393,7 @@ def load_answers(data, requests):
 
 def review_summary(rows):
     passed = {"首选来源目标一致", "首选来源目标分歧", "同名不同副本，单列"}
-    checked, different = [], []
+    checked, different, excluded = [], [], []
     skips = Counter()
     for number, row in enumerate(rows, 1):
         if "skip" in row:
@@ -394,13 +406,15 @@ def review_summary(rows):
                 keys = {(s["type"], s.get("sourceEntityId") or 0, s.get("targetEntityId") or 0) for s in steps}
                 if len(keys) == 2:
                     different.append(number)
+            else:
+                excluded.append(number)
     sides = []
     for i in range(2):
         models = [rows[n - 1]["models"][i] for n in checked]
         times = sorted(m["ms"] for m in models)
         sides.append(dict(status=Counter(m["status"] for m in models),
                           ms=[times[ceil(p * len(times)) - 1] for p in (0.5, 0.95)] if times else []))
-    return dict(skips=skips, checked=checked, different=different, sides=sides)
+    return dict(skips=skips, checked=checked, different=different, excluded=excluded, sides=sides)
 
 
 def render(rows, requests, order):

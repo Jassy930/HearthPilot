@@ -183,6 +183,7 @@ internal static partial class TurnValueExperiment
                 else if (search.RolloutK > 1)
                     chosen = policy.ChooseSearch(game, tasks, logits, out lethal, rootValue, q => legacyScore = q);
             }
+            bool policyFallback = chosen < 0 && tasks.Length > 1;
             if (chosen < 0) chosen = Enumerable.Range(0, tasks.Length).MaxBy(i => logits[i]);
             var rootAction = BotAction.From(tasks[chosen]);
             var firstStep = DescribeStep(game, rootAction, labels, liveIds);
@@ -220,6 +221,7 @@ internal static partial class TurnValueExperiment
             {
                 ok = true, type = "advise", lethal, rerankerChanged = false, drawFirstReordered = false,
                 model = label, elapsedMs = sw.ElapsedMilliseconds, nodes = result?.Visits.Sum() ?? 0, planReused = false,
+                rootChoices = tasks.Length, policyFallback, searchRejected = trace.GumbelFailures(own.PlayerId, 0) != null,
                 line = rendered, candidates, winProb, neuralWinProb, neuralLogit = rootValue,
                 posterior, warnings = warnings.Distinct().ToArray()
             };
