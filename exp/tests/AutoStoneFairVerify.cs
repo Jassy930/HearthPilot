@@ -11,6 +11,7 @@ internal static partial class TurnValueExperiment
     public static int AutoStoneFairVerify()
     {
         FairMulligan();
+        FairRitualCounters();
         FairStartOfGame();
         FairHiddenShuffle();
         FairHandBinding();
@@ -50,6 +51,43 @@ internal static partial class TurnValueExperiment
         GumbelBranchVerify();
         Console.WriteLine("PASS AutoStone fair view: mulligan, hidden deck, opponent plays and branch history");
         return 0;
+    }
+
+    private static void FairRitualCounters()
+    {
+        foreach (int observer in new[] { 1, 2 })
+        foreach (int caster in new[] { 1, 2 })
+        {
+            string baseline = null;
+            int firstProxy = 0;
+            foreach (string hidden in new[] { "CS2_182", "EX1_154" })
+            {
+                var deck = Enumerable.Repeat("CS2_182", 30).ToArray();
+                deck[14] = hidden;
+                var other = Enumerable.Repeat("CS2_182", 30).ToArray();
+                var game = FairFixture(CardClass.DRUID, observer == 1 ? other : deck, observer == 1 ? deck : other);
+                var trace = FairTrace(game);
+                if (caster == 2) FairMove(game, trace, t => t is EndTurnTask);
+                var p = Seat(game, caster);
+                p.BaseMana = 10;
+                var source = Add(p, "OG_281", Zone.HAND);
+                trace.BeforeDecision(game);
+                FairMove(game, trace, t => t is PlayCardTask && t.Source == source);
+                if (caster != observer) FairMove(game, trace, t => t is EndTurnTask);
+                Require(Seat(game, 3 - observer).DeckZone.Any(c => c.Card.Id == hidden),
+                    "Ritual fixture must keep the changed card hidden.");
+                var copy = SrbFair(game, observer, 37, trace.Ledger(observer)).FingerprintGame;
+                Require(p.SeenCthun && copy.IdEntityDic.TryGetValue(p.ProxyCthun, out var proxy) &&
+                    proxy.Card.Id == "OG_279", "Missing ritual proxy in search.");
+                Require(p.ProxyCthun != firstProxy, "Ritual fixture must vary the proxy id.");
+                firstProxy = p.ProxyCthun;
+                var (state, history) = SrbEncode(game, trace, observer);
+                Require(state.Tokens.All(t => t.CardId != "TAG_434"), "Ritual proxy id in public counters.");
+                string data = JsonSerializer.Serialize(state, AutoJson) + JsonSerializer.Serialize(history, AutoJson);
+                baseline ??= data;
+                Require(data == baseline, "Hidden card changed public ritual inputs.");
+            }
+        }
     }
 
     private static Game FairFixture(CardClass hero = CardClass.MAGE, string[] own = null, string[] enemy = null,

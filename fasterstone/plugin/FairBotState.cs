@@ -635,6 +635,8 @@ public sealed class FairPlayer
             || tag == SabberStoneCore.Actions.PayloadRules.CoinReplacement)
             return true;
 #endif
+        // 代理号取决于暗牌的实体分配。保留 switch 派生词表中的旧槽位，避免重排模型输入。
+        if (tag == GameTag.PROXY_CTHUN) return false;
         if ((int)tag >= 1000) return false;
         switch (tag) {
             case GameTag.ENTITY_ID:
