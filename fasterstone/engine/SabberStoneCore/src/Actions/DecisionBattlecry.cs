@@ -88,6 +88,15 @@ namespace SabberStoneCore.Actions
             if (game.History && c[DecisionTarget] != 0) game.PowerHistory.TargetRange(new[] { c[DecisionTarget] });
         }
 
+        private static Card DecisionPlayDefinition(Controller c)
+        {
+            // 所有僵尸兽共用空白模板，待续战吼的组合配方在已打出的实体上。
+            int id = c[DecisionDefinition];
+            if (id == 46119 && c.Game.IdEntityDic[c[DecisionSource]].Card is { Id: "ICC_828t" } beast)
+                return beast;
+            return PayloadRules.DecisionDefinition(c, id);
+        }
+
         internal static void ResumeDecisionPlay(Controller c)
         {
             if (!HasDecisionPlay(c)) return;
@@ -103,7 +112,7 @@ namespace SabberStoneCore.Actions
             // Minion/hero plays share this continuation; spells use DecisionCompletion.
             var source = game.IdEntityDic[c[DecisionSource]];
             bool echo = c[DecisionEcho] != 0;
-            var task = (DecisionBattlecryTask)PayloadRules.DecisionDefinition(c, c[DecisionDefinition]).Power.PowerTask;
+            var task = (DecisionBattlecryTask)DecisionPlayDefinition(c).Power.PowerTask;
             RunDecisionBattlecries(c, task);
             if (!game.Resolution.HasSuspendedEffect)
             {
@@ -126,7 +135,7 @@ namespace SabberStoneCore.Actions
                 if (!HasDecisionPlay(c)) continue;
                 if (!game.Resolution.HasSuspendedEffect || DarkGifts.RecipeSource(game, c.Choice?.SourceId ?? 0) != c[DecisionSource] ||
                     !game.IdEntityDic.ContainsKey(c[DecisionSource]) || c[DecisionRemaining] < 0 || c[DecisionRemaining] > 1 ||
-                    !(PayloadRules.DecisionDefinition(c, c[DecisionDefinition])?.Power?.PowerTask is DecisionBattlecryTask recipe) ||
+                    !(DecisionPlayDefinition(c)?.Power?.PowerTask is DecisionBattlecryTask recipe) ||
                     game.Resolution.EffectFrames.First().RecipeKey != recipe.Recipe.RecipeKey)
                     throw new System.Runtime.Serialization.SerializationException("Invalid decision battlecry continuation.");
             }
