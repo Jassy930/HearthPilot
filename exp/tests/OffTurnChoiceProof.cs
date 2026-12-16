@@ -35,6 +35,14 @@ internal static partial class TurnValueExperiment
             !SrbEncode(game, trace, seat).State.Tokens.Any(t => t.Zone == 8),
             "Only the responder should see the three bottom cards.");
         var saved = game.SaveSnapshot();
+        foreach (var answer in answers)
+        {
+            var tracker = new AutoAutopsyTracker(37, seat, "active", "other", trace, null, 1, 1);
+            tracker.ObserveDecision(game, answers.ToList(), answer, null);
+            var row = tracker.OnGameFinished(0, game.Turn).Single();
+            Require(row.ActorSeat == seat && row.Actions.Single() == $"Seat {other}: CHOOSE",
+                "An off-turn private choice was attributed to the active player or exposed its answer.");
+        }
         var prefix = trace.Log(seat).All();
         var waiting = GumbelTemplate(game, seat, trace).Instantiate(37);
         var waitGame = waiting.FingerprintGame;

@@ -92,9 +92,9 @@ internal static partial class TurnValueExperiment
                 throw new InvalidDataException($"Duel {item.Seed}/{item.Seat} action mismatch at {i}.");
             if (turn > 0) steps[decision.Seat]++;
             var task = legal[decision.LegalIndex];
-            trace.BeforeEndTurn(game, legal, task);
+            var missed = trace.BeforeEndTurn(game, legal, task);
             trace.BeforeTask(game, legal, task, record: false);
-            tracker.ObserveDecision(game, legal, task);
+            tracker.ObserveDecision(game, legal, task, missed);
             Apply(game, task);
             trace.AfterTask(game);
             tracker.AfterTask(game);

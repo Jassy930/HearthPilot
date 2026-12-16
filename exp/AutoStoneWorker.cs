@@ -1420,14 +1420,13 @@ internal static partial class TurnValueExperiment
                     output.WriteLine($"GUMBEL_ROOT_REJECT seed={seed} primary={seat} group={group} {r.First} worlds={r.Worlds} actions={r.Actions} {r.Outcome}");
         }
 
-        public void BeforeEndTurn(Game game, List<PlayerTask> tasks, PlayerTask task)
+        public PlayerTask BeforeEndTurn(Game game, List<PlayerTask> tasks, PlayerTask task)
         {
-            if (task.PlayerTaskType != PlayerTaskType.END_TURN) return;
+            if (task.PlayerTaskType != PlayerTaskType.END_TURN) return null;
             int seat = game.CurrentPlayer.PlayerId;
             if (seat == 1) TurnsSeat1++; else if (seat == 2) TurnsSeat2++;
             if (game.CurrentPlayer.Opponent.SecretZone.Count != 0 ||
-                !tasks.Any(candidate => candidate.PlayerTaskType is PlayerTaskType.HERO_ATTACK or PlayerTaskType.MINION_ATTACK or PlayerTaskType.HERO_POWER)) return;
-            bool missed = false;
+                !tasks.Any(candidate => candidate.PlayerTaskType is PlayerTaskType.HERO_ATTACK or PlayerTaskType.MINION_ATTACK or PlayerTaskType.HERO_POWER)) return null;
             foreach (var candidate in tasks)
             {
                 if (candidate.PlayerTaskType is not (PlayerTaskType.HERO_ATTACK or PlayerTaskType.MINION_ATTACK or PlayerTaskType.HERO_POWER)) continue;
@@ -1438,13 +1437,14 @@ internal static partial class TurnValueExperiment
                         BotAction.From(option).Equals(BotAction.From(candidate)));
                     if (cloneTask == null) continue;
                     Apply(after, cloneTask);
-                    if (IsStrictlyDominatingEnemyDamage(game, after, seat, cloneTask.PlayerTaskType,
-                        game.CurrentPlayer.Opponent.SecretZone.Count > 0, out _)) { missed = true; break; }
+                    if (!IsStrictlyDominatingEnemyDamage(game, after, seat, cloneTask.PlayerTaskType,
+                        game.CurrentPlayer.Opponent.SecretZone.Count > 0, out _)) continue;
+                    if (seat == 1) MissedFreeDamageSeat1++; else if (seat == 2) MissedFreeDamageSeat2++;
+                    return candidate;
                 }
                 catch (Exception error) when (error is not OutOfMemoryException) { }
             }
-            if (!missed) return;
-            if (seat == 1) MissedFreeDamageSeat1++; else if (seat == 2) MissedFreeDamageSeat2++;
+            return null;
         }
         public AutoOpening[] Openings { get; private set; } = [];
         public AutoEventLog Log(int seat) => logs[seat];
@@ -2789,9 +2789,9 @@ internal static partial class TurnValueExperiment
                 (game, _, legal) => learner.Choose(game, legal, record), seat,
                 (game, legal, task) =>
                 {
-                     trace.BeforeEndTurn(game, legal, task);
+                    var missed = trace.BeforeEndTurn(game, legal, task);
                     trace.BeforeTask(game, legal, task, record && task.Controller.PlayerId == seat);
-                    autopsy?.ObserveDecision(game, legal, task);
+                    autopsy?.ObserveDecision(game, legal, task, missed);
                     observeDecision?.Invoke(game, legal, task);
                 },
                 trace.BeforeDecision, autopsy == null && observeAfterTask == null ? trace.AfterTask : game =>
@@ -2817,9 +2817,9 @@ internal static partial class TurnValueExperiment
             times?.Add(new AutoDecisionTime(ours ? seat : 3 - seat, live.Step == Step.BEGIN_MULLIGAN ? 0 : live.Turn,
                 1000.0 * (Stopwatch.GetTimestamp() - start) / Stopwatch.Frequency, legal.Count, legal.IndexOf(task),
                 policy.StoppedForTime));
-            trace.BeforeEndTurn(live, legal, task);
+            var missed = trace.BeforeEndTurn(live, legal, task);
             trace.BeforeTask(live, legal, task, capture);
-            autopsy?.ObserveDecision(live, legal, task);
+            autopsy?.ObserveDecision(live, legal, task, missed);
             observeDecision?.Invoke(live, legal, task);
             Apply(live, task);
             trace.AfterTask(live);

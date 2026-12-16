@@ -42,6 +42,7 @@ internal static partial class TurnValueExperiment
         public string[] StartOwnBoard { get; init; }
         public string[] StartOppBoard { get; init; }
         public string[] Actions { get; set; } = [];
+        public string MissedFreeDamageAction { get; set; }
         public int ActionCount => Actions.Length;
         public int ChoiceCount { get; set; }
         public bool EndedByTerminal { get; set; }
@@ -250,7 +251,7 @@ internal static partial class TurnValueExperiment
         private static bool IsTurn(CapturedTurn entry, Game game) =>
             entry != null && entry.Row.Turn == game.Turn && entry.Row.ActorSeat == game.CurrentPlayer.PlayerId;
 
-        public void ObserveDecision(Game game, List<PlayerTask> legal, PlayerTask task)
+        public void ObserveDecision(Game game, List<PlayerTask> legal, PlayerTask task, PlayerTask missed)
         {
             if (game.Step == Step.BEGIN_MULLIGAN) return;
             try
@@ -274,9 +275,22 @@ internal static partial class TurnValueExperiment
                     seenBoostHits = learner.LethalBoostHits;
                 }
 
-                if (ownAction && type == PlayerTaskType.END_TURN)
+                // 回合外答复属于另一座，不能渲染对方私选的卡名或实体号。
+                if (!ownAction)
                 {
-                    active.Row.End = AutopsyReadEnd(Seat(snapshot, actor), AutopsyCloneTasks(snapshot, legal));
+                    active.Actions.Add($"Seat {actor}: {type}");
+                    return;
+                }
+                if (type == PlayerTaskType.END_TURN)
+                {
+                    var options = AutopsyCloneTasks(snapshot, legal);
+                    active.Row.End = AutopsyReadEnd(Seat(snapshot, actor), options);
+                    if (missed != null)
+                    {
+                        var action = BotAction.From(missed);
+                        active.Row.MissedFreeDamageAction = AutopsyRender(snapshot,
+                            options.First(t => action.Equals(BotAction.From(t))), cards);
+                    }
                     active.EndLedger = trace.Ledger(actor);
                     active.BeforeEnd = snapshot;
                 }
@@ -754,8 +768,9 @@ internal static partial class TurnValueExperiment
                     var legal = Simulation.Legal(game);
                     trace.BeforeDecision(game);
                     var task = select(game);
+                    var missed = trace.BeforeEndTurn(game, legal, task);
                     trace.BeforeTask(game, legal, task, false);
-                    tracker.ObserveDecision(game, legal, task);
+                    tracker.ObserveDecision(game, legal, task, missed);
                     Apply(game, task);
                     trace.AfterTask(game);
                     tracker.AfterTask(game);
@@ -869,10 +884,12 @@ internal static partial class TurnValueExperiment
                 game.CurrentOpponent.Hero.Armor = 0;
                 var missed = Script(game.CloneExact(history: true), End).Single();
                 Require(missed.TelemetryErrorCount == 0 && missed.MissedLethalAtTurnStart && missed.MissedLethalAtEndOfTurn &&
+                    missed.MissedFreeDamageAction?.StartsWith("Minion Attack:") == true &&
                     missed.LethalSolverLineAtStart.Length > 0 && missed.LethalSolverLineAtEnd.Length > 0,
                     JsonSerializer.Serialize(missed, AutoJson));
                 var won = Script(game, Face).Single();
-                Require(won.EndedByTerminal && won.ActorWon && !won.LethalSolverCheckedAtStart && !won.MissedLethal &&
+                Require(won.EndedByTerminal && won.ActorWon && won.MissedFreeDamageAction == null &&
+                    !won.LethalSolverCheckedAtStart && !won.MissedLethal &&
                     won.UnspentMana == 0 && won.UnusedAttacks == 0 && !won.UnusedHeroPower && won.HeroPowerCardId == "" &&
                     won.PlayableHandCardsAtEnd == 0 && won.PlayableMinionsAtEnd == 0 && won.UnusedLocationsAtEnd == 0 &&
                     won.EndOwnBoard.Length == 0, JsonSerializer.Serialize(won, AutoJson));

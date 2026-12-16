@@ -359,7 +359,7 @@ native/build/cpp/Experiment autostone-replay-verify "matchups=$run/plan.json" \
   "in=$run/case-primary.jsonl" "turn_log=$run/case-primary-turns.jsonl"
 ```
 
-无需加载策略。逐步核对座位、回合、合法数与下标，再核对胜负、总回合、双方步数和回合结束统计。输出文件必须是新路径，整份输入通过后才写入最终路径。合法数相同不能保证跨版本动作顺序相同。按 `ActorSeat` 判断当前观察方，`primary` 轮的候选座位为 `Seat`，`opponent` 轮为 `3 - Seat`。旧字段 `Side` 只反映相对第一副牌的座位关系。回合记录含各自可见手牌，不能把对方视角送入决策。回放没有原策略搜索树，`V7LethalHitThisTurn` 和 `LethalBoostThisTurn` 未知。斩杀和资源分析用于定位复核案例，不能单凭这些标记归因网络或搜索。
+无需加载策略。逐步核对座位、回合、合法数与下标，再核对胜负、总回合、双方步数和回合结束统计。输出文件必须是新路径，整份输入通过后才写入最终路径。合法数相同不能保证跨版本动作顺序相同。按 `ActorSeat` 判断当前观察方，`primary` 轮的候选座位为 `Seat`，`opponent` 轮为 `3 - Seat`。旧字段 `Side` 只反映相对第一副牌的座位关系。回合记录含各自可见手牌，不能把对方视角送入决策。回合外选择只显示答复座位和动作类型。`MissedFreeDamageAction` 记录结束回合时首个满足原追加伤害判定的候选动作，便于核实 `MissedFreeDamageSeat1`、`MissedFreeDamageSeat2` 的来源。标记来自复盘，包含对局结算后的信息，不能当作在线动作建议。回放没有原策略搜索树，`V7LethalHitThisTurn` 和 `LethalBoostThisTurn` 未知。斩杀和资源分析用于定位复核案例，不能单凭这些标记归因网络或搜索。
 
 ### 单独评测换牌
 
