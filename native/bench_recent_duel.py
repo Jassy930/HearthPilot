@@ -1,4 +1,4 @@
-"""独立目录运行固定搜索配对，在预热后和两轮间采集服务计数。"""
+"""独立目录运行配对实战，在预热后和两轮间采集服务计数。默认固定搜索。"""
 import argparse
 from collections import Counter
 import csv
@@ -66,7 +66,7 @@ def snapshot(run, phase):
         json.dump(data, output)
 
 
-def driver(source):
+def driver(source, compact=False):
     # 只在独立副本固定对手的原服务。角色表另记该路径，不能把它算到候选服务名下。
     def once(needle, replacement):
         nonlocal source
@@ -76,7 +76,8 @@ def driver(source):
     start = 'start_server "$baseline" "$run/baseline.log"'
     once(start, 'policy_server="$BASELINE_SERVER" ' + start)
     field = '"policy_server=$policy_server"'
-    once(field, field + ' "baseline_policy_server=$BASELINE_SERVER"')
+    extra = ' "HEARTHPILOT_COMPACT_DECK_CACHE=$HEARTHPILOT_COMPACT_DECK_CACHE"' if compact else ""
+    once(field, field + ' "baseline_policy_server=$BASELINE_SERVER"' + extra)
     for phase in PHASES:
         warm = phase == "warm"
         prefix = '    paired_duel "$run/warm"' if warm else f"        sample {phase} "
@@ -142,15 +143,35 @@ def profile(line, result):
     return p
 
 
-def service_counts(run, role, arm, stats):
+def storage_delta(before, after, enabled, batches, rows):
+    # 最后一列是各时点实际留存量，清空时会回落。其余计数从进程启动累计。
+    def read(line):
+        keys = "enabled calls misses encoded clears copies copied_bytes saved_bytes retained_bytes"
+        x = dict(zip(keys.split(), map(int, line.split()), strict=True))
+        require(min(x.values()) >= 0 and x.pop("enabled") == int(enabled)
+                and x["retained_bytes"] <= 64 * 1024**2, "起始牌表缓存开关或容量异常")
+        return x
+
+    a, b = read(before), read(after)
+    d = {k: b[k] - a[k] for k in b if k != "retained_bytes"}
+    require(min(d.values()) >= 0 and d["calls"] == batches and d["clears"] + d["copies"] <= d["misses"] <= batches
+            and d["misses"] <= d["encoded"] <= min(rows, d["misses"] * 256)
+            and (enabled or not d["copies"]) and bool(d["copies"]) == bool(d["copied_bytes"]) == bool(d["saved_bytes"])
+            and (d["clears"] or b["retained_bytes"] >= a["retained_bytes"]), "牌表重算与批次数不符")
+    return d | {"retained_bytes": b["retained_bytes"]}
+
+
+def service_counts(run, role, arm, stats, compact=False):
     log = (run / ("server.log" if role == "candidate" else "baseline.log")).read_text()
     port, = re.findall(r"^READY (\d+)$", log, re.M)
     require(port == fields(run)[role + "_port"], "服务端口不符")
     prepared, recent = counters(log)
     traces = re.findall(r"^Deck profile (.+)$", log, re.M)
+    storage = re.findall(r"^Deck storage (.+)$", log, re.M)
     prep = role == "candidate" and arm != "C"
-    split = role == "candidate" and arm == "B"
+    split = role == "candidate" and arm == "B" and not compact
     require(len(prepared) == 3 * prep and len(recent) == 3 * split and len(traces) == 3 * (prep and arm == "P")
+            and len(storage) == 3 * (compact and role == "candidate")
             and log.splitlines().count("Recent graph enabled") == int(split), f"{role} 服务快照缺失或选路错误")
     rounds = {}
     for i, phase in enumerate(PHASES[1:], 1):
@@ -168,6 +189,8 @@ def service_counts(run, role, arm, stats):
             result.update(prepared=ready, unprepared=n-ready)
         if traces:
             result["profile"] = profile(traces[i], result)
+        if storage:
+            result["storage"] = storage_delta(storage[i-1], storage[i], arm == "B", b, n)
         if split:
             calls, captures, replays = (x-y for x, y in zip(recent[i], recent[i-1]))
             require(0 <= captures + replays <= calls <= min(ready, b) and min(captures, replays) >= 0
@@ -178,12 +201,13 @@ def service_counts(run, role, arm, stats):
     return rounds
 
 
-def games(run, records):
+def games(run, records, budget=0):
     result = {}
     for phase in PHASES[1:]:
         for g in records(run.glob(f"{phase}-*.jsonl")):
             key = phase, g["Seed"], g["Seat"], g["FirstSeat"]
-            require(key not in result and not g.get("ScheduledTurnMs") and not g.get("Error"), "重复、限时或错误局")
+            require(key not in result and g.get("ScheduledTurnMs", 0) == budget and not g.get("Error"),
+                    "重复、调度不符或错误局")
             for k in ("AvgDecisionMs", "MaxDecisionMs", "AvgTurnMs", "MaxTurnMs"):
                 g.pop(k, None)
             for event in g["DecisionTimes"]:
@@ -207,7 +231,12 @@ def run(args):
     if not check.exists():
         check = build / "check_matchups"
     pool = Path("native/hsguru-37.2.2-20261214.tsv").resolve(strict=True)
-    script = driver(Path("native/sample.sh").read_text())
+    compact = args.compact_decks
+    require(not compact or set(args.order) <= {"A", "B"}, "存储对照只支持 A/B，禁止叠加其他实验")
+    budget = args.turn_budget_ms or 0
+    mode = "scheduled" if budget else "posthoc"
+    limit = ["--turn-budget-ms", str(budget)] if budget else []
+    script = driver(Path("native/sample.sh").read_text(), compact)
     out.mkdir()
     previous, reference, plan = {}, None, None
     table = []
@@ -217,7 +246,7 @@ def run(args):
         sample = root / "sample"
         local = root / "native/build"
         local.mkdir(parents=True)
-        server = target if arm in ("B", "P") else original
+        server = target if compact or arm in ("B", "P") else original
         for name, path in (("cpp", build / "cpp"), ("matchups", build / "matchups"),
                            ("check_matchups", check), ("policy_server", server)):
             (local / name).symlink_to(path.resolve(strict=True))
@@ -228,9 +257,12 @@ def run(args):
                                 MEASURE=str(sample), TMPDIR=str(root), PYTHONDONTWRITEBYTECODE="1",
                                 HEARTHPILOT_DECK_PREP=prep, HEARTHPILOT_DECK_GRAPHS="0",
                                 OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
+        if compact:
+            env.update(HEARTHPILOT_COMPACT_DECK_CACHE=str(int(arm == "B")), LC_ALL="C")
+        timing = ["-v"] if compact else ["-f", "%e %U %S %M"]
         with (root / "sample.log").open("x") as f:
-            subprocess.run(["/usr/bin/time", "-f", "%e %U %S %M", "-o", root / "sample.time", "bash", launch,
-                            "--duel", q, r, sample, "100", str(args.first), str(args.seeds), str(args.shards),
+            subprocess.run(["/usr/bin/time", *timing, "-o", root / "sample.time", "bash", launch,
+                            *limit, "--duel", q, r, sample, "100", str(args.first), str(args.seeds), str(args.shards),
                             str(args.workers), pool], env=env, stdout=f, stderr=subprocess.STDOUT, check=True)
         expected = dict(engine=str((build / "cpp/Experiment").resolve()), policy_server=str(server),
                         baseline_policy_server=str(original), candidate=str(q), baseline=str(r),
@@ -239,7 +271,10 @@ def run(args):
                         plan_reuse="1", mulligan_only="0", HEARTHPILOT_DECK_PREP=prep, HEARTHPILOT_DECK_GRAPHS="0",
                         AUTOSTONE_BENCH_CLIENT_CACHE="1", candidate_preparation="off" if arm == "C" else "flat_v1 recent",
                         baseline_preparation="off" if arm == "C" else "unsupported")
-        require(expected.items() <= fields(sample).items() and "duel_turn_ms" not in duel_conditions(sample),
+        if compact:
+            expected["HEARTHPILOT_COMPACT_DECK_CACHE"] = env["HEARTHPILOT_COMPACT_DECK_CACHE"]
+        require(expected.items() <= fields(sample).items()
+                and duel_conditions(sample).get("duel_turn_ms") == (str(budget) if budget else None),
                 "实际运行条件不符")
         current = (sample / "plan.json").read_bytes()
         if plan is None:
@@ -253,15 +288,15 @@ def run(args):
                             "--opponent", *sorted(sample.glob("opponent-*.jsonl"))], stdout=f, check=True)
         report = json.loads((sample / "report.json").read_text())
         clock = report["turn_budget"]
-        require(not report["errors"] and clock["mode"] == "posthoc" and report["total"]["games"] == 4*args.seeds
-                and all(not clock[role]["search_stops"] for role in ROLES), "非固定搜索或局数不符")
-        observed = games(sample, records)
+        require(not report["errors"] and clock["mode"] == mode and report["total"]["games"] == 4*args.seeds
+                and (budget or all(not clock[role]["search_stops"] for role in ROLES)), "调度或局数不符")
+        observed = games(sample, records, budget)
         if reference is None:
             reference = observed
         require(reference.keys() == observed.keys() and len(observed) == 4*args.seeds, "座位或先手变化")
         changed = sum(reference[k] != g for k, g in observed.items())
         stats = [json.loads((sample / f"{phase}.stats").read_text()) for phase in PHASES]
-        service = {role: service_counts(sample, role, arm, stats) for role in ROLES}
+        service = {role: service_counts(sample, role, arm, stats, compact) for role in ROLES}
         engine = 0
         for phase in PHASES[1:]:
             cache, elapsed = client_counts(sample, phase, args.shards)
@@ -269,17 +304,28 @@ def run(args):
             service["baseline"][phase]["client"] = cache
             engine += elapsed
         audit_log, warm = audit(sample), audit(sample / "warm")
-        wall, user, system, rss = map(float, (root / "sample.time").read_text().split())
+        if compact:
+            from duel_costs import summarize
+            costs = summarize(sample)
+            require(costs["report_checked"] and costs["estimated_engine_s"] == engine and costs["wall_s"],
+                    "分片耗时、计时文件或对战报告缺失或不一致")
+            wall, user, system, rss = (costs[k] for k in ("wall_s", "user_s", "system_s", "max_process_rss_kib"))
+        else:
+            wall, user, system, rss = map(float, (root / "sample.time").read_text().split())
         result = dict(arm=label, engine_max_sum=engine, wall=wall, user=user, system=system, peak_kib=rss,
-                      changed_from_first=changed, total=report["total"], posthoc=clock["total"],
+                      changed_from_first=changed, total=report["total"], **{mode: clock["total"]},
                       candidate=clock["candidate"], baseline=clock["baseline"], service=service,
                       audit=audit_log, warm_audit=warm)
+        if compact:
+            result.update(costs=costs, compact_decks=arm == "B")
         (root / "summary.json").write_text(json.dumps(result, indent=2))
         print(json.dumps(result), flush=True)
         counts = Counter()
         for phase in PHASES[1:]:
             info = service["candidate"][phase]
-            counts.update({k: v for k, v in info.items() if k != "profile"})
+            counts.update({k: v for k, v in info.items() if k not in ("profile", "storage")})
+            if compact:
+                counts.update({k: v for k, v in info["storage"].items() if k not in ("calls", "retained_bytes")})
             if "profile" in info:
                 p = info["profile"]
                 bins = [cell for side in ("policy", "value") for cell in p[side].values()]
@@ -292,6 +338,12 @@ def run(args):
                       "policy_wait_value_request_s",
                       round((p["ops"]["root"]["other_ns"] + p["ops"]["branch"]["other_ns"])/1e9, 4))
         c = clock["candidate"]
+        if compact:
+            print("STORAGE", label, mode, "misses/batches", counts["misses"], counts["batches"],
+                  "encoded/rows", counts["encoded"], counts["rows"], "clears", counts["clears"],
+                  "copies", counts["copies"], "copied/saved_bytes", counts["copied_bytes"], counts["saved_bytes"],
+                  "decision_p95_ms", round(costs["candidate_decision_p95_ms"], 3),
+                  "first_timeouts/stops", c["first_timeouts"], c["search_stops"])
         table.append((label, round(engine, 3), round(c["avg_decision_ms"], 3),
                       round(clock["baseline"]["avg_decision_ms"], 3), round(c["p95_ms"], 2), round(c["p99_ms"], 2),
                       counts["rows"], counts["batches"], round(counts["rows"] / counts["batches"], 2),
@@ -302,7 +354,8 @@ def run(args):
           "unprepared split_calls replays changed affected")
     for row in table:
         print(*row)
-    print("RECENT_DUEL_OK", args.order, args.shards, args.workers, 4*args.seeds, "games per arm")
+    marker = f"COMPACT_DUEL_OK {mode}" if compact else "RECENT_DUEL_OK"
+    print(marker, args.order, args.shards, args.workers, 4*args.seeds, "games per arm")
 
 
 if __name__ == "__main__":
@@ -317,6 +370,9 @@ if __name__ == "__main__":
         parser.add_argument("--seeds", type=int, default=64)
         parser.add_argument("--shards", type=int, default=8)
         parser.add_argument("--workers", type=int, default=6)
+        parser.add_argument("--compact-decks", action="store_true",
+                            help="候选两臂均使用 compact_decks.patch 独立目标，A 原存储，B 紧凑保存新增行")
+        parser.add_argument("--turn-budget-ms", type=int, choices=(500,), help="显式启用真实 500 毫秒调度")
         parser.add_argument("--order", choices=("A", "B", "C", "P", "AB", "ABBA", "ACCA"), default="ABBA",
                             help="A 原版预处理，B 独立拆图，C 关闭预处理。P 单独使用 deck_profile.patch 的诊断目标")
         run(parser.parse_args())
