@@ -3285,3 +3285,30 @@ PY
 ```
 
 </details>
+
+## 2026-12-16 · lexquery 同轮策略先回包
+
+**有必要单独测回包顺序。** 主控在 dt（9950X3D、RTX 5090）运行 lex-P58，已通过训练偏移同帧检查和 `RECENT_DUEL_OK`。run48 引擎 `ad0cfcf`，服务 `29541b1` 只加 [分段计数](../../native/deck_profile.patch)。第十四批 5 万局、种子 42 的 lexquery 对 R12a，双方 BF16，开牌表预处理、关整图。HSGuru 37.2.2 Top100 双抽，9410000 起 64 种子，换座换牌共 256 局。8×6，Gumbel K16/K64，`lethal_ms=0 mull_draws=4 plan_reuse=1`，固定搜索。以下数据来自主控回传，两轮均已扣除预热。
+
+- 候选 11,445 次决策，平均 56.3264 ms，回合 P95 为 878.75 ms，预处理回退和模拟拒绝均为 0。两轮策略在同一轮询内等待估值的累计时间为 42.8447 和 44.4743 请求秒。合计 87.319 请求秒，约占候选累计决策 644.656 秒的 13.545%。多个请求可以同时等待，不能折算为墙钟或 P95 降幅。
+- 两轮策略分块共 13.721 秒，其中 33–256 行占 71.8%。估值分块共 7.188 秒，其中 1–32 行占 84.9%。当前策略已同步读完才算估值。仅提前交付已完成的策略，就能让相应客户端在估值期间继续搜索，无需缩减模型或搜索预算。
+
+[独立补丁](../../native/early_policy.patch)与[发送逻辑](../../native/early_policy.h)仅用于冻结源码副本。未设开关走原顺序，`HEARTHPILOT_EARLY_POLICY=0` 只计数，`1` 对已准备的同步 `deck_v2 recent` 生效。仅在同轮另有估值、所有策略块均已完成预处理和前向时，按连接顺序发送 op1、op3，op2 仍按原批次前向。保留协议、请求解码、原尺寸 256 行分块上限、输出检查与响应序列化。短写或暂不可写只在估值和常规回包后续发剩余字节，硬错误关闭该连接并计错。推理异常仍使服务失败退出，已交付的其他连接响应无法撤销，整臂作废。
+
+先在 Linux 上用 [无模型发送夹具](../../native/test_early_policy.cpp)检查正常收发、断连、短写和发送缓冲区已满。复制冻结的五个构建输入与 `early_policy.h` 到独立的 `$out/native`，按原 Clang、LibTorch、CUDA 环境构建。以下命令由主控分段运行，`suite` 指本次脚本目录，`build` 为 run48 的原生构建目录。GPU 部分从支持训练索引的主线工具根目录启动，使用同一第十四批导出包、训练首片、训练索引和 13 份训练排表。
+
+```bash
+"$CXX" -std=c++20 -pthread -UNDEBUG "$suite/test_early_policy.cpp" -o "$out/test_early"
+timeout 8 "$out/test_early"
+git -C "$out" apply "$suite/early_policy.patch"
+CUDA_VISIBLE_DEVICES='' make -C "$out/native" -j1 CXX="$CXX" CXXFLAGS='-O2 -std=c++20 -Wall -Wextra' \
+    LIBTORCH="$LIBTORCH" CUDA_HOME="$CUDA_HOME" build/policy_server
+target=$out/native/build/policy_server
+PYTHON="$py" bash "$suite/check_early_policy.sh" "$build/policy_server" "$target" "$query" "$shard" "$index"
+"$py" -B "$suite/bench_recent_duel.py" "$build" "$target" "$query" "$r12a" "$out/fixed" \
+    --training "${plans[@]}" --first 9410000 --seeds 64 --shards 8 --workers 6 --early-policy --order ABBA
+```
+
+[同轮检查](../../native/check_early_policy.sh)只暂停、恢复自身启动的空闲服务子进程，补齐三条连接最后一字节。冻结版、补丁未设开关、A、B 必须逐帧相同。每版 30 帧、1,724 行，含单独请求、交替换连接、257 行策略跨块、非二值标志强制回退和另发的错误帧。要求 8 轮符合条件，B 完整提前发送 16 帧，至少观察到一次策略整帧读完时估值仍未可读。检查不作计时。
+
+[实战](../../native/bench_recent_duel.py)两臂共用独立程序，对手固定原服务。对照每轮混合次数、实际提前发送帧、延后和失败数，以及双方工作量、非换牌回合 P95/P99、首次超时、停搜、拒绝和墙钟。并发到达次序可能改变后续 BF16 批形，去时钟摘要差异单列。仅在正逆序均有净收益时，再给新输出目录追加 `--turn-budget-ms 500`。本次仅通过补丁正反应用、无模型脚本替身和合成测试，真实编译、预测一致性与提速待主控验证。
