@@ -180,6 +180,15 @@ internal static partial class TurnValueExperiment
             set { deckName = value; HasExplicitDeckName = !string.IsNullOrWhiteSpace(value); }
         }
         public string DeckCode { get; set; }
+        [JsonIgnore] internal Card[] SubmittedMain { get; set; }
+
+        internal ImportedDeck ParseSubmittedDeck(ExperimentMeta meta, string label = null)
+        {
+            var deck = ImportedDeck.Parse(label ?? DeckName ?? "Custom", DeckCode, meta);
+            SubmittedMain = deck.Main;
+            return deck;
+        }
+
         public bool PostgameDeckConfirmed { get; set; }
         public bool PostgameHistoryComplete { get; set; }
         // Mulligan fields
@@ -361,16 +370,25 @@ internal static partial class TurnValueExperiment
 
         var p1 = game.Player1;
         var p2 = game.Player2;
-        bool startedWithCthun = req.OwnDeckStartedWithCthun ||
-            DeckCodeText.TryDecode(DeckCodeText.FindCode(req.DeckCode ?? "", out _))?.Cards
-                .Any(card => card.dbId == 132339) == true ||
-            req.OwnDeckRemaining?.Contains("BE_013") == true ||
-            req.OwnHand.Any(card => card.CardId == "BE_013") ||
-            req.OwnBoard.Any(card => card.CardId == "BE_013") ||
-            req.OwnPlayedCards?.Contains("BE_013") == true ||
-            req.OwnLastTurnPlayedCards?.Contains("BE_013") == true ||
-            req.OwnDeadMinions?.Contains("BE_013") == true;
-        CthunRules.SetLiveStartingDeckCthun(p1, startedWithCthun);
+        if (req.SubmittedMain != null)
+        {
+            // 只恢复本人起始构筑。当前余牌另行导入，局中获得的克苏恩不能改变开局条件。
+            p1.DeckCards.Clear();
+            p1.DeckCards.AddRange(req.SubmittedMain);
+        }
+        else
+        {
+            bool startedWithCthun = req.OwnDeckStartedWithCthun ||
+                DeckCodeText.TryDecode(DeckCodeText.FindCode(req.DeckCode ?? "", out _))?.Cards
+                    .Any(card => card.dbId == 132339) == true ||
+                req.OwnDeckRemaining?.Contains("BE_013") == true ||
+                req.OwnHand.Any(card => card.CardId == "BE_013") ||
+                req.OwnBoard.Any(card => card.CardId == "BE_013") ||
+                req.OwnPlayedCards?.Contains("BE_013") == true ||
+                req.OwnLastTurnPlayedCards?.Contains("BE_013") == true ||
+                req.OwnDeadMinions?.Contains("BE_013") == true;
+            CthunRules.SetLiveStartingDeckCthun(p1, startedWithCthun);
+        }
 
         // Clear any initial entities in zones
         foreach (var ctrl in new[] { p1, p2 })
@@ -1489,7 +1507,7 @@ internal static partial class TurnValueExperiment
         {
             Type = "advise",
             DeckName = req.DeckName,
-            DeckCode = req.DeckCode,
+            DeckCode = req.DeckCode, SubmittedMain = req.SubmittedMain,
             Turn = req.Turn,
             OwnCardsPlayedThisTurn = req.OwnCardsPlayedThisTurn,
             WeWentFirst = req.WeWentFirst,
@@ -1544,7 +1562,7 @@ internal static partial class TurnValueExperiment
         };
         return new AdvisorRequest
         {
-            Type = "advise", DeckName = req.DeckName, DeckCode = req.DeckCode,
+            Type = "advise", DeckName = req.DeckName, DeckCode = req.DeckCode, SubmittedMain = req.SubmittedMain,
             Turn = req.Turn + 2, WeWentFirst = req.WeWentFirst,
             OwnGainedArmorThisTurn = req.OwnGainedArmorThisTurn,
             OwnDeckStartedWithCthun = req.OwnDeckStartedWithCthun,
@@ -1580,7 +1598,7 @@ internal static partial class TurnValueExperiment
         if (requirePlayable && mana < opt.Cost) return null;
         var nowReq = new AdvisorRequest
         {
-            Type = "advise", DeckName = req.DeckName, DeckCode = req.DeckCode,
+            Type = "advise", DeckName = req.DeckName, DeckCode = req.DeckCode, SubmittedMain = req.SubmittedMain,
             Turn = req.Turn, WeWentFirst = req.WeWentFirst, OwnCardsPlayedThisTurn = req.OwnCardsPlayedThisTurn,
             OwnGainedArmorThisTurn = req.OwnGainedArmorThisTurn, OwnSeteshTurns = req.OwnSeteshTurns,
             OwnDeckStartedWithCthun = req.OwnDeckStartedWithCthun,
@@ -1650,7 +1668,7 @@ internal static partial class TurnValueExperiment
         }
         var probeReq = new AdvisorRequest
         {
-            Type = "advise", DeckName = req.DeckName, DeckCode = req.DeckCode,
+            Type = "advise", DeckName = req.DeckName, DeckCode = req.DeckCode, SubmittedMain = req.SubmittedMain,
             Turn = req.Turn + (probeIdx >= 3 ? 2 : 0) + probeIdx * 2,
             OwnCardsPlayedThisTurn = probeIdx == 0 ? req.OwnCardsPlayedThisTurn : 0,
             WeWentFirst = req.WeWentFirst,
@@ -1979,7 +1997,7 @@ internal static partial class TurnValueExperiment
                 }
 
                 ImportedDeck primary = !string.IsNullOrEmpty(req.DeckCode)
-                    ? ImportedDeck.Parse(req.DeckName ?? "Custom", req.DeckCode, meta)
+                    ? req.ParseSubmittedDeck(meta)
                     : deckByName.GetValueOrDefault(req.DeckName ?? "防战", decks[0]);
                 var pilot = BuildCleanGolden(primary, brain, searchBudget);
                 var deckPlan = llmBundle?.ForDeck(primary.Label);

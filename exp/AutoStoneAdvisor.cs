@@ -72,7 +72,7 @@ internal static partial class TurnValueExperiment
                 plan = null;
             var confirmed = postgameDeckContext ? PostgameDeck(req, type, meta) : null;
             var primary = confirmed ?? (!string.IsNullOrEmpty(req.DeckCode)
-                ? ImportedDeck.Parse(req.DeckName ?? "Custom", req.DeckCode, meta)
+                ? req.ParseSubmittedDeck(meta)
                 : deckByName.GetValueOrDefault(req.DeckName ?? "", decks[0]));
             var startingCards = confirmed == null ? null : model.StartingCards(confirmed);
             if (type == "mulligan")
@@ -237,7 +237,7 @@ internal static partial class TurnValueExperiment
             string.IsNullOrWhiteSpace(req.DeckCode) || req.DeckCode.StartsWith('@') ||
             req.HistoryEvents == null || req.Temporal12 != null || type is not ("mulligan" or "advise" or "choose"))
             throw new InvalidDataException("deck_v2 requires a sealed postgame decision with confirmed own deck code and complete history.");
-        var deck = ImportedDeck.Parse("Postgame", req.DeckCode, meta);
+        var deck = req.ParseSubmittedDeck(meta, "Postgame");
         string opponent = type == "mulligan" ? req.OpponentClass : req.EnemyHero?.Class;
         if (deck.Format != FormatType.FT_STANDARD || !Enum.TryParse<CardClass>(opponent, true, out var cls) ||
             !LocalDecks.PlayerHeroes.Any(id => Cards.FromId(id).Class == cls))

@@ -634,6 +634,7 @@ internal static partial class TurnValueExperiment
             remaining.Remove(arcaneSeal);
             var request = Request("DRUID", [Hand(arcaneSeal)], remaining.ToArray());
             request.DeckCode = code;
+            request.ParseSubmittedDeck(meta);
             request.OwnHero.BaseMana = 5;
             var game = Build(request);
             Assert(game.Player1.DeckZone.Select(card => card.Card.Id).Order().SequenceEqual(remaining.Order()),
@@ -683,6 +684,14 @@ internal static partial class TurnValueExperiment
             req.MatchId = 0;
             var primary = PostgameDeck(req, req.Type, meta);
             var game = Build(req);
+            Assert(game.Player1.DeckCards.SequenceEqual(primary.Main) && game.Player1.DeckZone.Count == 2,
+                "postgame mixed the submitted deck with the remaining deck");
+            var pick = Build(BuildPostChoiceRequest(req, Hand(arcaneSeal), false));
+            Assert(VisiblePoweredUp(pick.Player1.HandZone.Single()),
+                "C'Thun in the submitted deck was lost after leaving the remaining deck");
+            var marshal = Build(BuildPostChoiceRequest(req, Hand("JAIL_806"), false));
+            Assert(!VisiblePoweredUp(marshal.Player1.HandZone.Single()),
+                "spells in the submitted deck were replaced by the dummy starting cards");
             var brain = new BrainOptions();
             var trace = new AutoMatchTrace(37, primary, null, brain, false, false);
             SeedAdvisorHistory(trace, 1, req);
@@ -819,6 +828,32 @@ internal static partial class TurnValueExperiment
 
         void VerifyArcaneSeal()
         {
+            // BE_703 能在牌库中没有古神时生成 BE_013。生成的克苏恩不能激活开局条件。
+            const string rogue = "AAECAaIHCMODB4aoB4eoB4ioB+WvB6XYB4jZB8OLCAv3nwTZogaQgwfBlwfHrge0wQfFwQfVxQek2AeR2QeN2gcAAA==";
+            foreach (bool context in new[] { false, true })
+            {
+                var live = Request("ROGUE", [Hand("BE_013"), Hand("BE_014", 101)], [yeti]);
+                live.DeckCode = rogue;
+                live.OwnDeckStartedWithCthun = true;
+                live.OwnHero.EntityId = 20;
+                live.EnemyHero.EntityId = 21;
+                live.HistoryEvents = [];
+                live.PostgameDeckConfirmed = context;
+                live.PostgameHistoryComplete = context;
+                var submitted = context ? PostgameDeck(live, live.Type, meta) : live.ParseSubmittedDeck(meta);
+                var current = Build(live);
+                var spawn = current.Player1.HandZone.Single(c => c.Card.Id == "BE_014");
+                Assert(current.Player1.DeckCards.SequenceEqual(submitted.Main) && !VisiblePoweredUp(spawn),
+                    "generated C'Thun overrode the submitted starting deck");
+                Play(current, spawn.Id);
+                Assert(current.Player1.Choice == null, "generated C'Thun granted an unearned ability");
+                var pick = Build(BuildPostChoiceRequest(live, Hand(arcaneSeal, 102), false));
+                Assert(!VisiblePoweredUp(pick.Player1.HandZone.Last()), "discovery lost the submitted starting deck");
+                if (!context)
+                    Assert(!VisiblePoweredUp(Build(BuildChoiceProbeRequest(live, Hand("BE_014", 102))).Player1.HandZone.Single()),
+                        "legacy play probe lost the submitted starting deck");
+            }
+
             var request = Request("DRUID", [Hand(arcaneSeal)]);
             request.OwnHero.BaseMana = 5;
             request.OwnDeckStartedWithCthun = true;
