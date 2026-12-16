@@ -68,7 +68,7 @@ namespace SabberStoneCore.CardSets.Client.Sets
                     var entry = entries[g.Random.Next(entries.Length)];
                     var definition = entry.Card;
                     PayloadRules.Remove(entry);
-                    var replay = Entity.FromCard(c, definition, new EntityData { [GameTag.DISPLAYED_CREATOR] = s.Id }, c.SetasideZone);
+                    var replay = GeneratedDefinitionRules.FromReplay(c, definition, s.Id, c.SetasideZone);
                     AutoPlayRules.Play(replay, s);
                 })
             } };

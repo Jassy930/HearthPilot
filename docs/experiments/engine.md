@@ -1206,3 +1206,10 @@ CXX=clang++-18 bash native/il2cxx/check_minipal.sh "$OLD_PAL"
 
 - `EngineProof --generated-resummon-only` 首个失败为沉默、击杀后 `BE_017t5` 按原卡号召回，丢失拼装。沿用原死亡分组与抽样规则，向召唤任务传入卡牌定义后，克隆、读档和原局均能触发选定亡语并获得 3 护甲。`EDR_891` 的两份复活体、`CATA_560` 按出牌记录召回、`CATA_494` 弃牌后召唤均保留组件，临时 9 攻不继承。`TIME_852t3` 召回合成龙时保留两个组件、生命和亡语。后四项为机制夹具，未据此断定构筑内可达。
 - 原 `--b16-old-gods-cards-only`、`--b16-fabled-cards-only`、`--effect-context-only` 及单独运行的 `RavenousFelhunterProof`、`MaloriakProof`、`ConfrontTheTolvirProof` 通过。未改同名分组、储存附件可见性或原生基准，原生整包待主线验证。
+
+## 2026-12-16 · 公开法术历史中的生成数值
+
+09:14–09:19，dt 核 24、nice 18、2 GiB、禁交换和 CUDA，.NET 10.0.402，`a4d4fd4` 叠加 `4668436`、`463e86b`。无模型或实局轨迹。用 `CthunRulesProof.Fixture` 固定雪人牌库、种子 3，公平根种子 47。对照 `EngineProof --generated-spell-replay-only` 首先在 `CATA_464t lost replay values` 失败。逐项探针显示，龙息 7、骸骨 4/5、火炬余伤 4 在出牌、施法、`CORE_TRL_345` 返还时分别退回 1、0/0、8。
+
+- 修后两座在出牌、施法和弃牌历史中保留这三种数值。实打 `JAIL_500`，龙息累计伤害 8 → 14，余伤火炬将已受伤的龙打到 3 血，原先误杀。再次溢出生成的 2 伤火炬基础牌面仍为 8。原局、克隆、读档、生成与返还的本人手牌、对手匿名手牌、双方公开出牌前缀通过，实例 0 费和额外计数 77 不继承。
+- 原 `--history-only`、`--repeat-lost-target-only`、`--b15-combat-context-only`、`--b18-t-generated-only`、`--shadow-trial-only`、`--b16-autoplay-cards-only` 及 `TorchProof`、`TrickySatyrProof` 均通过。以本项目生成法术的有效数值为重放口径，缺少对应客户端裁决。公开 Top100 主牌仅火炬有 6 套 12 张，其余两种来源和上述两种重放牌均未直接入构筑。未测随机生成后的频率、原生运行或对战收益。

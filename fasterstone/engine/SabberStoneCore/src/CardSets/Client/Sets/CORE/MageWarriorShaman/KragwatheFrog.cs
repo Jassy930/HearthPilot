@@ -23,8 +23,7 @@ namespace SabberStoneCore.CardSets.Client.Sets
                 plays.Shuffle(g.Random);
                 foreach (var play in plays)
                 {
-                    var copy = Entity.FromCard(c, play.Definition.Materialize(),
-                        new EntityData { [GameTag.DISPLAYED_CREATOR] = s.Id });
+                    var copy = GeneratedDefinitionRules.FromReplay(c, play.Definition.Materialize(), s.Id);
                     Generic.AddHandPhase(c, copy);
                 }
             }) };
