@@ -347,6 +347,20 @@ run=data/compare-8740000
 native/build/check_matchups "$run/plan.json" --duel "$run"/primary-*.jsonl --swap "$run"/opponent-*.jsonl
 ```
 
+### 从原对战复盘败局
+
+新版双模型日志在每条 `DecisionTimes` 中追加选择前的合法动作数 `LegalCount` 和所选动作在原始合法列表中的零起始下标 `LegalIndex`，包括换牌。记录写在决策计时之后，仅供离线分析。第十三批等旧日志仍可统计胜率和延迟，缺少动作下标时不能复盘原局。
+
+保留原引擎版本、排表、轮次和第一副牌的座位。从同一轮分片中提取目标局，每行一局。下面以首轮分片中的第一局为例。
+
+```sh
+head -n 1 "$run/primary-0.jsonl" > "$run/case-primary.jsonl"
+native/build/cpp/Experiment autostone-replay-verify "matchups=$run/plan.json" \
+  "in=$run/case-primary.jsonl" "turn_log=$run/case-primary-turns.jsonl"
+```
+
+无需加载策略。逐步核对座位、回合、合法数与下标，再核对胜负、总回合、双方步数和回合结束统计。输出文件必须是新路径，整份输入通过后才写入最终路径。合法数相同不能保证跨版本动作顺序相同。按 `ActorSeat` 判断当前观察方，`primary` 轮的候选座位为 `Seat`，`opponent` 轮为 `3 - Seat`。旧字段 `Side` 只反映相对第一副牌的座位关系。回合记录含各自可见手牌，不能把对方视角送入决策。回放没有原策略搜索树，`V7LethalHitThisTurn` 和 `LethalBoostThisTurn` 未知。斩杀和资源分析用于定位复核案例，不能单凭这些标记归因网络或搜索。
+
 ### 单独评测换牌
 
 用同一排表跑两次，第一次让基线做双方换牌，第二次只替换候选所在一方的换牌。换牌后双方均由基线控制，沿用四局配对与固定搜索预算。

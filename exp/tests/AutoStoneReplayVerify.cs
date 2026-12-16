@@ -8,7 +8,7 @@ internal static partial class TurnValueExperiment
     public static int AutoStoneReplayVerify(string[] args)
     {
         try { return ReplayFile(args); }
-        catch (Exception ex) when (ex is InvalidDataException or JsonException)
+        catch (Exception ex) when (ex is InvalidDataException or JsonException or IOException)
         {
             Console.Error.WriteLine(ex.Message);
             return 1;
@@ -20,6 +20,34 @@ internal static partial class TurnValueExperiment
         var options = V7Options(args);
         var plan = MatchPlan.Read(options) ?? throw new ArgumentException("Expected matchups=plan.json");
         var run = new AutoRun(options, 1, plan);
+        if (options.ContainsKey("turn_log"))
+        {
+            if (options.ContainsKey("verify_unvisited") || options.ContainsKey("verify_unusual"))
+                throw new InvalidDataException("Duel logs contain actions, not rollout visits.");
+            var input = V7Path(V7Required(options, "in"));
+            var path = V7Required(options, "turn_log");
+            if (File.Exists(path)) throw new InvalidDataException($"Output already exists: {path}");
+            var pending = path + ".partial";
+            var file = File.Open(pending, FileMode.CreateNew, FileAccess.Write);
+            try
+            {
+                int count = 0;
+                using (var output = new StreamWriter(file))
+                foreach (var line in File.ReadLines(input))
+                {
+                    var duel = JsonSerializer.Deserialize(line, WorkerJson.Default.AutoDuelGame);
+                    if (duel == null || (uint)(duel.Seed - plan.First) >= plan.Pairs.Length)
+                        throw new InvalidDataException("Duel seed outside matchups.");
+                    foreach (var turn in ReplayDuel(run, duel)) AutoWrite(output, turn);
+                    count++;
+                }
+                if (count == 0) throw new InvalidDataException("Empty duel input.");
+                File.Move(pending, path);
+                Console.WriteLine($"PASS duels={count}");
+            }
+            finally { File.Delete(pending); }
+            return 0;
+        }
         bool Flag(string name) => options.GetValueOrDefault(name, "0") switch
         {
             "0" => false, "1" => true, _ => throw new InvalidDataException($"Expected {name}=0 or 1.")
@@ -40,6 +68,46 @@ internal static partial class TurnValueExperiment
         }
         if (games == 0) throw new InvalidDataException("Empty replay input.");
         return 0;
+    }
+
+    private static AutoAutopsyTurn[] ReplayDuel(AutoRun run, AutoDuelGame item)
+    {
+        var (primary, opponent) = run.DeckPair(item.Seed);
+        if (item.Seat is not (1 or 2) || item.Error != null || item.DecisionTimes is not { Count: > 0 } ||
+            item.Primary != primary.Label || item.Opponent != opponent.Label)
+            throw new InvalidDataException("Invalid duel or mismatched decks.");
+        var game = CreateGame(primary, opponent, item.Seat, item.Seed, run.Meta);
+        var trace = ComboTrace(run, item.Seed, item.Seat, primary, opponent);
+        var tracker = new AutoAutopsyTracker(item.Seed, item.Seat, item.Primary, item.Opponent, trace, null, 4000, 2500);
+        int[] steps = new int[3];
+        for (int i = 0; i < item.DecisionTimes.Count; i++)
+        {
+            if (game.State == State.COMPLETE) throw new InvalidDataException($"Extra decision at {i}.");
+            var legal = Legal(game, i);
+            trace.BeforeDecision(game);
+            var decision = item.DecisionTimes[i];
+            int turn = game.Step == Step.BEGIN_MULLIGAN ? 0 : game.Turn;
+            if (decision.LegalCount != legal.Count || (uint)decision.LegalIndex >= legal.Count ||
+                decision.Turn != turn || decision.Seat != legal[0].Controller.PlayerId)
+                throw new InvalidDataException($"Duel {item.Seed}/{item.Seat} action mismatch at {i}.");
+            if (turn > 0) steps[decision.Seat]++;
+            var task = legal[decision.LegalIndex];
+            trace.BeforeEndTurn(game, legal, task);
+            trace.BeforeTask(game, legal, task, record: false);
+            tracker.ObserveDecision(game, legal, task);
+            Apply(game, task);
+            trace.AfterTask(game);
+            tracker.AfterTask(game);
+        }
+        if (game.State != State.COMPLETE || game.Turn != item.Turns || Winner(game) != item.Winner ||
+            trace.FirstSeat != item.FirstSeat || steps[item.Seat] != item.Steps || steps[3 - item.Seat] != item.OpponentSteps ||
+            trace.TurnsSeat1 != item.TurnsSeat1 || trace.TurnsSeat2 != item.TurnsSeat2 ||
+            trace.MissedFreeDamageSeat1 != item.MissedFreeDamageSeat1 || trace.MissedFreeDamageSeat2 != item.MissedFreeDamageSeat2)
+            throw new InvalidDataException($"Duel {item.Seed}/{item.Seat} result mismatch.");
+        var rows = tracker.OnGameFinished(item.Winner, item.Turns).ToArray();
+        if (rows.Any(t => t.TelemetryErrorCount != 0))
+            throw new InvalidDataException($"Duel {item.Seed}/{item.Seat} incomplete turn analysis.");
+        return rows;
     }
 
     private static void ReplayRollout(AutoRun run, AutoRolloutGame item, ImportedDeck primary, ImportedDeck opponent,

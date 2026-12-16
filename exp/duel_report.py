@@ -72,10 +72,16 @@ def timed_result(record, candidate, budget, turns, decisions):
     times = record.get("DecisionTimes")
     if not times:
         raise ValueError("Missing both players' decision times")
+    replay = "LegalIndex" in times[0]
     elapsed, pending_stops = Counter(), Counter()
     timeout = previous = 0
     steps = [0, 0, 0]
     for sample in times:
+        if ("LegalIndex" in sample) != replay or ("LegalCount" in sample) != replay:
+            raise ValueError("Incomplete duel action trace")
+        if replay and (type(sample["LegalIndex"]) is not int or type(sample["LegalCount"]) is not int
+                       or not 0 <= sample["LegalIndex"] < sample["LegalCount"]):
+            raise ValueError("Invalid duel action index")
         seat, turn, ms = sample["Seat"], sample["Turn"], sample["Ms"]
         if (type(seat) is not int or seat not in (1, 2) or type(turn) is not int
                 or not previous <= turn <= record["Turns"] or type(ms) not in (float, int)
@@ -207,7 +213,8 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_se
                 first = record["FirstSeat"]
                 if type(first) is not int or first not in (1, 2) or first_seats.setdefault((seed, seat), first) != first:
                     raise ValueError("Inconsistent first player after swapping models")
-            fields = ("DecisionTimes" in record, "OpponentSteps" in record)
+            times = record.get("DecisionTimes")
+            fields = ("DecisionTimes" in record, "OpponentSteps" in record, bool(times and "LegalIndex" in times[0]))
             if timing_fields is not None and fields != timing_fields:
                 raise ValueError("Mixed decision timing formats")
             timing_fields = fields

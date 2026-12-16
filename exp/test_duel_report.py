@@ -596,6 +596,31 @@ class DuelReportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Mixed"):
             self.run_report()
 
+    def test_duel_indices_cover_both_seats_including_mulligans(self):
+        for row in self.primary + self.swapped:
+            row["OpponentSteps"] = 0
+            row["DecisionTimes"] = [dict(Seat=s, Turn=0, Ms=1) for s in (1, 2)]
+            row["DecisionTimes"] += [dict(Seat=row["Seat"], Turn=1, Ms=1) for _ in range(row["Steps"])]
+        legacy = self.run_report()
+        for row in self.primary + self.swapped:
+            for sample in row["DecisionTimes"]:
+                sample.update(LegalIndex=0, LegalCount=1)
+        self.assertEqual(self.run_report(), legacy)
+        for sample in (self.primary[0]["DecisionTimes"][0], self.swapped[-1]["DecisionTimes"][-1]):
+            for change in (dict(LegalIndex=-1), dict(LegalIndex=1), dict(LegalIndex=False), dict(LegalCount=0)):
+                with patch.dict(sample, change), self.assertRaisesRegex(ValueError, "Invalid duel action"):
+                    self.run_report()
+            with patch.dict(sample), self.assertRaisesRegex(ValueError, "Incomplete duel action"):
+                del sample["LegalCount"]
+                self.run_report()
+        with patch.dict(sample), self.assertRaisesRegex(ValueError, "Incomplete duel action"):
+            del sample["LegalIndex"], sample["LegalCount"]
+            self.run_report()
+        for entry in self.swapped[-1]["DecisionTimes"]:
+            del entry["LegalIndex"], entry["LegalCount"]
+        with self.assertRaisesRegex(ValueError, "Mixed"):
+            self.run_report()
+
     def test_clock_rejects_legacy_incomplete_or_invalid_timing(self):
         for budget in (0, float("nan"), 10):
             with self.assertRaises(ValueError):

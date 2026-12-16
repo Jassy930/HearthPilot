@@ -45,8 +45,8 @@ internal static partial class TurnValueExperiment
         public int ActionCount => Actions.Length;
         public int ChoiceCount { get; set; }
         public bool EndedByTerminal { get; set; }
-        public bool V7LethalHitThisTurn { get; set; }
-        public bool LethalBoostThisTurn { get; set; }
+        public bool? V7LethalHitThisTurn { get; set; }
+        public bool? LethalBoostThisTurn { get; set; }
 
         internal AutopsyEnd End { get; set; }
         public int UnspentMana => End?.Mana ?? 0;
@@ -229,6 +229,9 @@ internal static partial class TurnValueExperiment
             active = new(new AutoAutopsyTurn
             {
                 Seed = seed, Seat = seat, Turn = game.Turn, PlayerTurn = ++playerTurns[actor],
+                // 离线回放没有策略实例，不能把未观测的搜索命中写成 false。
+                V7LethalHitThisTurn = learner == null ? null : false,
+                LethalBoostThisTurn = learner == null ? null : false,
                 ActorSeat = actor, Deck = actor == seat ? primary : opponent, OppDeck = actor == seat ? opponent : primary,
                 StartMana = own.RemainingMana, StartBaseMana = own.BaseMana, StartOwnEffHp = AutopsyHp(own),
                 StartOppEffHp = AutopsyHp(opp), StartOwnHandCardIds = own.HandZone.Select(AutoCardId).ToArray(),
@@ -798,6 +801,37 @@ internal static partial class TurnValueExperiment
                         return (winner, turns, policy.DecisionCount, policy.LethalHits, policy.PlanReuseHits,
                             policy.PlanReuseMisses, policy.LethalBoostHits);
                     }
+                }
+            });
+
+            Verify("duel_replay", () =>
+            {
+                var search = AutoSearch(options, duel: true);
+                var model = new SrbMockEvaluator();
+                foreach (int seat in new[] { 1, 2 })
+                {
+                    var trace = Trace(seed, seat);
+                    var a = new AutoStoneSeatPolicy(model, seed, seat, primary, 0, 0, search, trace, 0, 1);
+                    var b = new AutoStoneSeatPolicy(model, seed, 3 - seat, opponent, 0, 0, search, trace, 0, 1);
+                    var tracker = new AutoAutopsyTracker(seed, seat, primary.Label, opponent.Label, trace, a, 4000, 2500);
+                    var times = new List<AutoDecisionTime>();
+                    var (winner, turns) = AutoPlayMatch(run, seed, seat, primary, opponent, trace, a, b, null,
+                        record: false, autopsy: tracker, times: times);
+                    var item = new AutoDuelGame(seed, seat, primary.Label, opponent.Label, winner, turns, a.DecisionCount,
+                        null, 0, 0, 0, 0, 0, TurnsSeat1: trace.TurnsSeat1, TurnsSeat2: trace.TurnsSeat2,
+                        MissedFreeDamageSeat1: trace.MissedFreeDamageSeat1, MissedFreeDamageSeat2: trace.MissedFreeDamageSeat2,
+                        FirstSeat: trace.FirstSeat, DecisionTimes: times, OpponentSteps: b.DecisionCount);
+                    var replay = ReplayDuel(run, JsonSerializer.Deserialize(JsonSerializer.Serialize(item, AutoJson),
+                        WorkerJson.Default.AutoDuelGame));
+                    var actual = tracker.OnGameFinished(winner, turns).ToArray();
+                    Require(actual.Length > 0 && actual.Length == replay.Length, "Missing duel turns.");
+                    foreach (var row in actual) row.V7LethalHitThisTurn = row.LethalBoostThisTurn = null;
+                    for (int i = 0; i < actual.Length; i++)
+                        Require(JsonSerializer.Serialize(actual[i], AutoJson) == JsonSerializer.Serialize(replay[i], AutoJson),
+                            $"Replay differs at turn {i}.");
+                    times[0] = times[0] with { LegalIndex = times[0].LegalCount };
+                    try { ReplayDuel(run, item); throw new InvalidOperationException("Invalid mulligan accepted."); }
+                    catch (InvalidDataException) { }
                 }
             });
 

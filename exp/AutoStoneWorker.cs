@@ -2816,7 +2816,8 @@ internal static partial class TurnValueExperiment
             var policy = ours ? learner : other;
             var task = policy.Choose(live, legal, capture);
             times?.Add(new AutoDecisionTime(ours ? seat : 3 - seat, live.Step == Step.BEGIN_MULLIGAN ? 0 : live.Turn,
-                1000.0 * (Stopwatch.GetTimestamp() - start) / Stopwatch.Frequency, policy.StoppedForTime));
+                1000.0 * (Stopwatch.GetTimestamp() - start) / Stopwatch.Frequency, legal.Count, legal.IndexOf(task),
+                policy.StoppedForTime));
             trace.BeforeEndTurn(live, legal, task);
             trace.BeforeTask(live, legal, task, capture);
             autopsy?.ObserveDecision(live, legal, task);
@@ -2905,6 +2906,7 @@ internal static partial class TurnValueExperiment
     }
 
     private readonly record struct AutoDecisionTime(int Seat, int Turn, double Ms,
+        [property: JsonRequired] int LegalCount, [property: JsonRequired] int LegalIndex,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool StoppedForTime);
     private sealed record AutoMulliganTrial(int Seat, string[] Cards, bool[] Kept);
     private sealed record AutoDuelGame(int Seed, int Seat, string Primary, string Opponent, int Winner, int Turns,
