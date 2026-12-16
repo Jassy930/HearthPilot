@@ -873,6 +873,8 @@ internal static partial class TurnValueExperiment
             bool Play(PlayerTask t) => t is PlayCardTask && t.Source == source &&
                 (id == "JAIL_892" ? t.ActionTarget == p.Opponent.Hero : t.ActionTarget == target);
             var action = BotAction.From(Legal(game, 0).First(Play));
+            string label = $"{id} seat {seat}";
+            if (id is "BE_153" or "JAIL_892" or "CATA_136" or "CAP_404") Search();
             var template = FairChoiceTemplate(game, seat, trace);
             var root = template.Instantiate(53);
             // 随机生成的牌名只跟同一模拟世界的展示包比较，不用实局随机结果。
@@ -882,7 +884,6 @@ internal static partial class TurnValueExperiment
             int start = game.PowerHistory.Full.Count;
             FairMove(game, trace, Play);
             var live = Shown(game, start);
-            string label = $"{id} seat {seat}";
             Require(p.DeckZone.Count == before + (id == "CATA_136" ? 5 : count) &&
                 p.Opponent.DeckZone.Count == other + (id == "CAP_404" ? 2 : 0), $"{label}: admission.");
             Require(SrbEncode(game, trace, seat).State.OwnDeck.SequenceEqual(live) &&
@@ -903,8 +904,12 @@ internal static partial class TurnValueExperiment
 
             CountAtom[] Shown(Game world, int cursor)
             {
-                var cards = world.PowerHistory.Full.Skip(cursor).OfType<SabberStoneCore.Kettle.PowerHistoryShowEntity>()
-                    .Where(e => e.Entity.Tags[GameTag.CONTROLLER] == seat && e.Entity.Tags[GameTag.ZONE] == (int)Zone.DECK)
+                var shows = world.PowerHistory.Full.Skip(cursor).OfType<SabberStoneCore.Kettle.PowerHistoryShowEntity>()
+                    .Where(e => e.Entity.Tags[GameTag.ZONE] == (int)Zone.DECK).ToArray();
+                if (id == "CAP_404")
+                    Require(shows.Length == 2 && shows.All(e => e.Entity.Tags[GameTag.CONTROLLER] == 3 - seat &&
+                        DiscoverRealRules.VisibleCardId(e.Entity) == "CAP_400t2t"), $"{label}: missing opponent SHOW.");
+                var cards = shows.Where(e => e.Entity.Tags[GameTag.CONTROLLER] == seat)
                     .Select(e => DiscoverRealRules.VisibleCardId(e.Entity)).ToArray();
                 var pool = id == "JAIL_892" ? OfflineCardPools.Candidates(world, CardClass.DEMONHUNTER,
                     new OfflinePoolFilter(classMode: PoolClassMode.Exact, exactClass: CardClass.DEMONHUNTER, type: CardType.SPELL),
@@ -912,6 +917,56 @@ internal static partial class TurnValueExperiment
                 Require(cards.Length == count && cards.All(c => pool != null ? pool.Any(x => x.Id == c) : c == generated),
                     $"{id} seat {seat} at {cursor}: expected {count} deck SHOW, got {string.Join(",", cards)}.");
                 return AutoCounts(Enumerable.Repeat("CS2_182", before).Concat(cards));
+            }
+
+            void Search()
+            {
+                var steps = new List<AutoState>();
+                var leaves = new List<AutoState>();
+                var evaluator = new BeamVerifyEvaluator {
+                    Prior = (state, _, a) => {
+                        if (a.ActionType != AutoEnd) return 0;
+                        steps.Add(state);
+                        return 20;
+                    },
+                    Value = (state, _) => { leaves.Add(state); return 0; }
+                };
+                var options = AutoSearch(new() { ["search_mode"] = "gumbel", ["rollout_k"] = "16",
+                    ["q_agg"] = "world2max", ["rollout_temp"] = "0" });
+                var policy = new AutoStoneSeatPolicy(evaluator, 37, seat, null, 0, 0, options, trace, 0, 1);
+                GumbelSearchSnapshot search = null;
+                policy.ObserveGumbel = run => search = run;
+                var tasks = Legal(game, trace.Steps.Count).ToArray();
+                int play = Array.FindIndex(tasks, action.Matches);
+                Require(play >= 0, $"{label}: missing root action.");
+                var result = policy.ChooseGumbelSearch(game, tasks, 0, new float[tasks.Length], false, true, requiredRoot: play);
+                Require(result.Visits[play] == 16 && search.AllRollouts.Count == 16 && trace.GumbelFailures(seat, 0) == null &&
+                    steps.Count == 16 && leaves.Count == 2, $"{label}: incomplete K16 search ({steps.Count}/{leaves.Count}).");
+                var worlds = new[] { search.Root, search.SecondRoot }.Select(root => {
+                    Require(root.Facts.OwnDeckKnowledge.Count == 1 && root.Facts.OwnDeckKnowledge["CS2_182"] == before,
+                        $"{label}: changed search root.");
+                    var copy = root.FingerprintGame.CloneExact(history: true);
+                    Apply(copy, action.Resolve(Legal(copy, 0)));
+                    return Shown(copy, 0);
+                }).ToArray();
+                if (id == "JAIL_892")
+                    Require(!worlds[0].SequenceEqual(worlds[1]), $"{label}: indistinguishable SHOW control.");
+                // 固定首动后两世界交替，每个世界只有一个去重后的回合末输入。
+                int misses = steps.Where((s, i) => !s.OwnDeck.SequenceEqual(worlds[i % 2])).Count();
+                int endMisses = Math.Min(LeafMisses(0), LeafMisses(1));
+                int LeafMisses(int first) => leaves.Where((s, i) => !s.OwnDeck.SequenceEqual(worlds[first ^ i])).Count();
+                Console.WriteLine($"Gumbel {label}: known {before} -> {steps[0].OwnDeck.Sum(c => c.Count)} / {before + count}, " +
+                    $"mismatch policy {misses}/16 EOT {endMisses}/2");
+                Require(misses == 0 && endMisses == 0 && search.AllRollouts.All(r =>
+                    r.Lane.Path.Count == 2 && r.Lane.BeforeEnd.Facts.Own.DeckCount == before + (id == "CATA_136" ? 5 : count) &&
+                    r.Lane.BeforeEnd.Facts.Opponent.DeckCount == other + (id == "CAP_404" ? 2 : 0) &&
+                    EncodeOwnDeck(r.Lane.BeforeEnd.Facts.OwnDeckKnowledge, true).SequenceEqual(worlds[r.Lane.WorldIndex]) &&
+                    EncodeOwnDeck(r.Lane.State.Facts.OwnDeckKnowledge, true).SequenceEqual(worlds[r.Lane.WorldIndex])),
+                    $"{label}: wrong deck in search.");
+                if (id == "CATA_136")
+                    Require(JsonSerializer.Serialize(steps[0], AutoJson) == JsonSerializer.Serialize(steps[1], AutoJson) &&
+                        JsonSerializer.Serialize(leaves[0], AutoJson) == JsonSerializer.Serialize(leaves[1], AutoJson),
+                        $"{label}: hidden random cards changed search inputs.");
             }
         }
     }
