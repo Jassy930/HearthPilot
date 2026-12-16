@@ -97,6 +97,8 @@ internal static partial class TurnValueExperiment
                 var held = rebuilt.FingerprintGame.CurrentPlayer.HandZone.Last();
                 Require(held.Id == chosen && DarkGifts.GiftsOf(held).Single().Card.Id == "EDR_100t5e",
                     "The actual pick lost its gift in a new search.");
+                if (!swap) SelectGiftedCard(game.CloneExact(history: true), trace.ForkReplay(), chosen,
+                    ids.First(id => id != chosen));
                 var play = AutoSearchTasks(rebuilt).First(t => t.Source?.Id == chosen);
                 var result = rebuilt.ApplyLegal(BotAction.From(play)).FingerprintGame.CurrentPlayer;
                 FairMove(game, trace, t => BotAction.From(play).Equals(BotAction.From(t)));
@@ -106,6 +108,35 @@ internal static partial class TurnValueExperiment
                     $"simulated {string.Join(",", result.BoardZone.Select(c => c.Card.Id))}.");
             }
             return rows;
+        }
+
+        static void SelectGiftedCard(Game game, AutoMatchTrace trace, int chosen, int rejected)
+        {
+            var owner = game.CurrentPlayer;
+            Generic.Draw(owner, game.IdEntityDic[rejected]);
+            var agent = Add(owner, "CATA_200", Zone.HAND);
+            FairMove(game, trace, t => t.Source == agent);
+            Require(owner.Choice.ChoiceType == ChoiceType.TARGET && new[] { chosen, rejected }.All(id =>
+                owner.Choice.Choices.Contains(id) && game.IdEntityDic[id][GameTag.DARK_GIFT_ENTITY] != 0),
+                "Expected the previous gift links on both hand targets.");
+            var saved = game.SaveSnapshot();
+            var root = GumbelTemplate(Game.LoadSnapshot(saved), owner.PlayerId, trace).Instantiate(3);
+            var view = root.FingerprintGame;
+            Require(root.CanExpand && view.CurrentPlayer.HandZone.All(c => c[GameTag.DARK_GIFT_ENTITY] == 0) &&
+                !DarkGifts.Has(view.IdEntityDic[rejected]) &&
+                DarkGifts.GiftsOf(view.IdEntityDic[chosen]).Single().Card.Id == "EDR_100t5e",
+                "Only the selected gift enchantment should survive.");
+            foreach (ChooseTask action in Legal(game, 0))
+            {
+                int id = action.Choices.Single();
+                var after = root.Apply(BotAction.From(action)).FingerprintGame;
+                var card = after.IdEntityDic[id];
+                Require(after.CurrentPlayer.Choice == null && card.Card.Id == "GAME_005" && card.Cost == 0 &&
+                    card.ZonePosition == game.IdEntityDic[id].ZonePosition && !DarkGifts.Has(after.IdEntityDic[rejected]) &&
+                    (id == chosen || DarkGifts.GiftsOf(after.IdEntityDic[chosen]).Single().Card.Id == "EDR_100t5e"),
+                    "Agent changed the wrong hand slot or lost the unselected gift.");
+            }
+            Require(saved.SequenceEqual(game.SaveSnapshot()), "The search changed the original pending choice.");
         }
     }
 

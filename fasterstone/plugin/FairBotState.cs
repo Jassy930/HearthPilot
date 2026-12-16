@@ -1349,8 +1349,11 @@ public sealed class FairBotState
                     (ownDeckOffers ??= new List<(int, bool)>()).Add((id, false));
                 }
                 else if (bound != 0) offered.Add(bound);
+                // 实牌会保留旧赠礼的编号。只有本次待选执行者的配对仍属于展示项。
                 int gift = offer[GameTag.DARK_GIFT_ENTITY];
-                if (gift != 0) offered.Add(gift);
+                if (gift != 0 && copy.IdEntityDic.TryGetValue(choiceSource, out var executor) && executor.Card.Id == "EDR_102t"
+                    && copy.IdEntityDic.TryGetValue(gift, out var grant) && grant[GameTag.CREATOR] == choiceSource)
+                    offered.Add(gift);
             }
         }
         // The summary and simulated delivery must use the same public promise, never a queued private ID.
@@ -2481,7 +2484,8 @@ public sealed class FairBotState
             .OrderBy(c => c.Controller.PlayerId).ThenBy(c => (int)c.Zone.Type).ThenBy(c => c.ZonePosition).ThenBy(c => c.Id).ToArray();
         kept.UnionWith(slots.Select(c => c.Id));
         foreach (var actor in visible.Cast<IEntity>().Concat(new IEntity[] { game, game.Player1, game.Player2 }))
-            foreach (var tag in new[] { GameTag.CREATOR, GameTag.DISPLAYED_CREATOR, GameTag.PARENT_CARD, GameTag.LAST_CARD_PLAYED, GameTag.LAST_CARD_DRAWN })
+            foreach (var tag in new[] { GameTag.CREATOR, GameTag.DISPLAYED_CREATOR, GameTag.PARENT_CARD,
+                GameTag.DARK_GIFT_ENTITY, GameTag.LAST_CARD_PLAYED, GameTag.LAST_CARD_DRAWN })
                 if (privateIds.Contains(actor[tag])) actor.NativeTags.Remove(tag);
         foreach (var enchantment in visible.OfType<Enchantment>())
             if (privateIds.Contains(enchantment.Creator.Id)) enchantmentCreator.SetValue(enchantment, enchantment.Controller.Hero, null);
