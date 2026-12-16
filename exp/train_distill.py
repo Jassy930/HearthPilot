@@ -205,9 +205,7 @@ def run(args):
         metrics.update(**init, step=step, student=args.student, use_deck_context=model.config.use_deck_context,
                        from_collector=args.from_collector,
                        train_games=len(train), val_games=len(val), holdout_games=len(holdout),
-                       params=sum(p.numel() for p in model.parameters()), seconds=elapsed + time.perf_counter() - started)
-        if torch.device(args.device).type == "cuda":
-            metrics["peak_cuda_bytes"] = torch.cuda.max_memory_allocated(args.device)
+                       **auto.training_cost(model, args.device), seconds=elapsed + time.perf_counter() - started)
         print(json.dumps(metrics, allow_nan=False), flush=True)
         history.append(metrics)
 

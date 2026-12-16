@@ -83,6 +83,16 @@ class WorkerCommandTest(unittest.TestCase):
 
 
 class TrainingDefaultsTest(unittest.TestCase):
+    def test_training_cost_uses_selected_device_and_all_parameters(self):
+        model = torch.nn.Linear(2, 3)
+        model.bias.requires_grad_(False)
+        model.register_buffer("fixed", torch.zeros(7))
+        with patch.object(torch.cuda, "max_memory_allocated", return_value=1234) as peak:
+            self.assertEqual(trainer.training_cost(model, "cpu"), {"params": 9})
+            peak.assert_not_called()
+            self.assertEqual(trainer.training_cost(model, "cuda:2"), {"params": 9, "peak_cuda_bytes": 1234})
+            peak.assert_called_once_with("cuda:2")
+
     def test_subcommands_do_not_change_each_others_defaults(self):
         with tempfile.TemporaryDirectory() as out:
             for mode, args, target, expected in (
@@ -784,6 +794,19 @@ class VocabExpansionTest(unittest.TestCase):
                 a, b = (trainer.load_checkpoint(root / part / name, "cpu")[0] for part in ("full", "split"))
                 torch.testing.assert_close(a.state_dict(), b.state_dict(), atol=0, rtol=0)
 
+            # 旧恢复点只缺已完成轮次的成本字段，原日志行应原样保留。
+            resume = root / "split/resume.pt"
+            saved = torch.load(resume, weights_only=True)
+            first = json.loads(saved["history"][0])
+            del first["params"]
+            self.assertNotIn("peak_cuda_bytes", first)
+            saved["history"][0] = json.dumps(first) + "\n"
+            torch.save(saved, resume)
+            with patch.object(trainer, "online_update", side_effect=AssertionError("repeated update")):
+                run("split", "--resume")
+            last = (root / "full/exit-log.jsonl").read_text().splitlines(keepends=True)[1]
+            self.assertEqual((root / "split/exit-log.jsonl").read_text(), saved["history"][0] + last)
+
     def test_offline_cli_trains_with_older_prefix_collector_and_anchor(self):
         learner, base_vocab = trainer.expand_model_vocab(self.model(), self.vocab, self.new_embeddings)
         with tempfile.TemporaryDirectory() as directory:
@@ -813,7 +836,8 @@ class VocabExpansionTest(unittest.TestCase):
             self.assertEqual(metrics["holdout_games"], 2)
             self.assertIn("holdout_policy_kl", metrics)
             self.assertIsNotNone(metrics["target_kl"])
-            _, trained_vocab = trainer.load_checkpoint(out / "best.pt", "cpu")
+            trained, trained_vocab = trainer.load_checkpoint(out / "best.pt", "cpu")
+            self.assertEqual(metrics["params"], sum(p.numel() for p in trained.parameters()))
             self.assertEqual(trained_vocab, base_vocab | {"NEXT": 5})
 
 
