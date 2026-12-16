@@ -81,7 +81,10 @@ class ScaleAuditTest(unittest.TestCase):
         def read(**extra):
             return training_budget(dict(settings=opts | extra, history=[last]), data, self.collector, self.index, 1)
 
-        self.assertEqual(read()["total_steps"], 2)
+        legacy = read()
+        self.assertEqual(legacy["total_steps"], 2)
+        self.assertIsNone(legacy["peak_lr"])
+        self.assertEqual(legacy["step_lrs"], [])
         self.assertEqual(read(from_v3=True, initial_weights=self.collector)["mode"], "transfer")
         self.assertEqual(read(from_collector=True)["mode"], "self")
         for wrong in (dict(collector=self.index), dict(from_v3=True, initial_weights=self.index),
@@ -104,15 +107,20 @@ class ScaleAuditTest(unittest.TestCase):
         files = [*data["source"]["files"], self.collector, self.index]
         opts = dict(seed=42, batch_games=4, bf16=True, mode="exit", update_epochs=1, anchor=None, offline_pairs=[],
                     bc_aux_weight=0, mask_hand_age=True, omniscient_critic=False, gumbel_cvisit=10, gumbel_cscale=.5,
-                    q_norm="none")
+                    q_norm="none", lr=3e-6)
         ids = list(range(6))
         random.Random(42).shuffle(ids)
 
-        def read(stamps=files, step=1, policy=37, **extra):
+        def read(stamps=files, step=1, policy=37, step_lr=3e-6, **extra):
             saved = dict(settings=json.dumps(dict(options=opts | extra, files=stamps)), epoch=1, ids=ids,
+                         optimizer=dict(param_groups=[dict(lr=step_lr)]),
                          updates=[dict(search_policy_steps=37, policy_steps=policy)])
             return training_budget(saved, data, self.collector, self.index, step)
 
+        self.assertEqual(read()["step_lrs"], [3e-6])
+        with self.assertRaisesRegex(ValueError, "learning rate"):
+            read(step_lr=3e-5)
+        self.assertEqual(read(lr=3e-5, step_lr=3e-5)["peak_lr"], 3e-5)
         self.assertEqual(read(flat_lr_scale=5.475312)["search_policy_steps"], 37)
         for wrong in (dict(stamps=files[:-1]), dict(stamps=files[:-2] + files[-2:][::-1]),
                       dict(anchor="other.pt"), dict(omniscient_critic=True), dict(step=2), dict(q_norm="minmax"),
@@ -122,3 +130,33 @@ class ScaleAuditTest(unittest.TestCase):
         ids.reverse()
         with self.assertRaisesRegex(ValueError, "order"):
             read()
+
+    def test_half_and_final_step_have_different_learning_rates(self):
+        data = self.data()
+        opts = dict(source=data["source"], collector=self.collector, student="base",
+                    seed=42, batch_games=4, epochs=1, bf16=True, lr=3e-4)
+        row = dict(holdout_games=0, step=11250, search_policy_steps=37)
+        groups = [dict(lr=3e-5), dict(lr=3e-5)]
+        saved = dict(settings=opts, history=[row], optimizer=dict(param_groups=groups))
+
+        def read(n):
+            data["splits"] = [range(n), range(n // 9), ()]
+            row.update(train_games=n, val_games=n // 9)
+            return training_budget(saved, data, self.collector, self.index, 11250)
+
+        self.assertEqual(read(45000)["step_lrs"], [3e-5])
+        with self.assertRaisesRegex(ValueError, "learning rate"):
+            read(90000)
+        lr = 0.00017614821163876486
+        groups[0]["lr"] = lr
+        with self.assertRaisesRegex(ValueError, "learning rate"):
+            read(90000)
+        opts.update(action_head="flat", branch_lr_scale=10, from_v3=True, initial_weights=self.collector)
+        groups[1].update(lr=10 * lr, lr_scale=10)
+        self.assertEqual(read(90000)["step_lrs"], [lr, 10 * lr])
+        warmup = dict(step=1, lr=3e-4 / 562)
+        saved["history"].insert(0, warmup)
+        with self.assertRaisesRegex(ValueError, "history"):
+            read(90000)
+        warmup["lr"] = 3e-4 / 1125
+        self.assertEqual(read(90000)["total_steps"], 22500)

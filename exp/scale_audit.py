@@ -7,6 +7,7 @@ from pathlib import Path
 import random
 
 from deck_pool import read_plans
+from distill_budget import rate
 from duel_report import checked_population, full_population
 
 
@@ -83,7 +84,20 @@ def training_budget(saved, data, collector, index, expected_step):
     total = math.ceil(train / opts["batch_games"])
     if step != expected_step or not 0 < step <= total or targets <= 0:
         raise ValueError(f"Expected step {expected_step} with search targets, got {step}/{total}")
+    # 同一步可能是小规模末步、大规模轮中。单轮 ExIt 恒定，蒸馏按各自完整预算衰减。
+    peak = opts.get("lr")
+    groups = saved.get("optimizer", {}).get("param_groups", ())
+    if peak is not None:
+        if mode != "exit":
+            for row in saved["history"]:
+                if row["step"] and row.get("lr") is not None and not math.isclose(
+                        row["lr"], rate(row["step"], total, peak), rel_tol=1e-12):
+                    raise ValueError(f"Unexpected learning rate in history at step {row['step']}")
+        expected = peak if mode == "exit" else rate(step, total, peak)
+        if any(not math.isclose(g["lr"], expected * g.get("lr_scale", 1), rel_tol=1e-12) for g in groups):
+            raise ValueError("Unexpected optimizer learning rate for training budget")
     return dict(mode=mode, seed=opts["seed"], batch_games=opts["batch_games"], bf16=opts["bf16"],
+                peak_lr=peak, step_lrs=sorted({g["lr"] for g in groups}),
                 train_games=train, val_games=val,
                 holdout_games=held, step=step, total_steps=total, search_policy_steps=targets)
 
