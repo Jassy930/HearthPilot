@@ -172,7 +172,13 @@ internal static partial class TurnValueExperiment
     internal sealed class AdvisorRequest
     {
         public string Type { get; set; } = "advise"; // "advise" | "mulligan" | "choose" | "ping"
-        public string DeckName { get; set; } = "防战";
+        private string deckName = "防战";
+        internal bool HasExplicitDeckName { get; private set; }
+        public string DeckName
+        {
+            get => deckName;
+            set { deckName = value; HasExplicitDeckName = !string.IsNullOrWhiteSpace(value); }
+        }
         public string DeckCode { get; set; }
         // Mulligan fields
         public string OpponentClass { get; set; }

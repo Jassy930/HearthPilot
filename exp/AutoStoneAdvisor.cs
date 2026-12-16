@@ -227,8 +227,8 @@ internal static partial class TurnValueExperiment
     {
         var offered = req.Offered.Select(c => new MulliganCard(c.EntityId, c.CardId, c.Cost)).ToArray();
         int mullSeed = unchecked(131 * offered.Length + (req.HasCoin ? 7 : 3));
-        // 未匹配的牌组名会回退到列表首项，不能把该项的备牌当作本人选择。
-        var ids = !string.IsNullOrEmpty(req.DeckCode) || req.DeckName == primary.Label
+        // 默认名和未匹配时的首项都不能证明本人选过该备牌。
+        var ids = !string.IsNullOrEmpty(req.DeckCode) || (req.HasExplicitDeckName && req.DeckName == primary.Label)
             ? AutoMulliganPool(primary) : primary.Main.Select(c => c.Id).ToArray();
         return model.ChooseMulligan(offered, req.HasCoin, ids, primary.Hero.Class,
             ParseCardClass(req.OpponentClass), mullSeed, drawsPerMask: mullDraws).ToHashSet();

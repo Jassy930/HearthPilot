@@ -206,6 +206,19 @@ internal static partial class TurnValueExperiment
                     foreach (var sample in probe.Samples) CheckDeck(sample, expected, expected.Length - 4);
                     if (ours)
                     {
+                        // 自定义牌表可以把默认标签映射到骑士，省略牌名仍只能使用主牌。
+                        var preset = paladin with { Label = "防战" };
+                        foreach (var (json, pool) in new[] { ("""{"type":"mulligan"}""", main),
+                            ("""{"type":"mulligan","deckName":"防战"}""", expanded) })
+                        {
+                            var req = System.Text.Json.JsonSerializer.Deserialize<AdvisorRequest>(json, AdvisorJsonOpts);
+                            req.HasCoin = request.HasCoin;
+                            req.Offered = request.Offered;
+                            req.OpponentClass = request.OpponentClass;
+                            AutoAdvisorMulligan(req, preset, advisor, 4);
+                            Check(req.DeckName == preset.Label && advisor.Pool.SequenceEqual(pool),
+                                $"Default label: {json}, got {advisor.Pool.Count}, expected {pool.Length}.");
+                        }
                         // 同分时第一个掩码全换。换回同名副本合法，已退回的实体也必须计入余牌。
                         var replaced = probe.Samples.Take(draws).ToArray();
                         Check(task.Choices.Count == 0 && replaced.Any(s => s.Hand.Take(dealt).Any(c => c.Id == extra))
