@@ -12,6 +12,7 @@ internal static partial class TurnValueExperiment
     {
         VerifyWatfinMaps();
         VerifyAutomaticMaps();
+        VerifyAnonymousMap();
         foreach (int seat in new[] { 1, 2 })
         foreach (string map in new[] { "TLC_824", "TLC_464" })
         {
@@ -116,6 +117,86 @@ internal static partial class TurnValueExperiment
                     $"{map}: lost the authoritative map binding.");
             }
             Require(before.SequenceEqual(live.SaveSnapshot()), $"{map}: automatic cast escaped its branch.");
+        }
+    }
+
+    private static void VerifyAnonymousMap()
+    {
+        foreach (int seat in new[] { 1, 2 })
+        {
+            var live = FairFixture(CardClass.SHAMAN);
+            if (seat == 2) FairMove(live, FairTrace(live), t => t is EndTurnTask);
+            var owner = live.CurrentPlayer;
+            owner.BaseMana = 10;
+            while (owner.DeckZone.Count > 0) owner.SetasideZone.Add(owner.DeckZone.Remove(0));
+            foreach (string id in new[] { "CS2_231", "CS2_200", "CS2_182" })
+                Entity.FromCard(owner, Cards.FromId(id), zone: owner.DeckZone);
+            var before = live.SaveSnapshot();
+            foreach (var source in new[] { live.CloneExact(), Game.LoadSnapshot(before) })
+            {
+                var known = new Dictionary<string, int> { ["CS2_231"] = 1, ["CS2_200"] = 1 };
+                var template = GumbelTemplate(source, seat, FairTrace(source), known);
+                int stopped = 0, continued = 0;
+                // 固定自动选择的随机数，令匿名槽依次落在领牌和两种留选位置。
+                for (int position = 0; position < 3; position++)
+                {
+                    var state = template.Instantiate(9);
+                    var game = state.FingerprintGame;
+                    var p = game.CurrentPlayer;
+                    var deck = p.DeckZone;
+                    var unknown = deck.Single(c => c is Unknown);
+                    int at = Array.IndexOf(deck.ToArray(), unknown);
+                    deck.SetEntity(at, deck[position]);
+                    deck.SetEntity(position, unknown);
+                    CastMap(p);
+                    var watch = p.AppliedEnchantments.Single(e => e.Card.Id == "TLC_515e");
+                    var chosen = p.HandZone.Last();
+                    Require(deck.Count == 2 && p.Choice == null &&
+                        !p.SetasideZone.Any(c => c[DiscoverRealRules.BoundEntity] == unknown.Id),
+                        "Automatic map retained an anonymous binding.");
+                    try
+                    {
+                        game.HistoryFacts.Query.Residences(unknown.Id, chosen is Unknown ? Zone.HAND : Zone.DECK).ToArray();
+                        throw new InvalidOperationException("The anonymous residence became readable.");
+                    }
+                    catch (NotSupportedException error) when (FairHistory.IsPrivate(error)) { }
+                    if (chosen is Unknown)
+                    {
+                        Require(!state.CanExpand && AutoSearchTasks(state).Length == 0 &&
+                            !watch.NativeTags.Keys.Any(DiscoverRealRules.IsInternalTag),
+                            "Anonymous draw exposed a private map continuation.");
+                        stopped++;
+                        continue;
+                    }
+                    var other = deck.Single(c => c is not Unknown);
+                    Require(watch[DiscoverRealRules.WatchedEntity] == chosen.Id && state.CanExpand,
+                        "A known map pick lost its play.");
+                    var play = AutoSearchTasks(state).First(t => t.Source?.Id == chosen.Id);
+                    var next = state.ApplyLegal(BotAction.From(play));
+                    var answer = AutoSearchTasks(next).OfType<ChooseTask>().Single();
+                    var result = next.ApplyLegal(BotAction.From(answer));
+                    Require(result.CanExpand && result.FingerprintGame.CurrentPlayer.HandZone.Last().Id == other.Id &&
+                        result.FingerprintGame.CurrentPlayer.DeckZone.Single() is Unknown,
+                        "The known rejected offer was dropped or replaced.");
+                    continued++;
+                }
+                Require(stopped == 1 && continued == 2, "Automatic map did not cover all three slot positions.");
+                var hidden = GumbelTemplate(source, seat, FairTrace(source), new Dictionary<string, int>()).Instantiate(9);
+                var player = hidden.FingerprintGame.CurrentPlayer;
+                CastMap(player);
+                Require(!hidden.CanExpand && player.HandZone.Last() is Unknown && player.DeckZone.Count == 2 &&
+                    player.AppliedEnchantments?.Any(e => e.Card.Id == "TLC_515e") != true &&
+                    !player.SetasideZone.Any(c => c[DiscoverRealRules.BoundEntity] != 0),
+                    "A single anonymous offer left a binding or an extra map effect.");
+            }
+            Require(before.SequenceEqual(live.SaveSnapshot()), "Automatic map changed the live game.");
+        }
+
+        static void CastMap(Controller p)
+        {
+            var spell = Entity.FromCard(p, Cards.FromId("TLC_515"), zone: p.SetasideZone);
+            Require(AutoPlayRules.Play(spell, p.Hero), "Expected the automatic map spell to resolve.");
+            p.Game.DeathProcessingAndAuraUpdate();
         }
     }
 

@@ -117,11 +117,20 @@ namespace SabberStoneCore.Actions
         {
             if (source.Card.Id != "TLC_515" && source.Card.Id != "TLC_464" || chosen.Zone != chosen.Controller.HandZone) return;
             var c = chosen.Controller;
-            var rejected = choice.Choices.Where(id => id != selected).ToArray();
-            if (rejected.Length == 0) return;
+            bool sampled = c.Game.HistoryFacts.IsProjected && source.Card.Id == "TLC_515";
+            if (sampled)
+            {
+                // 抽牌已经结算。匿名代理只用于本次抽取，不能拿它的临时绑定查驻留历史。
+                foreach (int id in choice.Choices)
+                    if (c.Game.IdEntityDic[id] is Unknown offer) offer.NativeTags.Remove(BoundEntity);
+            }
+            if (choice.Choices.Count < 2) return;
             var watch = Enchantment.GetInstance(c, (IPlayable)source, c, Cards.FromId(source.Card.Id + "e"));
-            // 对手自动施法也会创建地图附魔。与从实局投影视角一致，保留附魔，隐藏手牌驻留和私选绑定。
-            if (c.Game.HistoryFacts.ProjectedAwayFrom(c.Id)) return;
+            // 反座私选或本人抽到匿名牌时只保留地图附魔。
+            if (c.Game.HistoryFacts.ProjectedAwayFrom(c.Id) || sampled && chosen is Unknown) return;
+            var rejected = choice.Choices.Where(id => id != selected &&
+                (!sampled || c.Game.IdEntityDic[id][BoundEntity] != 0)).ToArray();
+            if (rejected.Length == 0) return;
             watch[WatchedEntity] = chosen.Id; watch[WatchedDefinition] = chosen.Card.AssetId;
             watch[WatchedTurn] = c.Game.Turn; watch[Residence] = ResidenceId(chosen, Zone.HAND);
             watch[RetainedFirst] = rejected[0];
