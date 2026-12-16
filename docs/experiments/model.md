@@ -2770,3 +2770,20 @@ python exp/duel_pass.py "$reference" "$candidate" --training "$batch1/plan.json"
 `63d0064` 的两批实战若同时省略 `--population`，引擎会各自使用实战排表的 Decks，两臂互相核对仍会通过。同版 38 套沿用 `deck_holdout.py --external` 产生的 `unclassified` 标签。用 `native/sample.sh --population "$top100_json" --duel …` 显式固定完整训练先验。普通四局报告、重复、矩阵及结束回合专项现在核验训练侧全部分片的牌表和实战侧显式公开池，再按联合相似组检查独立构筑与训练池不相连且每组最多一套。不把未抽中的训练牌表从先验剔除。仍须按预注册核对同版本来源和 38 套完整名单，不能由此推断 R12a 的预训练曝光。
 
 仅用标准库和合成牌码、单种子四局。原报告漏报六种错误，含两臂同时缺省、共同错误先验、遗漏未抽中牌表、训练先验被换、评测含训练近邻或组内重复。修订与 `63d0064` 三方合成的源码副本通过 24 个非模型用例，排除依赖真实卡表的单项。未读取实际实战结果。
+
+### 2026-12-16 · 同一实战排表的扩量分组
+
+`python exp/duel_repeats.py --training "${plans8[@]}" --additional-training "${plans_extra[@]}" --pair 42 "$run8" "$run50" --opponent R12a --conditions "$fixed"`。第二个排表参数只列候选新增的分片。三层切分另给 `--holdout-seeds "$held8" --expanded-holdout-seeds "$held50"`。按原四局规则，将同一实战种子在各训练重复的胜场数取均值再算差及区间。只有一次训练时不估计训练种子的标准差。
+
+`shared_groups` 按具体牌表、相似组、可核实流派分别报告小规模到大规模的曝光变化。`new_pair_no_validation` 限双方具体构筑已见、配对一直未见，扣除任一规模普通验证接触过的无序牌对。单独核对实验声明的模型、训练来源和预注册，不能用此分组替代三层留出。与 `63d0064` 合成源码用假牌码、7 个实战种子通过 3 项新增检查，包含反向配对、别名、和局、重复及前缀留出错配。无实战成绩。
+
+### 2026-12-16 · 同一实战局胜负逆转复放清单
+
+```sh
+python exp/duel_pass.py "$aprime" "$candidate" --training "${plans[@]}" --flips > "$out/flips.json"
+jq -c '.flips[] | select(.reference.result=="W" and .round=="opponent" and .plays_first)' "$out/flips.json"
+```
+
+仅对已解锁的同排表固定搜索四局。保留两个方向的胜负逆转，和局留在原汇总。复放键为原排表、seed、round 和 primary_seat。primary 表示受测模型持第一副牌，opponent 持第二副牌。holder_seat 是受测模型物理座，first_seat 为真实先手。两次对战分别按 holder 与 other 记录非换牌决策、结束动作和追加伤害标记。AutoDuelGame 只给首副牌持有者写斩杀和计划复用计数。LethalBoostHits 仅代表搜索增量，lethal_ms 为零时不能从 LethalHits 为零推断无斩杀。
+
+复用主线 `da53ee0` 的 audit_search_logs。若两方向均无分片日志，gumbel_rejection 留空。完整日志中零次表示未记录拒绝，仅首次拒绝有行动座，不能把全局次数归给这一座。普通摘要没有具体动作、法力、漏斩和因果证据。若需核对，原引擎用相同排表和路由另存 turn_log，先复核胜者、座次与计数。合成两种子、两方向、逆序摘要验证互换对称性、先后手、缺日志和异常计数。无真实对战结果。

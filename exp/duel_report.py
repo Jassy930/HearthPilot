@@ -154,18 +154,22 @@ def paired_rates(current, reference):
     return dict(seeds=n, reference_winrate=sum(reference.values()) / (4 * n), delta=mean, ci95=ci)
 
 
-def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_seed=None, openings=None):
-    if turn_budget_ms is not None and (turn_budget_ms <= 0 or not math.isfinite(turn_budget_ms)):
-        raise ValueError("Expected a positive turn budget")
-    groups = similar_groups(decks)
+def exposure_levels(decks):
+    definitions = dict(exact={label: d.key() for label, d in decks.items()}, similar=similar_groups(decks))
     archetypes = {label: label.rsplit(" #", 1)[0] for label in decks}
-    classes = {label: d.hero_class for label, d in decks.items()}
-    definitions = dict(exact={label: d.key() for label, d in decks.items()}, similar=groups)
-    matrices = dict(class_matrix=classes)
     # 没有可核对的同义流派名时，不用译名差异判定未见流派。
     if "unclassified" not in archetypes.values():
         definitions["archetype"] = archetypes
-        matrices["archetype_matrix"] = archetypes
+    return definitions
+
+
+def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_seed=None, openings=None):
+    if turn_budget_ms is not None and (turn_budget_ms <= 0 or not math.isfinite(turn_budget_ms)):
+        raise ValueError("Expected a positive turn budget")
+    definitions = exposure_levels(decks)
+    matrices = dict(class_matrix={label: d.hero_class for label, d in decks.items()})
+    if "archetype" in definitions:
+        matrices["archetype_matrix"] = definitions["archetype"]
     counts, novelty, known = {}, {}, {}
     for name, keys in definitions.items():
         novelty[name], known[name], pairs = exposure(train, keys)
