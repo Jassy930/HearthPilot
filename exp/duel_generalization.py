@@ -37,7 +37,7 @@ def segments(pairs, train, plan, decks, keys):
     return groups, new
 
 
-def read_run(directory, plan, train, decks, initiative):
+def read_run(directory, plan, train, decks, initiative, *, total=None):
     if read_plan(directory / "plan.json", decks.copy()) != plan:
         raise ValueError("Different evaluation pairs")
     wins, draws = Counter(), Counter()
@@ -59,6 +59,8 @@ def read_run(directory, plan, train, decks, initiative):
     # 由正式四局报告核对两个方向的配对、胜负、完整座位和计时。
     report = analyze(plan, train, decks, collect("primary", 0), collect("opponent", 1))
     check_native_result(directory, report)
+    if total is not None:
+        total.update(report["total"])
     return wins, draws
 
 

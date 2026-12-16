@@ -4,6 +4,7 @@ import argparse
 from collections import Counter, defaultdict
 import csv
 import json
+import math
 from pathlib import Path
 
 from deck_pool import read_plan
@@ -36,7 +37,8 @@ def shard_rows(folder, prefix, plan):
 def inspect(folder, plan, train, decks, initiative):
     native = json.loads((folder / "duel.json").read_text())
     # 复用正式校验。再流式读一遍对战摘要，不保留逐步时钟。
-    wins, draws = read_run(folder, plan, train, decks, initiative)
+    total = {}
+    wins, _ = read_run(folder, plan, train, decks, initiative, total=total)
     sides = dict(holder=Counter(), other=Counter())
     games, flagged = {}, Counter()
     seat_wins = Counter()
@@ -72,13 +74,22 @@ def inspect(folder, plan, train, decks, initiative):
                 or counts.get("first_wins") != sum(seat_wins[r, 1] for r in swaps)
                 or counts.get("second_wins") != sum(seat_wins[r, 2] for r in swaps)):
             raise ValueError(f"Different native seat wins or seed histogram for {name}")
+    # 原生按胜场直方图求和，四局报告按原始种子逐个累加，允许浮点求和顺序的差异。
+    ci = native["combined"].get("seed_wr_ci95")
+    if total["ci95"] is None:
+        valid = ci == [None, None]
+    else:
+        valid = isinstance(ci, list) and len(ci) == 2 and all(
+            type(x) in (int, float) and 0 <= x <= 1 and math.isclose(x, y, rel_tol=0, abs_tol=1e-12)
+            for x, y in zip(ci, total["ci95"], strict=True))
+    if not valid:
+        raise ValueError("Different native combined seed_wr_ci95")
     for side in sides.values():
         side["avg_mulligan_ms"] = side.pop("mulligan_ms") / len(games)
         ms = side.pop("decision_ms", 0)
         side["avg_decision_ms"] = ms / side["decisions"] if side["decisions"] else None
         side["flag_rate_per_end"] = side["flagged_ends"] / side["ends"] if side["ends"] else None
-    w, d = sum(wins.values()), sum(draws.values())
-    return dict(wins=w, draws=d, losses=len(games) - w - d, **sides), games, flagged
+    return {k: total[k] for k in ("wins", "draws", "losses")} | sides, games, flagged
 
 
 def first_difference(left, right, holder):

@@ -7,12 +7,12 @@ import json
 import pytest
 
 import deck_pool
-from duel_pass import first_difference, run
+from duel_pass import first_difference, inspect, run
 from duel_report import records
 
 
 def tally(w1, w2, draws, histogram):
-    games = 2 * (len(histogram) - 1)
+    games = sum(histogram) * (len(histogram) - 1)
     return dict(games=games, first_wins=w1, second_wins=w2, seed_win_histogram=histogram,
                 wins=w1 + w2, draws=draws, losses=games - w1 - w2 - draws)
 
@@ -37,6 +37,9 @@ def duel(tmp_path, monkeypatch):
         (folder / "plan.json").write_text(json.dumps(plan))
         (folder / "server.log").write_text("READY 8\n")
         (folder / "baseline.log").write_text("READY 9\n")
+        # 两个种子各四局。参照各赢两局，候选分别赢两局、三局。
+        half = 1.95996398454 / 8
+        combined["seed_wr_ci95"] = [.5, .5] if folder == ref else [.625 - half, .625 + half]
         (folder / "duel.json").write_text(json.dumps(dict(paired_seeds=2, primary=primary, opponent=opponent,
                                                          combined=combined)))
         args = dict(engine="engine", policy_server="server", candidate=folder.name, baseline="fixed",
@@ -165,6 +168,54 @@ def test_same_round_and_seat_wins_can_change_seed_histogram(duel):
         row["Seed"] = 201 - row["Seed"]
     path.write_text("\n".join(map(json.dumps, rows)))
     with pytest.raises(ValueError, match="histogram for combined"):
+        run(*duel)
+
+
+@pytest.mark.parametrize("interval", [None, [None, None], [.5], [.5, .5], [.625, .625], [0, 1]])
+def test_native_interval_must_match_the_four_game_seed_rates(duel, interval):
+    path = duel[1] / "duel.json"
+    native = json.loads(path.read_text())
+    if interval is None:
+        del native["combined"]["seed_wr_ci95"]
+    else:
+        native["combined"]["seed_wr_ci95"] = interval
+    path.write_text(json.dumps(native))
+    with pytest.raises(ValueError, match="seed_wr_ci95"):
+        run(*duel)
+
+
+def test_single_seed_has_no_confidence_interval(duel):
+    folder, _, training = duel
+    path = folder / "plan.json"
+    data = json.loads(path.read_text())
+    data["Pairs"].pop()
+    path.write_text(json.dumps(data))
+    launch = folder / "duel-run.tsv"
+    launch.write_text(launch.read_text().replace("seeds\t2", "seeds\t1"))
+    for part in folder.glob("*.jsonl"):
+        rows = [r for r in records([part]) if r["Seed"] == 100]
+        part.write_text("\n".join(map(json.dumps, rows)))
+    native = dict(paired_seeds=1, primary=tally(1, 1, 0, [0, 0, 1]), opponent=tally(0, 0, 1, [1, 0, 0]),
+                  combined=dict(tally(1, 1, 1, [0, 0, 1, 0, 0]), seed_wr_ci95=[None, None]))
+    (folder / "duel.json").write_text(json.dumps(native))
+    decks = {}
+    plan = deck_pool.read_plan(path, decks)
+    counts, _, _ = inspect(folder, plan, deck_pool.read_plan(training[0], decks), decks, {})
+    assert counts["wins"] == 2 and counts["draws"] == 1
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_aya_requires_recorded_initiative_even_when_both_runs_agree(duel, missing):
+    for folder in duel[:2]:
+        for part in folder.glob("*.jsonl"):
+            rows = list(records([part]))
+            for row in rows:
+                if missing:
+                    del row["FirstSeat"]
+                else:
+                    row["FirstSeat"] = row["Seat"]
+            part.write_text("\n".join(map(json.dumps, rows)))
+    with pytest.raises(ValueError, match="initiative" if missing else "starting player with Aya"):
         run(*duel)
 
 
