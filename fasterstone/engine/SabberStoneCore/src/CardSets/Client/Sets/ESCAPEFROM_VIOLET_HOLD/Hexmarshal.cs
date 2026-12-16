@@ -27,8 +27,9 @@ namespace SabberStoneCore.CardSets.Client.Sets
                 Generic.AddHandPhase(c, generated);
             }) };
         }
+        // 换座模拟中的匿名构筑不能证明没有法术。
         private static bool StartedWithoutSpells(IPlayable source) =>
-            !source.Controller.DeckCards.Any(card => card.Type == CardType.SPELL);
+            source.Controller.DeckCards.All(card => card.Type != CardType.SPELL && card != Unknown.UnknownCard);
 
     }
 }

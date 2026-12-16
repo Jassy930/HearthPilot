@@ -227,11 +227,16 @@ internal static partial class TurnValueExperiment
         string[] slots = { "BE_264", "BE_264", "BE_564" };
         var deck = Enumerable.Repeat("CS2_182", 29).Prepend(source).Select(Cards.FromId).ToArray();
         var sides = new Dictionary<string, string[]> { [source] = slots };
+        string other = Cards.All.First(c => !slots.Contains(c.Id) && DeckbuildingRules.Eligible(source, c, FormatType.FT_WILD)).Id;
+        var baseline = new string[3];
         foreach (int seat in new[] { 1, 2 })
+        foreach (bool change in new[] { false, true })
         {
+            var hidden = change ? new Dictionary<string, string[]> { [source] = [slots[0], slots[1], other] } : sides;
             var game = new Game(new GameConfig {
                 Player1HeroClass = CardClass.HUNTER, Player2HeroClass = CardClass.HUNTER,
-                Player1Deck = deck.ToList(), Player2Deck = deck.ToList(), Player1Sideboards = sides, Player2Sideboards = sides,
+                Player1Deck = deck.ToList(), Player2Deck = deck.ToList(),
+                Player1Sideboards = seat == 1 ? sides : hidden, Player2Sideboards = seat == 2 ? sides : hidden,
                 FormatType = FormatType.FT_WILD, RandomSeed = 41, StartPlayer = 1, Shuffle = false,
                 DrawWithRandom = false, SkipMulligan = true, History = true, Logging = false
             });
@@ -242,6 +247,12 @@ internal static partial class TurnValueExperiment
             owner.BaseMana = 10;
             var king = owner.HandZone.Single(c => c.Card.Id == source);
             var early = FairChoiceTemplate(game, seat, trace).Instantiate(3);
+            var view = early.FingerprintGame;
+            var frame = JsonSerializer.Serialize(SrbEncode(game, trace, seat).State, AutoJson);
+            baseline[seat] ??= frame;
+            Require(baseline[seat] == frame && Remaining(view.CurrentPlayer).SequenceEqual(slots) &&
+                !Remaining(view.CurrentPlayer.Opponent).Any() && Setup(view) is { Player1Deck: null, Player2Deck: null,
+                    Player1Sideboards: null, Player2Sideboards: null }, "The initial view retained a private setup list.");
             var future = early.ApplyLegal(BotAction.From(AutoSearchTasks(early).First(t => t.Source?.Id == king.Id)));
             FairMove(game, trace, t => t.Source == king);
             var pending = FairChoiceTemplate(Game.LoadSnapshot(game.SaveSnapshot()), seat, trace).Instantiate(3);
@@ -272,9 +283,13 @@ internal static partial class TurnValueExperiment
                         "The replier inherited the other seat's sideboard.");
                 }
             }
-            Require(Remaining(owner).SequenceEqual(slots) && Remaining(owner.Opponent).SequenceEqual(slots)
+            Require(Setup(game) is { Player1Sideboards: not null, Player2Sideboards: not null } &&
+                Remaining(owner).SequenceEqual(slots) && Remaining(owner.Opponent).SequenceEqual(hidden[source])
                 && owner.Choice.Choices.Count == 2, "Simulation consumed a live sideboard slot.");
         }
+
+        static GameConfig Setup(Game game) => (GameConfig)typeof(Game).GetField("_gameConfig",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(game);
 
         static IEnumerable<string> Remaining(Controller player) =>
             DeckbuildingRules.Remaining(player, source).Select(c => c.Card.Id);

@@ -7,10 +7,13 @@ namespace SabberStoneCore.Model
         // read while a game is first set up, so clearing them in the copy changes nothing else.
         public void RedactSetupDecksForFairView()
         {
-            if (_gameConfig.Player1Deck == null && _gameConfig.Player2Deck == null) return;
+            if (_gameConfig.Player1Deck == null && _gameConfig.Player2Deck == null &&
+                _gameConfig.Player1Sideboards == null && _gameConfig.Player2Sideboards == null) return;
             _gameConfig = _gameConfig.Clone();
             _gameConfig.Player1Deck = null;
             _gameConfig.Player2Deck = null;
+            _gameConfig.Player1Sideboards = null;
+            _gameConfig.Player2Sideboards = null;
         }
     }
 }
