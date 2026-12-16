@@ -200,6 +200,9 @@ public:
     bool f_exiting() const { return v_exiting; }
     void f_start(auto* owner, auto initialize, auto main) {
         std::lock_guard lock(v_thread__mutex);
+        // 前台已经全部结束时，线程池仍可能从后台请求补员。此时不再派发工作。
+        if (v_exiting && !owner->v_internal && owner->v__background &&
+            thread::v_current && thread::v_current->v_background) return;
         if (v_exiting || owner->v_internal) throw std::runtime_error("cannot start thread");
         auto item = new thread;
         item->v_owner = owner;
