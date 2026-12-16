@@ -1,5 +1,4 @@
 using System;
-using System.Linq;
 using SabberStoneCore.Actions;
 using SabberStoneCore.Conditions;
 using SabberStoneCore.Enchants;
@@ -18,11 +17,12 @@ namespace SabberStoneCore.CardSets.Client.Sets
         {
             card.Implemented = true;
             card.ExcludeFromLegacyRandomPools = true;
-            card.Power = new Power { PowerTask = new CustomTask((g,c,s,t,stack) => {
-                foreach (var held in c.HandZone.ToArray()) Generic.DiscardBlock(c, held);
-                Generic.AddHandPhase(c, Entity.FromCard(c, Cards.FromId("TIME_042t"),
-                    new EntityData { [GameTag.DISPLAYED_CREATOR] = s.Id }));
-            }) };
+            card.Power = new Power { PowerTask = StateTaskList.Chain(
+                new DiscardTask(EntityType.HAND),
+                new CustomTask((g,c,s,t,stack) => {
+                    Generic.AddHandPhase(c, Entity.FromCard(c, Cards.FromId("TIME_042t"),
+                        new EntityData { [GameTag.DISPLAYED_CREATOR] = s.Id }));
+                })) };
         }
         [StandardCard("TIME_042t", 120794)]
         internal static void ConfigureBanana(Card card)
