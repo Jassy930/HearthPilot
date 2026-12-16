@@ -508,6 +508,8 @@ internal static partial class TurnValueExperiment
         Span<float> dense = stackalloc float[AutoDenseDim];
         dense.Clear();
         MetaSearchNet.FillDense64(own, enemy, facts.Turn, own.Hand, dense[..64]);
+        // Match the opening sample even when Aya or a reconstructed game puts seat one second.
+        dense[33] = game.FirstPlayer == controller ? 1f : 0f;
         Span<double> rules = stackalloc double[20];
         MetaSearchNet.FillLiveGlobalRules20(own, enemy, rules);
         for (int i = 0; i < rules.Length; i++) dense[64 + i] = (float)rules[i];

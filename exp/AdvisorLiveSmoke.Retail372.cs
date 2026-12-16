@@ -381,6 +381,8 @@ internal static partial class TurnValueExperiment
         void VerifyGlobalLiveProgress()
         {
             var request = Request("DRUID", []);
+            request.Turn = 8;
+            request.WeWentFirst = false;
             request.EnemyHandCount = 4;
             request.OwnHeraldProgress = 3;
             request.OwnHeraldProfile = (int)CardClass.DRUID;
@@ -430,6 +432,8 @@ internal static partial class TurnValueExperiment
             var cache = new TurnEvalCache(fair, fair.FingerprintGame.Player1, null, new BrainOptions());
             var encoded = Encode(fair, cache);
             var dense = encoded.Dense128;
+            Assert(game.FirstPlayer == game.Player2 && encodedLive.Dense128[33] == 0 && dense[33] == 0,
+                "A second-player snapshot must stay second in the projected and cached inputs.");
             Assert(dense.Length == 128 && dense[110] == 0.75f && dense[112] == 0.4f &&
                 dense[114] == 0.4f && dense[116] == 0.5f && dense[118] == 2f / 7 &&
                 dense[117] == 0.2f && dense[119] == 1f / 7 && dense[121] >= 1f / 15,

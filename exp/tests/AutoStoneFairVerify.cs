@@ -577,11 +577,25 @@ internal static partial class TurnValueExperiment
             var opening = FairFixture(CardClass.ROGUE, firstAya ? deck : ordinary, secondAya ? deck : ordinary,
                 mulligan: true);
             int first = firstAya && !secondAya ? 2 : 1;
-            Require(FairTrace(opening).FirstSeat == first && Seat(opening, first)[GameTag.FIRST_PLAYER] == 1 &&
+            var openingTrace = FairTrace(opening, opening: true);
+            Require(openingTrace.FirstSeat == first && Seat(opening, first)[GameTag.FIRST_PLAYER] == 1 &&
                 Seat(opening, 3 - first)[GameTag.FIRST_PLAYER] == 0, "Missing or duplicated starting seat.");
             Require(Seat(opening, first).HandZone.Count == 3 && Seat(opening, 3 - first).HandZone.Count == 5 &&
                 Seat(opening, 3 - first).HandZone.Count(c => c.Card.Id == "GAME_005") == 1,
                 "Aya must preserve the opening hand and second player's Coin.");
+            for (int i = 0; i < 2; i++)
+                FairMove(opening, openingTrace, t => t is ChooseTask c && c.Choices.Count == 0);
+            foreach (int seat in new[] { first, 3 - first })
+            {
+                int expected = seat == first ? 1 : 0;
+                Require(openingTrace.Openings.Single(s => s.Seat == seat).State.Dense128[33] == expected &&
+                    SrbEncode(opening, openingTrace, seat).State.Dense128[33] == expected,
+                    "AutoStone must encode initiative consistently after the mulligan.");
+                FairMove(opening, openingTrace, t => t.PlayerTaskType == PlayerTaskType.END_TURN);
+                Require(openingTrace.Steps[^1].Seat == seat && openingTrace.Steps[^1].State.Dense128[33] == expected &&
+                    openingTrace.EotSamples[^1].Seat == seat && openingTrace.EotSamples[^1].State.Dense128[33] == expected,
+                    "AutoStone must preserve initiative across the turn boundary.");
+            }
             opening.FirstPlayer = Seat(opening, 3 - first);
             Require(opening.FirstPlayer.PlayerId == 3 - first && Seat(opening, first)[GameTag.FIRST_PLAYER] == 0,
                 "Installing a live first player must replace the placeholder opening.");
