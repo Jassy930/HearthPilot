@@ -2800,6 +2800,75 @@ jq -c '.flips[] | select(.reference.result=="W" and .round=="opponent" and .play
 
 复用主线 `da53ee0` 的 audit_search_logs。若两方向均无分片日志，gumbel_rejection 留空。完整日志中零次表示未记录拒绝，仅首次拒绝有行动座，不能把全局次数归给这一座。普通摘要没有具体动作、法力、漏斩和因果证据。若需核对，原引擎用相同排表和路由另存 turn_log，先复核胜者、座次与计数。合成两种子、两方向、逆序摘要验证互换对称性、先后手、缺日志和异常计数。无真实对战结果。
 
+### 2026-12-16 · 9410000 主轮座 1，先铺元素还是先攻击
+
+第十四批 B 对 R12a，主轮座 1 的萨满 #42967734 先手，对德鲁伊 #43684554。第 5 回合，8,192 局版先打火羽精灵和烈焰元素，再用 5 攻哀嚎蒸汽攻击英雄。5 万局版用 3 攻蒸汽先攻击，再打出两个元素。另两次攻击各 1 点。两条路线分别使对手血甲从 27 降到 20 和 22。多打 2 点的前者在第 20 回合落败，后者在第 11 回合获胜。
+
+按冻结引擎 `ad0cfcf` 的 [哀嚎蒸汽规则](../../fasterstone/engine/SabberStoneCore/src/CardSets/Client/Sets/CORE/MageWarriorShaman/WailingVapor.cs)，己方每打出一个元素随从，场上的蒸汽加 1 攻。准备安保机器人不算打出。`MissedFreeDamage` 只检查点击结束时还能否追加一步，无法发现已用掉的攻击机会。
+
+12 月 16 日在 dt 用 `5edb84c` 的 `duel_report` 和 `duel_pass` 核对原始记录来源，用集成版 `replay-56-a` 核对已有复放。含两次换牌的前 15 项 `(Seat, Turn, LegalIndex, LegalCount)` 逐项相同。第 16 项是第 5 回合首个决策，依次为 `(1, 5, 7, 12)` 和 `(1, 5, 5, 12)`。点结束前双方场面列表逐位相同，萨满血甲均为 30，余费和仍可攻击的角色数均为 0。
+
+在 `0b8e2b3` 或含相同复放入口的版本执行。先用原排表和 `duel-run.tsv` 核对主轮、两个 B 末步、同一 R12a 和固定搜索预算。按 `docs/experiments/field-test.md` 中「按原动作看第十四批评测」的命令分别得到 `b8`、`b50` 两个目录的 `games.jsonl` 与 `turns.jsonl`。每份包含同一种子的两座，须先通过原版 `autostone-replay-verify`。下面只核主座 1。原下标从零开始，属于过滤前的合法列表。
+
+```bash
+PYTHONOPTIMIZE=0 PYTHONPATH=exp python - "$b8" "$b50" <<'PY'
+from operator import itemgetter
+from pathlib import Path
+import re, sys
+from duel_replay import compare_replays, read, replay
+
+def load(root, label, result):
+    games, turns = (list(read(root / name)) for name in ("games.jsonl", "turns.jsonl"))
+    view = replay(games, turns, 9410000, label, "R12a")
+    g, = [g for g in games if (g["Seed"], g["Seat"]) == (9410000, 1)]
+    assert (g["Winner"], g["Turns"]) == result and g["FirstSeat"] == 1
+    d = list(map(itemgetter("Seat", "Turn", "LegalIndex", "LegalCount"), g["DecisionTimes"]))
+    t = [r for r in turns if (r["Seed"], r["Seat"]) == (9410000, 1)]
+    assert sorted(x[:2] for x in d[:2]) == [(1, 0), (2, 0)]
+    assert [x[1] for x in d[2:]] == [r["Turn"] for r in t for _ in r["Actions"]]
+    assert d[14][1] == 4 and d[15][:2] == (1, 5) and t[4]["ActorSeat"] == 1
+    assert all(0 <= i < n for _, _, i, n in d[:16])
+    return view, d, t[:5]
+
+a, x, left = load(Path(sys.argv[1]), "8k", (2, 20))
+b, y, right = load(Path(sys.argv[2]), "50k", (1, 11))
+compare_replays(a, b)
+assert x[:15] == y[:15] and x[15] == (1, 5, 7, 12) and y[15] == (1, 5, 5, 12)
+start = itemgetter("ActorSeat", "StartMana", "StartBaseMana", "StartOwnEffHp", "StartOppEffHp",
+                   "StartOwnBoard", "StartOppBoard", "StartOwnHandCount", "StartOppHandCount")
+for u, v in zip(left, right, strict=True):
+    assert start(u) == start(v)
+    if u["ActorSeat"] == 1:
+        assert u["StartOwnHandCardIds"] == v["StartOwnHandCardIds"]
+end = itemgetter("EndOwnBoard", "EndOppBoard", "EndOwnEffHp", "UnspentMana", "UnusedAttacks")
+assert end(left[4]) == end(right[4]) and end(left[4])[2:] == (30, 0, 0)
+print("前缀", x[:15], "首次分歧", x[15], y[15])
+for r, power, hp in ((left[4], 5, 20), (right[4], 3, 22)):
+    moves = r["Actions"]
+    assert not r["EndedByTerminal"] and len(moves) == 7 and moves[-1] == "End Turn"
+    assert (r["StartMana"], r["StartOppEffHp"], r["EndOppEffHp"]) == (3, 27, hp)
+    for board, atk in (("StartOwnBoard", 3), ("EndOwnBoard", 5)):
+        assert sum(s.startswith(f"CORE_WC_042 {atk}/") for s in r[board]) == 1
+    plays = {i: p[1] for i, m in enumerate(moves) if (p := re.match(r"Play .+ \((\w+), cost \d+\)", m))}
+    assert sorted(plays.values()) == ["CORE_UNG_809", "UNG_809t1"]
+    assert any(m.startswith("Prepare: ") and m.endswith("(JAIL_457)") for m in moves)
+    before, attacks = 27, []
+    for i, m in enumerate(moves):
+        if not m.startswith("Minion Attack: "):
+            continue
+        hit = re.fullmatch(r"Minion Attack: (.+) \((\d+)/\d+, pos \d+\) -> Enemy Hero \((\d+) HP \+ (\d+) Armor\)", m)
+        assert hit and int(hit[3]) + int(hit[4]) == before, m
+        before -= int(hit[2])
+        attacks.append((i, hit[1], int(hit[2])))
+    assert before == hp and sorted(k for _, _, k in attacks) == [1, 1, power]
+    j, = [i for i, name, k in attacks if name in ("Wailing Vapor", "CORE_WC_042") and k == power]
+    assert (max(plays) < j if power == 5 else j < min(plays))
+    print(moves, "结束前净减", 27 - hp, "场面及余量", end(r))
+PY
+```
+
+逐次核对攻击前目标生命加护甲，最后取执行 `End Turn` 前的快照。只比较座 1 行动时的本人手牌，不用座 2 的手牌身份或取自下回合的 `EndOppKnownBoardRawDmg`。本例确认同一记录前缀下存在多打 2 点的合法走法。相同下标、选项数和这些可见字段不能证明完整模型输入或内部状态一致。原动作没有记录根分数，也没有逐步标出计划复用，无法将分歧归给网络或搜索，更不能由此判定最优顺序、胜负原因或总体发生率。
+
 ### 2026-12-16 · 扩量的旧验证前缀与单轮自采
 
 训练基于 `aef30c6`，包含 `c8fa29e` 的离线 ExIt 分段保存。主控在 dt 通过 5 项 CPU 验证。普通 50,000 局用完整 45,000 训、5,000 验的索引，种子 42，四局一批。A′、exflat、B、V4-S 和 lexquery 都从本组初值开始，单轮用 `--save-every 1843 --max-updates 1843`。正常暂停后将各自 `resume.pt` 复制到新目录的 `step-1843.pt`，原训练命令去掉 `--max-updates 1843` 再加 `--resume`，只做余下 9,407 步。100,000 局可在第二段用 `--resume --max-updates 9407` 保留 11,250 步副本，再续到 22,500 步。跨规模独立初始化。洗牌范围、随机学生的统计及余弦日程均随规模改变。
