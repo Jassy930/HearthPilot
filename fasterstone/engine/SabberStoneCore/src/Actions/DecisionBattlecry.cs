@@ -63,15 +63,18 @@ namespace SabberStoneCore.Actions
             var game = c.Game;
             var source = game.IdEntityDic[c[DecisionSource]];
             var target = c[DecisionTarget] == 0 ? null : game.IdEntityDic[c[DecisionTarget]];
+            bool repeat = false;
             while (c[DecisionRemaining] > 0)
             {
                 c[DecisionRemaining]--;
                 if (game.History) game.PowerHistory.Add(PowerHistoryBuilder.BlockStart(BlockType.POWER, source.Id, "", -1, target?.Id ?? 0));
                 if (game.History && target != null) game.PowerHistory.TargetRange(new[] { target.Id });
-                task.Recipe.Process(game, c, source, target);
+                if (!repeat || c.Choice == null || !GeneratedDefinitionRules.TryRepeatQueuedDiscover(c, source, target))
+                    task.Recipe.Process(game, c, source, target);
                 if (game.History) game.PowerHistory.Add(PowerHistoryBuilder.BlockEnd());
                 game.ProcessTasks();
                 if (game.Resolution.HasSuspendedEffect) return;
+                repeat = true;
             }
         }
 
