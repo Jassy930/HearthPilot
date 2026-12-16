@@ -98,6 +98,48 @@ class DuelCosts(unittest.TestCase):
                         baseline_decisions=8, baseline_decision_p50_ms=70, baseline_turn_p99_ms=700)
         for key, value in expected.items():
             self.assertEqual(float(row[key]), value, key)
+        # 旧记录没有 LegalIndex。两轮并列，换牌耗时更长也不参与。
+        keys = [f"{side}_decision_max_{name}" for side in ("candidate", "baseline")
+                for name in ("ms", "round", "seed", "primary_seat", "actor_seat", "turn", "index")]
+        self.assertEqual(list(row)[-15:], ["decisions_per_second", *keys])
+        self.assertEqual([row[k] for k in keys], [
+            "4", "primary", "71", "1", "1", "3", "5",
+            "70", "primary", "71", "1", "2", "2", "4"])
+
+    def test_slowest_swapped(self):
+        for part in self.folder.glob("*.jsonl"):
+            games = list(map(json.loads, part.read_text().splitlines()))
+            for game in games:
+                for sample in game["DecisionTimes"]:
+                    sample.update(LegalCount=8, LegalIndex=7)
+            if part.name == "opponent-1.jsonl":
+                times = games[1]["DecisionTimes"]
+                times[2]["Ms"] = times[3]["Ms"] = 1234.5
+                times[4]["Ms"] = 9999
+            part.write_text("".join(json.dumps(g) + "\n" for g in games))
+        row = summarize(self.folder)
+        for side, expected in (("candidate", (1234.5, "opponent", 72, 2, 1, 1, 2)),
+                               ("baseline", (9999, "opponent", 72, 2, 2, 2, 4))):
+            self.assertEqual(tuple(v for k, v in row.items() if k.startswith(side + "_decision_max_")), expected)
+
+    def test_slowest_tied_seats(self):
+        part = self.folder / "primary-0.jsonl"
+        part.write_text("\n".join(reversed(part.read_text().splitlines())) + "\n")
+        row = summarize(self.folder)
+        for role in ("candidate", "baseline"):
+            self.assertEqual(row[f"{role}_decision_max_primary_seat"], 1)
+
+    def test_no_play_decisions(self):
+        for part in self.folder.glob("*.jsonl"):
+            games = list(map(json.loads, part.read_text().splitlines()))
+            for game in games:
+                game.update(Steps=0, OpponentSteps=0, DecisionTimes=game["DecisionTimes"][:2])
+            part.write_text("".join(json.dumps(g) + "\n" for g in games))
+        output = io.StringIO()
+        with redirect_stdout(output):
+            main([str(self.folder)])
+        row, = csv.DictReader(io.StringIO(output.getvalue()))
+        self.assertEqual([v for k, v in row.items() if "_decision_max_" in k], [""] * 14)
 
     def test_report(self):
         half = self.native["primary"]
@@ -134,6 +176,8 @@ class DuelCosts(unittest.TestCase):
         self.assertEqual(row["candidate_turn_p50_ms"], 500)
         self.assertIsNone(row["candidate_play_turn_p95_ms"])
         self.assertEqual(row["baseline_play_turn_p95_ms"], 70)
+        self.assertIsNone(row["candidate_decision_max_ms"])
+        self.assertEqual(row["baseline_decision_max_index"], 2)
 
     def test_scheduled(self):
         self.launch["duel_turn_ms"] = 500
