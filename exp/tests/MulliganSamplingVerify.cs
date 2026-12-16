@@ -1,4 +1,7 @@
+using SabberStoneCore.Actions;
+using SabberStoneCore.Config;
 using SabberStoneCore.Enums;
+using SabberStoneCore.Model;
 using SabberStoneCore.Tasks.PlayerTasks;
 
 internal static partial class TurnValueExperiment
@@ -164,6 +167,29 @@ internal static partial class TurnValueExperiment
         var main = paladin.Main.Select(c => c.Id).ToArray();
         var expanded = main.Concat(Enumerable.Repeat(extra, 10)).ToArray();
         var ordinary = other.Main.Select(c => c.Id).ToArray();
+        static void CheckLedger(Game game, AutoMatchTrace trace, int seat, string[] pool, string selection = null)
+        {
+            var player = Seat(game, seat);
+            var rest = pool.ToList();
+            foreach (var card in player.HandZone.Where(c => c.Card.Id != coin))
+                Check(rest.Remove(card.Card.Id), "Unexpected opening card.");
+            var expected = AutoCounts(rest);
+            var ledger = trace.Ledger(seat);
+            var known = ledger.Known(game, player);
+            Check(EncodeOwnDeck(known).SequenceEqual(expected),
+                $"Opening ledger seat {seat}: known {known.Values.Sum()}, expected {rest.Count}.");
+            Check(trace.Openings.Single(s => s.Seat == seat).State.OwnDeck.SequenceEqual(expected) &&
+                SrbEncode(game, trace, seat).State.OwnDeck.SequenceEqual(expected), "Opening and decision disagree.");
+            var originals = new Dictionary<string, int>();
+            var sample = ledger.Sample(game, player, 37, originals: originals);
+            var world = SrbFair(game, seat, 37, ledger);
+            Check(EncodeOwnDeck(sample).SequenceEqual(expected) && (selection == null || !originals.ContainsKey(selection)) &&
+                EncodeOwnDeck(world.Facts.OwnDeckKnowledge).SequenceEqual(expected),
+                "Search lost a known copy or counted it as a main-deck card.");
+            Check(!DeckbuildingRules.Remaining(Seat(world.FingerprintGame, 3 - seat), DeckbuildingRules.Beatrix).Any(),
+                "The search world retained the opponent's private sideboard.");
+        }
+
         foreach (int seat in new[] { 1, 2 })
         {
             var needed = new HashSet<int> { 0, 1 };
@@ -172,6 +198,7 @@ internal static partial class TurnValueExperiment
                 var game = CreateGame(paladin, other, seat, seed, meta);
                 var owner = Seat(game, seat);
                 if (!needed.Remove(owner.HandZone.Count(c => c.Card.Id == extra))) continue;
+                var trace = FairTrace(game, opening: true);
                 for (int step = 0; step < 2; step++)
                 {
                     var legal = Legal(game, step);
@@ -225,14 +252,51 @@ internal static partial class TurnValueExperiment
                             && replaced.Any(s => s.OwnDeck.Any(c => c.Id == extra && c.Count == 10)),
                             $"Beatrix replacement or return missing for seat {seat}, seed {seed}.");
                     }
-                    Apply(game, task);
+                    ComboApply(game, trace, legal, task);
+                    trace.BeforeDecision(game);
                 }
                 Check(owner.DeckZone.Count == 36 && owner.Opponent.DeckZone.Count == 26, "Physical opening sizes changed.");
+                CheckLedger(game, trace, seat, expanded, extra);
+                CheckLedger(game, trace, 3 - seat, ordinary);
             }
             Check(needed.Count == 0, $"Missing Beatrix opening coverage for seat {seat}.");
+
+            // 只改变对手的私有备牌，双方都全留。另一座的决策帧和事件必须相同。
+            string EnemyView(string choice)
+            {
+                var deck = paladin with { Sideboards = new Dictionary<string, string[]> { ["JAIL_397"] = [choice] } };
+                var game = CreateGame(deck, other, seat, 1, meta);
+                var trace = FairTrace(game, opening: true);
+                for (int i = 0; i < 2; i++)
+                    FairMove(game, trace, t => t is ChooseTask c && c.Choices.Count == t.Controller.Choice.Choices.Count);
+                CheckLedger(game, trace, seat, [.. main, .. Enumerable.Repeat(choice, 10)], choice);
+                CheckLedger(game, trace, 3 - seat, ordinary);
+                var (state, history) = SrbEncode(game, trace, 3 - seat);
+                return System.Text.Json.JsonSerializer.Serialize(new { state, history }, AutoJson);
+            }
+            Check(EnemyView(extra) == EnemyView("BE_152"), "The opponent observed a private Beatrix choice.");
         }
         Check(main.Length == 30 && paladin.Main.Select(c => c.Id).SequenceEqual(main)
             && paladin.Sideboards["JAIL_397"] is [extra], "Mulligan changed the submitted list.");
+
+        // 人工叠加开局效果，单独检查发牌前、匿名复制和发牌后的传说复制。
+        var staged = new Game(new GameConfig
+        {
+            StartPlayer = 1, RandomSeed = 19, History = true, Logging = false, SkipMulligan = true,
+            FormatType = FormatType.FT_WILD, Player1HeroClass = CardClass.PALADIN, Player2HeroClass = CardClass.PRIEST,
+            Player1Deck = new[] { "JAIL_397", "JAIL_384" }.Concat(Enumerable.Repeat(twin, 28)).Select(Cards.FromId).ToList(),
+            Player2Deck = Enumerable.Repeat(twin, 19).Prepend("JAIL_430").Select(Cards.FromId).ToList(),
+            Player1Sideboards = new Dictionary<string, string[]> { ["JAIL_397"] = ["EX1_012"] }
+        });
+        Dictionary<string, int> Known(int seat) =>
+            OwnDeckLedger.Observe(staged, Seat(staged, seat), null).Known(staged, Seat(staged, seat));
+        Check(Known(1).Values.Sum() == 30, "An unactivated selection was counted.");
+        staged.StartGame(stopBeforeShuffling: true);
+        Check(Known(1).GetValueOrDefault("EX1_012") == 10 && Known(1).Values.Sum() == 40 &&
+            Known(2).Values.Sum() == 20 && staged.Player2.DeckZone.Count == 40, "Opening batches crossed seats.");
+        staged.NextStep = Step.BEGIN_FIRST;
+        Check(Known(1).GetValueOrDefault("EX1_012") + staged.Player1.HandZone.Count(c => c.Card.Id == "EX1_012") == 20,
+            "Hogger must copy each legendary Beatrix addition once.");
 
         Console.WriteLine("Mulligan sampling regression passed.");
         return 0;

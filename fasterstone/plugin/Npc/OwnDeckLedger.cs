@@ -303,6 +303,24 @@ internal sealed class OwnDeckLedger
             else if (fact is CardPlayedFact && effects.ContainsKey(fact.Sequence)) operations.Add(fact);
             else if (fact is TurnStartedFact && openingEnd == long.MaxValue) openingEnd = fact.Sequence;
         }
+        const int beatrixCount = 10;
+        SabberStoneCore.Model.Card beatrixSelection = null;
+        if (initial == 0 && operations.Count >= beatrixCount && operations[0] is ResidenceChangedFact { Turn: 1, Entered: true }
+            && player.Id == owner && !game.HistoryFacts.IsProjected && player.DeckCards.Any(c => c.Id == DeckbuildingRules.Beatrix)
+            && DeckbuildingRules.Remaining(player, DeckbuildingRules.Beatrix).SingleOrDefault() is { } selected
+            && selected[PayloadRules.Value] == 1)
+        {
+            // 两座发牌前先复制阿扎莉娜，再各自加入十张本人选定的备牌。只替换这批匿名入库，不绑定实体。
+            long deal = facts.OfType<ResidenceChangedFact>()
+                .FirstOrDefault(f => f.Zone == EngineZone.DECK && !f.Entered)?.Sequence ?? openingEnd;
+            int added = operations.TakeWhile(f => f.Sequence < deal && f is ResidenceChangedFact { Turn: 1, Entered: true }).Count();
+            if (added >= beatrixCount)
+            {
+                beatrixSelection = selected.Card;
+                operations.RemoveRange(added - beatrixCount, beatrixCount);
+                initialBag = initialBag.Concat(Enumerable.Repeat(new Slot(beatrixSelection.Id, false), beatrixCount)).ToArray();
+            }
+        }
         var residences = moved.Count == 0 ? null : facts.OfType<ResidenceChangedFact>().Where(f => moved.Contains(f.EntityId)).ToLookup(f => f.EntityId);
         var publicCards = moved.Count == 0 ? null : facts.OfType<HistoryCardFact>()
             .Where(f => f.ControllerId == player.Id && f.DefinitionKnown && moved.Contains(f.EntityId)).ToLookup(f => f.EntityId);
@@ -313,6 +331,7 @@ internal sealed class OwnDeckLedger
             // 霍格最后触发，计入对面移来的莱恩和碎裂后的精华。满库只复制一部分时不猜顺序。
             var arrivals = operations.OfType<ResidenceChangedFact>().Where(f => f.Entered && f.Sequence < openingEnd);
             var eligible = player.DeckCards.Where(c => c.Id is not ("JAIL_384" or "TIME_020" or "TIME_875t" or "CATA_EVENT_110")).ToList();
+            if (beatrixSelection != null) eligible.AddRange(Enumerable.Repeat(beatrixSelection, beatrixCount));
             startCopies = new HashSet<long>();
             foreach (var arrival in arrivals)
                 if (moveDefinitions.TryGetValue(arrival.Sequence, out string id) &&
