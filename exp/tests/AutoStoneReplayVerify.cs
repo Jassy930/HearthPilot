@@ -28,9 +28,11 @@ internal static partial class TurnValueExperiment
             return duel;
         }
 
+        bool hasRolloutProbe = options.ContainsKey("verify_unvisited") || options.ContainsKey("verify_unusual") ||
+            options.ContainsKey("verify_all_roots");
         if (Flag("failed_prefix"))
         {
-            if (options.ContainsKey("turn_log") || options.ContainsKey("verify_unvisited") || options.ContainsKey("verify_unusual"))
+            if (options.ContainsKey("turn_log") || hasRolloutProbe)
                 throw new InvalidDataException("A failed duel prefix has neither a result nor rollout visits.");
             int prefixes = 0;
             foreach (var line in File.ReadLines(V7Path(V7Required(options, "in"))))
@@ -44,7 +46,7 @@ internal static partial class TurnValueExperiment
         }
         if (options.ContainsKey("turn_log"))
         {
-            if (options.ContainsKey("verify_unvisited") || options.ContainsKey("verify_unusual"))
+            if (hasRolloutProbe)
                 throw new InvalidDataException("Duel logs contain actions, not rollout visits.");
             var input = V7Path(V7Required(options, "in"));
             var path = V7Required(options, "turn_log");
@@ -71,7 +73,8 @@ internal static partial class TurnValueExperiment
         {
             "0" => false, "1" => true, _ => throw new InvalidDataException($"Expected {name}=0 or 1.")
         };
-        bool verifyUnvisited = Flag("verify_unvisited"), verifyUnusual = Flag("verify_unusual");
+        bool verifyUnvisited = Flag("verify_unvisited"), verifyUnusual = Flag("verify_unusual"),
+            verifyAllRoots = Flag("verify_all_roots");
         int games = 0;
         foreach (var line in File.ReadLines(V7Path(V7Required(options, "in"))))
         {
@@ -82,7 +85,7 @@ internal static partial class TurnValueExperiment
             var (primary, opponent) = run.DeckPair(item.Seed);
             if (primary.Label != item.Primary || opponent.Label != item.Opponent)
                 throw new InvalidDataException("Recorded decks do not match the plan.");
-            ReplayRollout(run, item, primary, opponent, verifyUnvisited, verifyUnusual);
+            ReplayRollout(run, item, primary, opponent, verifyUnvisited, verifyUnusual, verifyAllRoots);
             games++;
         }
         if (games == 0) throw new InvalidDataException("Empty replay input.");
@@ -143,7 +146,7 @@ internal static partial class TurnValueExperiment
     }
 
     private static void ReplayRollout(AutoRun run, AutoRolloutGame item, ImportedDeck primary, ImportedDeck opponent,
-        bool verifyUnvisited, bool verifyUnusual)
+        bool verifyUnvisited, bool verifyUnusual, bool verifyAllRoots)
     {
         var (deck1, deck2) = item.Seat == 1 ? (primary, opponent) : (opponent, primary);
         string opening = JsonSerializer.Serialize(item.Turn0Samples, AutoJson);
@@ -166,7 +169,7 @@ internal static partial class TurnValueExperiment
             limit = combinations;
             trace.BeforeDecision(game);
             if (JsonSerializer.Serialize(trace.Openings, AutoJson) != opening) continue;
-            int aliases = 0, unvisited = 0, unusual = 0, attempts = 0;
+            int aliases = 0, unvisited = 0, unusual = 0, roots = 0, attempts = 0;
             string failure = null;
             error = null;
             for (int i = 0; i < item.Steps.Length; i++)
@@ -178,7 +181,7 @@ internal static partial class TurnValueExperiment
                 var tasks = AutoFilterActions(legal, trace.Facts(game, ctrl), ctrl.Choice != null);
                 var expected = item.Steps[i];
                 if ((uint)expected.ChosenIdx >= tasks.Length) { error = $"chosen index at {i}"; break; }
-                if ((verifyUnvisited || verifyUnusual) && tasks.Length > 1 && failure == null)
+                if ((verifyAllRoots || verifyUnvisited || verifyUnusual) && tasks.Length > 1 && failure == null)
                 {
                     var visits = expected.SearchVisits;
                     if (visits == null || visits.Length != tasks.Length || visits.Any(v => v < 0))
@@ -188,9 +191,12 @@ internal static partial class TurnValueExperiment
                     else
                     {
                         bool empty = visits.All(v => v == 0);
-                        if (empty ? verifyUnvisited : verifyUnusual && UnusualVisits(visits, expected.SearchQ))
+                        bool odd = !empty && verifyUnusual && UnusualVisits(visits, expected.SearchQ);
+                        if (verifyAllRoots || empty && verifyUnvisited || odd)
                         {
-                            if (empty) unvisited++; else unusual++;
+                            roots++;
+                            if (empty) unvisited++;
+                            if (odd) unusual++;
                             // 只有原局完整匹配后才报告，避免将换牌歧义误报为搜索故障。
                             failure = ProbeReplayRoot(game, trace, tasks, item.Seed, i, ref attempts);
                         }
@@ -223,9 +229,10 @@ internal static partial class TurnValueExperiment
                 || JsonSerializer.Serialize(item.EventsSeat2, AutoJson) != JsonSerializer.Serialize(trace.Log(2).All(), AutoJson))
             { error = "end-of-turn states or events"; continue; }
             if (failure != null) throw new InvalidDataException($"Seed {item.Seed} seat {item.Seat}: {failure}");
-            if (verifyUnvisited || verifyUnusual)
+            if (verifyAllRoots || verifyUnvisited || verifyUnusual)
             {
                 string counts = (verifyUnvisited ? $" unvisited={unvisited}" : "") + (verifyUnusual ? $" unusual={unusual}" : "");
+                if (verifyAllRoots) counts += $" roots={roots}";
                 Console.WriteLine($"PROBE seed={item.Seed} seat={item.Seat}{counts} attempts={attempts}");
             }
             Console.WriteLine($"PASS seed={item.Seed} seat={item.Seat} trial={trial + 1}/{limit} steps={item.Steps.Length} eot={trace.EotSamples.Count} aliases={aliases}");
@@ -259,6 +266,9 @@ internal static partial class TurnValueExperiment
                 var root = template.Instantiate(world == 0 ? Salt(seed, actor, game.Turn)
                     : Salt(seed, actor, game.Turn, world));
                 if (!root.CanExpand) throw new InvalidDataException("Cannot expand root.");
+                if (root.FingerprintGame.Auras.Any(a => a is SabberStoneCore.Auras.MultiAura &&
+                    a.Owner is SabberStoneCore.Model.Entities.Unknown))
+                    throw new InvalidDataException("Masked entity retained a composite aura.");
                 for (action = 0; action < tasks.Length; action++)
                 {
                     root.Apply(BotAction.From(tasks[action]));
