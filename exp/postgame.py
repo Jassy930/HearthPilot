@@ -257,6 +257,9 @@ def snapshot(tracker, deck, choice_id, hogger=None):
                         and not hero.card_id.startswith(tuple(HERO_CLASS_PREFIX))):
             return None, "职业缺失"
     req = tracker.advisor_request()
+    # 即使矛盾的手牌随后洗回牌库，张数相符也无法核实起手和剩余牌。
+    if tracker.mulligan_card_conflict:
+        return None, "换牌候选与手牌牌号冲突"
     if not req or ((choice_id is None) != (req["type"] == "advise")):
         return None, "缺少稳定的操作前状态"
     if choice_id is not None and tracker.advisor_choice_id(req) != choice_id:
@@ -294,8 +297,7 @@ def snapshot(tracker, deck, choice_id, hogger=None):
         hand = [tracker.entities[c["entityId"]] for c in req["offered"]]
         if (len({c.id for c in hand}) != len(hand)
                 or sorted(c.itag("ZONE_POSITION") for c in hand) != list(range(1, len(hand) + 1))
-                or any(c.itag("CONTROLLER") != local or c.tag("ZONE") != "HAND" or c.card_id != row["cardId"]
-                       for c, row in zip(hand, req["offered"]))
+                or any(c.itag("CONTROLLER") != local or c.tag("ZONE") != "HAND" for c in hand)
                 or (first in ("0", "1") and (first == "1") == req["hasCoin"])):
             return None, "换牌座位、手牌或先后手不符"
         req["offered"].sort(key=lambda card: tracker.entities[card["entityId"]].itag("ZONE_POSITION"))
