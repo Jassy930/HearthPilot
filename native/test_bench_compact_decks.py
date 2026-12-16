@@ -3,9 +3,10 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 from zipfile import ZipFile
 
-from bench_compact_decks import duel_cost, packages, pressure_pairs
+from bench_compact_decks import duel_cost, main, packages, pressure_pairs
 from bench_recent_duel import deck_preparation
 
 
@@ -72,6 +73,50 @@ class Compact(unittest.TestCase):
                 write(name, "deck_v2", **(opts | {"token_init": None}))
                 with self.assertRaises(ValueError):
                     packages(root, root, label)
+
+                policy = write(f"strict48-50000-seed42/export-{label}", "deck_v2", **opts)
+                run = root / f"duel48-50000-42-search-standard-{label}-9410000"
+                run.mkdir()
+                manifest.update(candidate=policy, first=9410000, seeds=1024, shards=8, workers=6, search_mode="gumbel",
+                                rollout_k=16, lethal_k=64, lethal_ms=0, mull_draws=4, plan_reuse=1, mulligan_only=0,
+                                AUTOSTONE_BENCH_CLIENT_CACHE=1, HEARTHPILOT_DECK_PREP=1, HEARTHPILOT_DECK_GRAPHS=0)
+                for change in ({}, {"rollout_k": 8}, {"lethal_k": 16}, {"duel_turn_ms": 500}):
+                    (run/"duel-run.tsv").write_text("".join(f"{k}\t{v}\n" for k, v in (manifest | change).items()))
+                    if change:
+                        with self.assertRaisesRegex(ValueError, "固定搜索"):
+                            packages(root, root, label, (48, 50000))
+                    else:
+                        self.assertEqual(packages(root, root, label, (48, 50000)), (policy, other))
+
+    def test_batch14(self):
+        with TemporaryDirectory() as folder, patch("bench_compact_decks.check") as check, \
+                patch("bench_compact_decks.invoke") as invoke, patch("bench_compact_decks.duel_cost", return_value={}):
+            root = Path(folder).resolve()
+            plans = [root / f"strict48-{9000000+2048*i}-2048/plan.json" for i in range(12)]
+            plans.append(root / "strict48-9024576-424/plan.json")
+            index, shard = root / "index-strict48-50000/data.pt", plans[0].parent / "rollout-0.jsonl.zst"
+            pair = (root / "candidate", root / "baseline")
+            for path in [root/"target", root/"policy_server", root/"cpp/Experiment", *plans, index, shard, *pair]:
+                path.parent.mkdir(exist_ok=True)
+                path.touch()
+            def run(phase):
+                args = ["bench", phase, str(root), str(root/"target"), str(root), str(root/"out"),
+                        "--batch14-50k", "--model", "mixed-flat", "--order", "A"]
+                with patch("sys.argv", args), patch("bench_compact_decks.packages", return_value=pair):
+                    main()
+            run("check")
+            self.assertEqual(check.call_args.args[4:6], (shard, index))
+            for phase, mode in (("fixed", "posthoc"), ("timed", "scheduled")):
+                invoke.return_value = [f"COMPACT_DUEL_OK {mode} A 8 6 256 games per arm"]
+                run(phase)
+                command = invoke.call_args.args[0]
+                self.assertEqual(command[command.index("--training")+1:command.index("--first")], plans)
+                self.assertEqual(command[command.index("--order")+2:], ["--turn-budget-ms", "500"] if phase == "timed" else [])
+            with self.assertRaisesRegex(ValueError, "调度"):
+                run("fixed")
+            plans[-1].write_text("changed")
+            with self.assertRaisesRegex(ValueError, "已变化"):
+                run("timed")
 
     def test_cost(self):
         def phase(n, b, m):

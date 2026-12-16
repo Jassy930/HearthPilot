@@ -1,4 +1,4 @@
-"""第十三批训练偏移同帧检查与双服务实战。仅由主控在独占窗口运行。"""
+"""第十三批 8192 局或第十四批 5 万局的同帧检查与双服务实战。仅由主控在独占窗口运行。"""
 import argparse
 import csv
 import json
@@ -13,6 +13,7 @@ from bench_recent_duel import deck_preparation, fields, model_info, require
 HERE = Path(__file__).resolve().parent
 MODELS = ("mixed-flat", "lexquery")
 FIRST = 9410000
+DEFAULT_SOURCE = (43, 8192)
 
 
 def pressure_pairs(games, plan, cards):
@@ -49,10 +50,18 @@ def pressure_pairs(games, plan, cards):
     raise ValueError("单片训练偏移不足 36 副不同牌表，不复制或混用留出")
 
 
-def packages(build, runs, label):
-    policy = runs / "strict43-8192-seed42" / f"export-{label}" / "policy.pt"
+def packages(build, runs, label, source=DEFAULT_SOURCE):
+    batch, games = source
+    policy = runs / f"strict{batch}-{games}-seed42" / f"export-{label}" / "policy.pt"
     baseline = runs / "r12a-18" / "policy.pt"
-    previous = fields(runs / f"duel43-8192-42-search-standard-{label}-{FIRST}")
+    previous = fields(runs / f"duel{batch}-{games}-42-search-standard-{label}-{FIRST}")
+    if batch == 48:
+        expected = dict(first=str(FIRST), seeds="1024", shards="8", workers="6", search_mode="gumbel",
+                        rollout_k="16", lethal_k="64", lethal_ms="0", mull_draws="4", plan_reuse="1",
+                        mulligan_only="0", AUTOSTONE_BENCH_CLIENT_CACHE="1",
+                        HEARTHPILOT_DECK_PREP="1", HEARTHPILOT_DECK_GRAPHS="0")
+        require(expected.items() <= previous.items() and "duel_turn_ms" not in previous,
+                "第十四批参考实战不是同预算的固定搜索")
     meta, mode = model_info(policy)
     other, base_mode = model_info(baseline)
     flat = label == "mixed-flat"
@@ -66,7 +75,7 @@ def packages(build, runs, label):
             and (build / "cpp/Experiment").samefile(previous["engine"])
             and (build / "policy_server").samefile(previous["policy_server"])
             and previous["candidate_preparation"] == deck_preparation(meta, True)
-            and previous["baseline_preparation"] == "unsupported", "与第十三批实战清单不符")
+            and previous["baseline_preparation"] == "unsupported", "与参考实战清单不符")
     return policy, baseline
 
 
@@ -128,16 +137,21 @@ def main():
     for name in ("build", "target", "runs", "out"):
         parser.add_argument(name, type=Path)
     parser.add_argument("--model", choices=MODELS, help="默认两包依次运行")
+    parser.add_argument("--batch14-50k", dest="source", action="store_const", const=(48, 50000),
+                        default=DEFAULT_SOURCE, help="同时切换到 run48 的五万局导出、实战清单、训练索引和 13 张排表")
     parser.add_argument("--seeds", type=int, default=64)
-    parser.add_argument("--order", choices=("AB", "ABBA"), default="ABBA")
+    parser.add_argument("--order", choices=("A", "AB", "ABBA"), default="ABBA", help="可先用 A 确认实战是否清空缓存")
     args = parser.parse_args()
     build, target, runs = (p.resolve(strict=True) for p in (args.build, args.target, args.runs))
     require(not target.samefile(build / "policy_server") and 8 <= args.seeds <= 1024, "服务或种子范围不符")
     labels = [args.model] if args.model else MODELS
-    inputs = {label: packages(build, runs, label) for label in labels}
-    plans = [runs / f"strict43-{first}-2048" / "plan.json" for first in (9000000, 9002048)]
+    inputs = {label: packages(build, runs, label, args.source) for label in labels}
+    batch, games = args.source
+    training_seeds = games // 2
+    plans = [runs / f"strict{batch}-{9000000 + i}-{min(2048, training_seeds - i)}" / "plan.json"
+             for i in range(0, training_seeds, 2048)]
     shard = plans[0].parent / "rollout-0.jsonl.zst"
-    index = runs / "index-strict43-8192/data.pt"
+    index = runs / f"index-strict{batch}-{games}/data.pt"
     out = args.out.resolve()
     env = os.environ | dict(PYTHON=sys.executable, PYTHONDONTWRITEBYTECODE="1", OMP_NUM_THREADS="1",
                             OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1", TMPDIR=str(out),
@@ -163,7 +177,9 @@ def main():
                         dest, "--training", *plans, "--first", str(FIRST), "--seeds", str(args.seeds),
                         "--shards", "8", "--workers", "6", "--compact-decks", "--order", args.order, *clock],
                        dest.with_suffix(".log"), env)
-        require(lines[-1].startswith("COMPACT_DUEL_OK "), "缺少完整实战结束标记")
+        mode = "scheduled" if clock else "posthoc"
+        require(lines[-1] == f"COMPACT_DUEL_OK {mode} {args.order} 8 6 {4*args.seeds} games per arm",
+                "实战结束标记、调度或局数不符")
         rows = [duel_cost(label, dest / f"{i}-{arm}") for i, arm in enumerate(args.order, 1)]
         with dest.with_suffix(".csv").open("x") as file:
             writer = csv.DictWriter(file, fieldnames=rows[0], lineterminator="\n")
