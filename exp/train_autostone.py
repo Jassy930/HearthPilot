@@ -3440,10 +3440,12 @@ def train_exit_offline(args):
     pairs = args.offline_pairs or [(directory, None) for directory in args.offline_dirs]
     for directory, prior in pairs:
         check_collector(directory, prior or args.init)
-    history_override = getattr(args, "history_mode", None)
+    flat_scale = getattr(args, "flat_lr_scale", None)
+    history_override = None if flat_scale is not None else getattr(args, "history_mode", None)
     eot_mask_version = getattr(args, "eot_mask_version", None)
     mask_override = True if eot_mask_version in (2, 3) or getattr(args, "mask_eot_dead_features", False) else None
-    model, vocab = load_checkpoint(args.init, args.device, delta_arch=args.delta_arch,
+    load_device = "cpu" if flat_scale is not None else args.device
+    model, vocab = load_checkpoint(args.init, load_device, delta_arch=args.delta_arch,
                                    mask_hand_age=getattr(args, "mask_hand_age", False),
                                    mask_eot_dead_features=mask_override, history_mode=history_override,
                                    eot_mask_version=eot_mask_version)
@@ -3461,8 +3463,15 @@ def train_exit_offline(args):
         if not train_index and not val_index:
             raise ValueError("No usable games in offline rollout shards")
     base_vocab = vocab
-    require_exit_delta_head(model, args)
-    if history_override is None:
+    if flat_scale is not None:
+        from transfer_v4 import public_student, scale_branches
+        # 仅学生平分重复动作。原 V3 继续提供正则参照和未另指定的采集先验。
+        init_policy = model.eval().requires_grad_(False)
+        with torch.random.fork_rng(devices=[]):
+            model = public_student(init_policy, False, action_head="flat")
+        init_policy.to(args.device)
+        model.to(args.device)
+    elif history_override is None:
         init_policy = deepcopy(model).eval().requires_grad_(False)
     else:
         init_policy, init_vocab = load_checkpoint(args.init, args.device, delta_arch=args.delta_arch,
@@ -3472,6 +3481,7 @@ def train_exit_offline(args):
         if init_vocab != vocab:
             raise ValueError("Learner and initial policy checkpoints must share their vocabulary")
         init_policy.eval().requires_grad_(False)
+    require_exit_delta_head(model, args)
     prior_models = {}
     for key in dict.fromkeys(path.resolve() if path is not None else None for _, path in pairs):
         if key is None:
@@ -3521,6 +3531,10 @@ def train_exit_offline(args):
     shards = (row.path for split in (train_index, val_index, holdout) for row in split)
     expert = load_online_expert(args, excluded=(row.seed for row in holdout), training_shards=shards if holdout else None)
     optimizer = online_optimizer(model, args.lr)
+    extra = {}
+    if flat_scale is not None:
+        scale_branches(model, optimizer, flat_scale)
+        extra["flat_lr_scale"] = flat_scale
     rng = random.Random(args.seed)
     ids = list(range(len(train_index)))
     epoch_args = SimpleNamespace(**vars(args))
@@ -3555,7 +3569,7 @@ def train_exit_offline(args):
             fraction = (epoch - 1) / max(1, args.update_epochs - 1)
             lr = schedule(args.lr, args.lr * args.lr_min_frac, fraction)
             for group in optimizer.param_groups:
-                group["lr"] = lr
+                group["lr"] = lr * group.get("lr_scale", 1)
             kl_weight = bc_anchor_weight(args, epoch, fraction)
             bc_weight = schedule(args.bc_aux_weight, 0, fraction)
             # epoch_args 每批只更新一次，保留本轮顺序，避免恢复后重抽专家样本或重复梯度。
@@ -3589,7 +3603,7 @@ def train_exit_offline(args):
             target_kl = (sum(u["target_kl"] * u["search_policy_steps"] for u in updates) / search_steps
                          if search_steps else None)
             metrics.update(epoch=epoch, lr=lr, target_kl=target_kl, search_policy_steps=search_steps,
-                           train_games=len(train_index), val_games=len(val_index))
+                           train_games=len(train_index), val_games=len(val_index), **extra)
             if model.config.mask_hand_age:
                 metrics["mask_hand_age"] = True
             metrics.update({f"{phase}_{key}": value for phase, data in (("pre", pre), ("post", post))
@@ -3615,12 +3629,12 @@ def train_exit_offline(args):
             if getattr(args, "skip_epoch_copies", False):
                 # 单轮时 epoch-0001、best 和 final 保存相同的模型与轮次。
                 continue
-            save_checkpoint(args.out / f"epoch-{epoch:04d}.pt", model, vocab, epoch=epoch)
+            save_checkpoint(args.out / f"epoch-{epoch:04d}.pt", model, vocab, epoch=epoch, **extra)
             score = offline_exit_score(post, getattr(args, "best_metric", "policy_kl"))
             if epoch == 1 or (score is not None and score < best):
                 best = score if score is not None else math.inf
-                save_checkpoint(args.out / "best.pt", model, vocab, epoch=epoch)
-    save_checkpoint(args.out / "final.pt", model, vocab, epoch=args.update_epochs)
+                save_checkpoint(args.out / "best.pt", model, vocab, epoch=epoch, **extra)
+    save_checkpoint(args.out / "final.pt", model, vocab, epoch=args.update_epochs, **extra)
 
 
 def require_exit_delta_head(model, args):
@@ -3936,6 +3950,8 @@ def main():
             add_delta_teacher_options(online, 0.12)
             online.add_argument("--delta-max-groups-per-step", type=int, default=24)
             online.add_argument("--exit-vf-weight", type=float, default=1.0)
+            online.add_argument("--flat-lr-scale", type=float, default=argparse.SUPPRESS,
+                                help="离线 ExIt 从严格 V3 增加零初始化扁平动作交互，仅该投影使用指定学习率倍数")
             online.add_argument("--eot-hist-consist-coef", type=float, default=0.0)
             online.add_argument("--value-anchor-weight", type=float, default=0.0)
             online.add_argument("--v-mono-weight", type=float, default=0.0)
@@ -4028,6 +4044,14 @@ def main():
         if args.rollout_procs < 1:
             parser.error("--rollout-procs must be positive")
         if args.mode == "exit":
+            if hasattr(args, "flat_lr_scale"):
+                if not math.isfinite(args.flat_lr_scale) or args.flat_lr_scale <= 0:
+                    parser.error("--flat-lr-scale must be finite and positive")
+                if args.delta_arch is not None:
+                    parser.error("--flat-lr-scale builds a public student without --delta-arch")
+                if (args.dry_run_target_kl or not (args.offline_dirs or args.offline_pairs)
+                        or args.history_mode not in (None, "none")):
+                    parser.error("--flat-lr-scale requires offline ExIt training from a no-history V3 checkpoint")
             if args.validation_workers < 0 or (args.validation_workers and
                     (args.dry_run_target_kl or not (args.offline_dirs or args.offline_pairs))):
                 parser.error("--validation-workers requires offline ExIt training and a nonnegative count")

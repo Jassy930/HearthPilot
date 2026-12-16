@@ -55,15 +55,23 @@ def scale_branches(model, optimizer, scale):
 @torch.no_grad()
 def initialize(path, vocab, seed, multideck, *, action_head="v3", public_history="counts"):
     old, ids = auto.load_checkpoint(path, "cpu", mask_hand_age=True)
+    if ids != vocab:
+        raise ValueError("Transfer requires matching vocabulary")
+    return public_student(old, multideck, action_head=action_head, public_history=public_history, seed=seed)
+
+
+@torch.no_grad()
+def public_student(old, multideck, *, action_head, public_history="counts", seed=None):
     c = old.config
-    if (ids != vocab or c.arch_version != 3 or c.history_mode != "none" or c.use_deck_context
+    if (not c.mask_hand_age or c.arch_version != 3 or c.history_mode != "none" or c.use_deck_context
             or c.eot_mask_version != 3 or c.action_head != "v3" or action_head not in ("v3", "flat", "query")):
-        raise ValueError("Transfer requires matching vocabulary, EOT v3 and a no-history V3 source with a v3 head")
+        raise ValueError("Transfer requires masked hand ages, EOT v3 and a no-history V3 source with a v3 head")
     cfg = replace(c, use_deck_context=multideck, history_layers=1 if multideck else c.history_layers,
                   use_omniscient_critic=False, use_clock_head=False, use_delta_head=False, delta_arch=1,
                   action_head=action_head, public_history=public_history)
-    torch.manual_seed(seed)
-    model = auto.AutoStoneNet(len(ids) + 1, cfg)
+    if seed is not None:
+        torch.manual_seed(seed)
+    model = auto.AutoStoneNet(len(old.sem_emb), cfg)
     model.unknown_card_id_start = old.unknown_card_id_start
     # 旧模型的事件编码器和跨注意力从未参与无历史前向。新牌表分支从独立初值开始。
     source = old.state_dict()
