@@ -2610,6 +2610,8 @@ check_update --max-updates 1
 check_update --resume
 ```
 
+**训练预读与末验。** `8c8daa3` 在训练生成器交出最后一批、尚未检查读取结束时启动末验，训练预读进程和末批张量可能一直留到末验结束。改为末步更新后先释放输入，耗尽迭代器并检查额外批，再启动全量验证。中途串行抽查不关闭训练预读。用 `python -m pytest -q exp/test_distill_scale.py -k 'validation_workers_can_change_at_resume or prefetch_rejects'` 核对压缩尾批、跨轮恢复和异常批。比较进程组内存峰值及外层墙钟时须保持预读数相同，训练预读进程退出耗时现在计入末次报告。尚未实测节省量。
+
 ### 2026-12-16 · A′ 单轮只保留恢复和评测权重
 
 基于 `a3122b1`。离线 ExIt 单轮结束时，原版依次保存 `epoch-0001.pt`、`best.pt`、`final.pt`，三次的模型、词表与轮次都一样。用新目录，给现有 A′ 命令追加 `--update-epochs 1 --save-every 1000 --skip-epoch-copies`，仅写 `resume.pt`、`final.pt` 及 `exit-log.jsonl`。按前文每份约 52 MiB，少写并少留约 104 MiB。需要读取 best 或轮次文件的作业仍用原默认设置。

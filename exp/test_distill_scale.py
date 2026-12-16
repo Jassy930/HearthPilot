@@ -346,7 +346,7 @@ def test_prefetch_rejects_missing_tail_or_reordered_seats(compressed_tail):
                    for items in auto.batches(val, args.batch_games)]
     swapped = [val[-1], val[-2]]
     assert swapped[0].seed == swapped[1].seed and swapped[0].offset != swapped[1].offset
-    for result in ([first], [first, (swapped, tail[1])], [first, (tail[0], first[1])]):
+    for result in ([first], [first, tail, tail], [first, (swapped, tail[1])], [first, (tail[0], first[1])]):
         with patch.object(torch.utils.data, "DataLoader", return_value=result), pytest.raises(ValueError):
             list(distill_data.training_batches(val, args, VOCAB, config))
 
@@ -409,7 +409,22 @@ def test_validation_workers_can_change_at_resume(tmp_path, compressed_tail, monk
         run("prefetch", "--workers", "1", "--validation-workers", "1", "--max-updates", "1")
         compare()
         run("serial", "--resume")
-        run("prefetch", "--resume", "--workers", "1")
+        # 首轮只剩 2 局，下一轮有 4+2 局。中途抽查保留训练迭代器，末验必须已耗尽。
+        reading = False
+        validate = auto.validate_own_games
+
+        def batches(*args):
+            nonlocal reading
+            reading = True
+            yield from distill_data.training_batches(*args)
+            reading = False
+
+        def check_validation(*args, **kwargs):
+            assert reading == kwargs["probe"]
+            return validate(*args, **kwargs)
+
+        with patch.object(distill, "training_batches", batches), patch.object(auto, "validate_own_games", check_validation):
+            run("prefetch", "--resume", "--workers", "1")
 
         def metrics(name):
             _, rows = read_run(tmp_path / name, final_key="public_history")
