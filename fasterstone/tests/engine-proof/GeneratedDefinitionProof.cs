@@ -19,6 +19,7 @@ internal static class GeneratedDefinitionProof
     {
         PotionRecipes();
         ZombeastDiscover();
+        ZombeastAdapt();
         CreationLifecycle();
         CompositeCost();
         MixedAuraAndTargeting();
@@ -114,6 +115,44 @@ internal static class GeneratedDefinitionProof
                             .Actions.Length == 3, "新根能看到刚展示的第二组发现");
                 }
                 Check(owner.Choice == null && !next.Resolution.HasSuspendedEffect, "双战吼无残留选择");
+            });
+        }
+    }
+
+    private static void ZombeastAdapt()
+    {
+        foreach (int seat in new[] { 1, 2 })
+        foreach (bool twice in new[] { true, false })
+        {
+            var g = KnownMetaProofFixture.BlackEmpireGame(CardClass.HUNTER);
+            if (seat == 2) End(g);
+            var p = g.CurrentPlayer;
+            if (twice) Summon(p, "TIME_064");
+            Check(BuildABeast.StormCandidates(g, p, PoolScope.Standard, true).Any(x => x.Id == "TLC_242"),
+                "进化战吼可由 TLC_EVENT_400 首组选出");
+            var definition = Card.CreateZombeastCard(Cards.FromId("TLC_242"), Cards.FromId("BE_193"), true, true);
+            var beast = (Minion)Generic.DrawCard(p, definition);
+            PlayEntity(g, p, beast);
+            var fair = FairBotState.CreateTemplate(g, seat, DeckStyle.Value, new FairOptions()).Instantiate(37);
+            Check(fair.Actions.Length == 3 && fair.Actions.All(a => fair.ApplyLegal(a).HasPendingChoice == twice),
+                "公平根的三个进化选项都可按战吼次数继续");
+            AncientStegodonProof.Options(g, p, new[] { "UNG_999t6", "UNG_999t13", "UNG_999t14" });
+            PoolPilotProof.Resume(g, next => {
+                var owner = next.CurrentPlayer;
+                var body = (Minion)next.IdEntityDic[beast.Id];
+                B18GeneratedProof.Answer(next, owner.Choice.Choices[0]);
+                Check(body.HasTaunt && body.Poisonous && body.AttackDamage == definition.ATK,
+                    "首选只加嘲讽并保留第二组件的剧毒");
+                if (twice)
+                {
+                    Check(owner.Choice?.SourceId == body.Id && next.Resolution.HasSuspendedEffect,
+                        "第二次进化由同一僵尸兽继续");
+                    B18GeneratedProof.Answer(next, owner.Choice.Choices[2]);
+                    Check(body.AttackDamage == definition.ATK + 1 && body.Health == definition.Health + 1,
+                        "第二次进化只加一次身材");
+                }
+                Check(owner.Choice == null && !Generic.HasDecisionPlay(owner) && !next.Resolution.HasSuspendedEffect,
+                    "进化完成后清除待续战吼");
             });
         }
     }
