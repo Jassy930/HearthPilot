@@ -14,6 +14,7 @@ import torch
 from decision_probe import add_holdout_options, model_inputs, predict, public_batch, run, search_scores
 from eval_opponent import paired_gain
 from multideck import add_history
+from probe_columns import MetricColumn
 import train_autostone as auto
 
 
@@ -89,11 +90,11 @@ class DistillProbe:
         self.device = device
         self.pool = pool
         self.actors = []
-        self.values = defaultdict(list)
+        self.values = defaultdict(MetricColumn)
         self.params = {}
         self.seeds = set()
         self.games = 0
-        self.rows = defaultdict(list)
+        self.rows = defaultdict(MetricColumn)
         self.single_win = None
         if single_win_pair:
             from decision_probe_single_win import SingleWinPair
@@ -173,7 +174,7 @@ class DistillProbe:
     def report(self):
         if not self.rows:
             raise ValueError("No visited multi-action policy targets")
-        data = {k: torch.cat(v).numpy() for k, v in self.rows.items()}
+        data = {k: v.numpy() for k, v in self.rows.items()}
         n, kind = data["actions"], data["kind"]
         _, cluster = np.unique(data["seed"], return_inverse=True)
         strata = {f"kind_{k}": kind == k for k in np.unique(kind)}
@@ -182,7 +183,7 @@ class DistillProbe:
         strata.update(deck_0_5=remaining <= 5, deck_6_15=(remaining > 5) & (remaining <= 15),
                       deck_16_plus=remaining > 15)
         if self.pool is not None:
-            values = {k: torch.cat(v).numpy() for k, v in self.values.items()}
+            values = {k: v.numpy() for k, v in self.values.items()}
             for field, items in (("class", [self.pool[a].hero_class for a in self.actors]),
                                  ("archetype", [a.rsplit(" #", 1)[0] for a in self.actors])):
                 codes = np.asarray(items)

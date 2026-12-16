@@ -100,28 +100,25 @@ class RepeatProbe(DistillProbe):
     def add(self, game):
         check_cursors(game)
         super().add(game)
-        self.values["seed"].append(torch.full_like(self.values["kind"][-1], game["Seed"]))
+        self.values["seed"].append(torch.full((self.values["kind"].last_size,), game["Seed"], dtype=torch.long))
 
     def report(self):
-        if not self.rows["seed"]:
+        if "seed" not in self.rows:
             raise ValueError("No visited multi-action policy targets")
 
-        def gather(data, key):
-            return torch.cat(data[key]).numpy()
-
         def compare(data, metric, keep, transform, *, auc=False):
-            values = [[transform(gather(data, (name, metric))[keep]) for name in pair]
+            values = [[transform(data[name, metric].numpy()[keep]) for name in pair]
                       for pair in self.training.values()]
-            return paired(self.training, gather(data, "seed")[keep], values, linearized=auc)
+            return paired(self.training, data["seed"].numpy()[keep], values, linearized=auc)
 
         report = dict(games=self.games, validation_seeds=len(self.seeds))
         for key in v4_table.POLICY:
             report[key] = compare(self.rows, key, slice(None), lambda x: x)
-        complex_rows = gather(self.rows, "actions") >= 8
+        complex_rows = self.rows["actions"].numpy() >= 8
         if complex_rows.any():
             report["actions_8_plus"] = compare(self.rows, "kl", complex_rows, lambda x: x)
-        kind = gather(self.values, "kind")
-        outcome = gather(self.values, "outcome")
+        kind = self.values["kind"].numpy()
+        outcome = self.values["outcome"].numpy()
         for code, phase in enumerate(("decision", "eot", "opening")):
             take = kind == code
             decisive = take & (outcome != .5)

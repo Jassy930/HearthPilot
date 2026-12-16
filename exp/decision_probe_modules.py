@@ -21,6 +21,7 @@ from distill_curve import read_run
 from distill_data import data_files, file_stamp
 from distill_probe import divergence, value_metrics
 from eval_opponent import paired_gain
+from probe_columns import MetricColumn
 import train_autostone as auto
 from transfer_deck_init import initialize_deck_readout
 from transfer_v4 import expand_to_m, initialize
@@ -110,7 +111,7 @@ class ModuleProbe:
         self.seeds = set()
         self.games = self.timed_states = self.duplicate_rows = 0
         self.seconds = defaultdict(float)
-        self.rows = defaultdict(list)
+        self.rows = defaultdict(MetricColumn)
 
     @torch.inference_mode()
     def add(self, game):
@@ -168,9 +169,9 @@ class ModuleProbe:
             self.rows[name, "from_full"].append(divergence(full, p).sum(1))
 
     def report(self):
-        if not self.rows["seed"]:
+        if "seed" not in self.rows:
             raise ValueError("No visited multi-action policy targets")
-        data = {k: torch.cat(v).numpy() for k, v in self.rows.items()}
+        data = {k: v.numpy() for k, v in self.rows.items()}
         seeds, cluster = np.unique(data["seed"], return_inverse=True)
         best, ref = data["best"], data["full", "top"]
         result = {}
