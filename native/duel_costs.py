@@ -90,6 +90,8 @@ def summarize(folder):
         row[k] = launch[k]
 
     decisions, turns, play = defaultdict(list), defaultdict(list), defaultdict(list)
+    fields = ("ms", "round", "seed", "primary_seat", "actor_seat", "turn", "index")
+    slowest = {role: dict.fromkeys(fields) for role in ROLES}
     counts = defaultdict(Counter)
     parts, initiative = set(), {}
     for swap, prefix in enumerate(("primary", "opponent")):
@@ -126,10 +128,18 @@ def summarize(folder):
                 candidate = 3 - seat if swap else seat
                 by_turn = defaultdict(list)
                 timed_result(game, candidate, budget or math.inf, by_turn, counts)
-                for sample in game["DecisionTimes"]:
+                for index, sample in enumerate(game["DecisionTimes"]):
                     if sample["Turn"]:
                         role = "candidate" if sample["Seat"] == candidate else "baseline"
-                        decisions[role].append(sample["Ms"])
+                        ms = sample["Ms"]
+                        decisions[role].append(ms)
+                        best = slowest[role]
+                        # 轮次和局内下标已按序读取，分片内各局可能并发乱序写入。
+                        if (best["ms"] is None or ms > best["ms"] or
+                                (ms == best["ms"] and prefix == best["round"]
+                                 and key < (best["seed"], best["primary_seat"]))):
+                            best.update(ms=ms, round=prefix, seed=seed, primary_seat=seat,
+                                        actor_seat=sample["Seat"], turn=sample["Turn"], index=index)
                 for role in ROLES:
                     # timed_result 按时序累加并已核对每座恰有一次换牌。
                     turns[role].extend(by_turn[role])
@@ -153,6 +163,8 @@ def summarize(folder):
     row.update(estimated_engine_s=seconds, estimated_engine_games_h=3600 * games / seconds)
     row.update(resources(folder.with_name(folder.name + ".time"), games, seconds))
     row["decisions_per_second"] = steps / row["wall_s"] if row["wall_s"] else None
+    for role, best in slowest.items():
+        row.update({f"{role}_decision_max_{k}": v for k, v in best.items()})
     return row
 
 
