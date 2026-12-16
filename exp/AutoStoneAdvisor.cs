@@ -454,8 +454,9 @@ internal static partial class TurnValueExperiment
         if (options.Length == 0) return new { ok = true, type = "choose", options = Array.Empty<object>() };
         bool darkGift = string.Equals(req.ChoiceSource, "EDR_102t", StringComparison.OrdinalIgnoreCase);
         bool archaedas = string.Equals(req.ChoiceSource, "BE_055", StringComparison.OrdinalIgnoreCase);
-        if (startingCards != null && archaedas)
-            throw new InvalidDataException("Archaedas probes have no confirmed remaining deck.");
+        bool immediateOnly = startingCards != null;
+        if (immediateOnly && (archaedas || options.Any(o => CthunRules.IsAbility(o.CardId))))
+            throw new InvalidDataException("Special choice simulations have no confirmed post-effect deck and public history.");
         bool isTargetChoice = string.Equals(req.ChoiceType, "TARGET", StringComparison.OrdinalIgnoreCase);
         var played = req.OppPlayed ?? [];
         var lethal = new bool[options.Length];
@@ -465,9 +466,11 @@ internal static partial class TurnValueExperiment
 
         int AddSample(Game game, AdvisorRequest snapshot, bool checkLethal, int option, out bool canWin)
         {
-            if (startingCards != null && warnings.Count != 0)
+            if (immediateOnly && warnings.Count != 0)
                 throw new InvalidDataException($"Incomplete postgame choice snapshot: {warnings[0]}");
             var own = game.Player1;
+            if (immediateOnly && (game.Turn != req.Turn || snapshot?.OwnDeckRemaining?.Length != own.DeckZone.Count))
+                throw new InvalidDataException("Postgame choice snapshot differs from the current turn or remaining deck.");
             int seed = unchecked(9173 * game.Turn + own.HandZone.Count * 37 + option * 13 + 17);
             var trace = new AutoMatchTrace(seed, primary, opponent, brain, false, false);
             SeedAdvisorHistory(trace, own.PlayerId, req, game.Turn);
@@ -603,17 +606,18 @@ internal static partial class TurnValueExperiment
                 var snapshot = BuildPostChoiceRequest(req, options[i], darkGift);
                 var game = BuildLiveSnapshot(snapshot, meta, warnings, out _);
                 int slot = Array.FindIndex(snapshot.OwnHand, c => c.EntityId == options[i].EntityId);
-                if (slot >= 0 && snapshot.OwnHand.Length > req.OwnHand.Length)
+                if (!immediateOnly && slot >= 0 && snapshot.OwnHand.Length > req.OwnHand.Length)
                 {
                     int sourceId = game.Player1.HandZone.Last().Id;
                     playable[i] = game.Player1.Options().Any(t => t.PlayerTaskType == PlayerTaskType.PLAY_CARD &&
                         t.Source?.Id == sourceId);
                 }
-                AddSample(game, snapshot, true, i, out lethal[i]);
+                AddSample(game, snapshot, !immediateOnly, i, out lethal[i]);
             }
             var values = Evaluate();
             bool allTied = values.Max() - values.Min() < 0.05;
-            if (allTied || darkGift || playable.Any(p => !p))
+            // T+2 打出试算没有同步更新余牌与公开事件，封存 V4 只比较当前选择后的快照。
+            if (!immediateOnly && (allTied || darkGift || playable.Any(p => !p)))
             {
                 var probes = new List<(int Option, int Sample)>();
                 for (int i = 0; i < options.Length; i++)
@@ -656,7 +660,7 @@ internal static partial class TurnValueExperiment
         return new
         {
             ok = true, type = "choose", model = label, source = req.ChoiceSource ?? "", elapsedMs = sw.ElapsedMilliseconds,
-            winProb = Math.Round(topProb, 4),
+            postgameChoiceImmediateOnly = immediateOnly, winProb = Math.Round(topProb, 4),
             options = ordered.Select((i, rank) => new
             {
                 entityId = options[i].EntityId, cardId = options[i].CardId, cost = options[i].Cost,

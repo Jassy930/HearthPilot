@@ -697,7 +697,8 @@ internal static partial class TurnValueExperiment
 
             req.Type = "choose";
             req.ChoiceType = "GENERAL";
-            req.ChoiceOptions = [Hand(yeti, 201), Hand(crocolisk, 202)];
+            const string shieldBlock = "CORE_EX1_606";
+            req.ChoiceOptions = [Hand(shieldBlock, 201), Hand(crocolisk, 202)];
             req.HistoryEvents[^1].Turn = 8;
             Reject();
             req.HistoryEvents[^1].Turn = 7;
@@ -706,14 +707,35 @@ internal static partial class TurnValueExperiment
             req.OppPlayed = [yeti];
             req.HistoryEvents[^1].SourceCardId = "BE_013";
             int batches = 0;
-            AutoAdvisorChoose(req, meta, PostgameDeck(req, req.Type, meta), null, brain, (states, _) =>
+            // 同分会触发旧版打出试算。盾牌格挡会抽一张，此时原余牌和公开前缀已不适用。
+            AutoAdvisorChoose(req, meta, primary, null, brain, (states, _) =>
+            {
+                if (++batches == 2)
+                    Assert(states[0].Turn == req.Turn + 2 && states[0].Dense128[34] == 0.5f &&
+                        states[0].Dense128[21] == 0.1f, "legacy Shield Block probe did not gain armor and draw a card");
+                return new float[states.Length];
+            }, "smoke", 0, System.Diagnostics.Stopwatch.StartNew());
+            Assert(batches == 2, "missing legacy tied-choice probe");
+            batches = 0;
+            var result = AutoAdvisorChoose(req, meta, PostgameDeck(req, req.Type, meta), null, brain, (states, _) =>
             {
                 batches++;
-                Assert(states.Length >= 2, "missing postgame choice samples");
+                Assert(states.Length == 2 && states[0].Tokens.Any(t => t.Zone == 3 && t.CardId == shieldBlock) &&
+                    states.All(s => s.Turn == req.Turn && s.Dense128[34] == 0 &&
+                        s.Dense128[21] == s.OwnDeck.Sum(c => c.Count) / 10f), "postgame used a stale post-play snapshot");
                 foreach (var state in states) Check(state);
                 return new float[states.Length];
             }, "smoke", 0, System.Diagnostics.Stopwatch.StartNew(), cards);
-            Assert(batches == 2, "expected both immediate and tied-choice probe batches");
+            Assert(batches == 1 && System.Text.Json.JsonSerializer.SerializeToElement(result)
+                .GetProperty("postgameChoiceImmediateOnly").GetBoolean(), "postgame must report immediate choices only");
+            req.ChoiceOptions = [Hand("BE_013t1", 201), Hand(summonAbility, 202)];
+            try
+            {
+                AutoAdvisorChoose(req, meta, primary, null, brain, (states, _) => new float[states.Length],
+                    "smoke", 0, System.Diagnostics.Stopwatch.StartNew(), cards);
+                throw new InvalidOperationException("postgame accepted a C'Thun effect without an updated prefix");
+            }
+            catch (InvalidDataException) { }
             Console.WriteLine("advisor-live-smoke: sealed deck_v2 context passed");
 
             AutoState Root(int[] starting)
