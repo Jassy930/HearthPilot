@@ -32,7 +32,7 @@ namespace SabberStoneCore.CardSets.Client.Sets
                 foreach (var definition in cards)
                 {
                     if (g.State == State.COMPLETE) break;
-                    var replay = Entity.FromCard(c, definition.Materialize(), new EntityData { [GameTag.DISPLAYED_CREATOR] = s.Id }, c.SetasideZone);
+                    var replay = GeneratedDefinitionRules.FromReplay(c, definition.Materialize(), s.Id, c.SetasideZone);
                     AutoPlayRules.Play(replay, s, preferEnemies: true);
                 }
                 AutoPlayRules.RequestTurnEnd(c);

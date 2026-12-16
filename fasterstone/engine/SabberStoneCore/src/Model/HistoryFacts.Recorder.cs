@@ -84,7 +84,7 @@ namespace SabberStoneCore.Model
 			int old=_playing; bool pending=_playBoardPending; _playing=e.Id; _playBoardPending=true;
 			var history = e.Controller.PlayHistory;
 			var play = history[history.Count - 1];
-			Store.Append(new CardPlayedFact(Seq,Turn,e.Controller.Id,Active,e.Id,Store.Definition(e.Card),e.Card,Original(e),_paymentPlay,e[GameTag.TAG_LAST_KNOWN_COST_IN_HAND],play.HandPosition,play.HandCount));
+			Store.Append(new CardPlayedFact(Seq,Turn,e.Controller.Id,Active,e.Id,Store.Definition(Actions.GeneratedDefinitionRules.ReplayDefinition(e)),e.Card,Original(e),_paymentPlay,e[GameTag.TAG_LAST_KNOWN_COST_IN_HAND],play.HandPosition,play.HandCount));
 			return new Cleanup(this, Cleanup.Play, old, pending ? 1 : 0);
 		}
 		internal IDisposable ControlTransfer(Minion entity,IEntity source)
@@ -223,7 +223,7 @@ namespace SabberStoneCore.Model
             internal CastScope Previous=>_previous;
 			internal CastScope(HistoryRecorder owner,CastScope borrowed) { _owner=owner;_borrowed=borrowed; }
 			internal CastScope(HistoryRecorder owner,CastScope previous,Spell e,HistoryCastKind kind,long id)
-			{ _owner=owner;_previous=previous;Entity=e;Card=e.Card;ControllerId=e.Controller.Id;Definition=owner.Store.Definition(e.Card);Original=owner.Original(e);Kind=kind;Id=id;
+			{ _owner=owner;_previous=previous;Entity=e;Card=e.Card;ControllerId=e.Controller.Id;Definition=owner.Store.Definition(Actions.GeneratedDefinitionRules.ReplayDefinition(e));Original=owner.Original(e);Kind=kind;Id=id;
                 _auraWitness=Actions.AuraSpellRules.BeginCast(e,kind); }
 			internal void Complete(HistoryCastOutcome outcome=HistoryCastOutcome.Completed)
 			{ if(_borrowed!=null) return; if(Finished) return; _owner.RecordCast(this,outcome);Finished=true;

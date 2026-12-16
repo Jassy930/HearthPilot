@@ -265,7 +265,7 @@ namespace SabberStoneCore.Model
         {
             bool hidden=Store.IsProjected && e is Unknown;
             Store.Append(new CardDiscardedFact(Seq,Turn,e.Controller.Id,Active,
-                e.Id,hidden?null:Store.Definition(e.Card),hidden?null:e.Card,hidden?null:Original(e)));
+                e.Id,hidden?null:Store.Definition(Actions.GeneratedDefinitionRules.ReplayDefinition(e)),hidden?null:e.Card,hidden?null:Original(e)));
         }
         private Minion _rebornSource,_rebornEntity;
         internal IDisposable Rebirth(Minion source,Minion returned)

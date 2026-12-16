@@ -30,6 +30,44 @@ namespace SabberStoneCore.Actions
             DeathContextRules.CaptureDeath, DeathContextRules.PositionAnchor
         };
 
+        private static bool GeneratedNumbers(Card card) =>
+            card.Id == "CATA_464t" || card.Id == "CATA_585" || card.Id == "TLC_829t";
+
+        // 只在公开出牌、施法或弃牌时冻结效果值。其他脚本位可能是私有实体号或临时计数。
+        internal static Card ReplayDefinition(IPlayable entity)
+        {
+            var card = entity.Card;
+            if (!(entity is Spell) || !GeneratedNumbers(card)) return card;
+            const GameTag first = GameTag.TAG_SCRIPT_DATA_NUM_1, second = GameTag.TAG_SCRIPT_DATA_NUM_2;
+            bool bones = card.Id == "TLC_829t";
+            if (entity[first] == card[first] && (!bones || entity[second] == card[second])) return card;
+            var copy = card.Clone();
+            copy.Tags[first] = entity[first];
+            if (bones) copy.Tags[second] = entity[second];
+            return copy;
+        }
+
+        internal static IPlayable FromReplay(Controller owner, Card card, int creator, Model.Zones.IZone zone = null)
+        {
+            var tags = new EntityData { [GameTag.DISPLAYED_CREATOR] = creator };
+            if (GeneratedNumbers(card))
+            {
+                // 恢复实体显示值，避免返还或余伤副本把数值带到只读牌面定义的猜牌代理。
+                var printed = Cards.FromId(card.Id);
+                card = card.Clone();
+                void Restore(GameTag tag)
+                {
+                    if (card[tag] == printed[tag]) return;
+                    tags[tag] = card[tag];
+                    if (printed.Tags.TryGetValue(tag, out int value)) card.Tags[tag] = value;
+                    else card.Tags.Remove(tag);
+                }
+                Restore(GameTag.TAG_SCRIPT_DATA_NUM_1);
+                if (card.Id == "TLC_829t") Restore(GameTag.TAG_SCRIPT_DATA_NUM_2);
+            }
+            return Entity.FromCard(owner, card, tags, zone);
+        }
+
         public static Card Creation(Card dragon, Card undead)
         {
             if (dragon == null || undead == null || dragon.Type != CardType.MINION || undead.Type != CardType.MINION)
