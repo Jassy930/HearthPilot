@@ -8,7 +8,7 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from postgame import (MODELS, POOL, SEARCH, check_match_mode, check_requests, check_setup, closed_game, load_answers, main,
-                      read_code, render, review, review_summary, save_latest)
+                      read_code, render, review, review_summary, save_latest, submitted_deck)
 from postgame_infer import check_policy
 from test_deck_pool import encode
 
@@ -159,6 +159,24 @@ class PostgameTest(unittest.TestCase):
                 read_code(deck)
             with self.subTest(review=reason), self.assertRaisesRegex(ValueError, reason):
                 review(self.log, 1, text)
+
+    def test_unknown_opening_copies_and_unrestored_sideboard(self):
+        pool = json.loads(POOL.read_text(encoding="utf-8"))
+        for name, hero, reason, keep in (("脏牧", "HERO_09", "裂魂者", 0), ("恩佐斯机械猎", "HERO_05", "下水道", 1)):
+            deck = submitted_deck(pool[name])
+            pair = next(c for c, n in deck.main.items() if n == 2)
+            third = next(c for c in deck.main if c != pair)
+            self.log.write_text(choices().replace("HERO_01", hero).replace("CORE_EX1_606", pair)
+                                .replace("DINO_401", third))
+            reqs, rows = review(self.log, 1, pool[name], deck_context=True)
+            with self.subTest(name=name):
+                self.assertEqual([json.loads(r)["type"] for r in reqs], ["mulligan"] * keep)
+                self.assertTrue(all(reason in r.get("skip", "") for r in rows[keep:]))
+                check_requests(reqs, ("lexquery100", "r12a"))
+            for kind in ("mulligan", "advise", "choose")[keep:]:
+                raw = json.dumps(dict(type=kind, deckCode=pool[name], hasCoin=False, weWentFirst=True))
+                with self.subTest(name=name, kind=kind), self.assertRaisesRegex(ValueError, reason):
+                    check_requests([raw], ("b100", "r12a"))
 
     def test_rejects_partial_and_does_not_stitch_across_game_boundaries(self):
         self.log.write_text(fixture().split("SHOW_ENTITY")[0] + "\n" + fixture(), encoding="utf-8")
@@ -774,6 +792,9 @@ class PostgameTest(unittest.TestCase):
             pair = (candidate, "r12a")
             requests, _ = review(self.log, 1, code(), deck_context=candidate == "lexquery100")
             check_requests(requests, pair)
+            other = json.loads(POOL.read_text(encoding="utf-8"))["艾雅贼"]
+            with self.assertRaisesRegex(ValueError, "牌码不一致"):
+                check_requests([requests[0], json.dumps({**json.loads(requests[1]), "deckCode": other})], pair)
             for i, key in enumerate(("hasCoin", "weWentFirst", "weWentFirst")):
                 req = json.loads(requests[i])
                 flipped = not req.pop(key)

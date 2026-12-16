@@ -101,6 +101,13 @@ def read_code(path):
     return codes[0]
 
 
+def deck_limitation(deck, kind):
+    if "JAIL_430" in deck.main:
+        return "裂魂者阿扎莉娜的起手池含未知副本，暂不作模型复盘"
+    if "JAIL_831" in deck.main and kind != "mulligan":
+        return "下水道之王的剩余备牌无法核实，暂只复盘换牌"
+
+
 def check_setup(config, source):
     cfg = configparser.ConfigParser(interpolation=None)
     with config.open(encoding="utf-8-sig") as f:
@@ -153,6 +160,9 @@ def snapshot(tracker, deck, choice_id):
         return None, "未提供起始牌表"
     if tracker._hero_class_of(local) != deck.hero_class:
         return None, "职业与牌表不符"
+    reason = deck_limitation(deck, req["type"])
+    if reason:
+        return None, reason
     first = tracker.entities[tracker.players[local]].tag("FIRST_PLAYER")
     other_first = tracker.entities[tracker.players[3 - local]].tag("FIRST_PLAYER")
     if other_first in ("0", "1"):
@@ -443,6 +453,7 @@ def review(path, number, code="", answers=(), *, deck_context=False):
 
 def check_requests(requests, models):
     first = None
+    submitted = None
     for raw in requests:
         req = json.loads(raw)
         kind = req.get("type")
@@ -450,6 +461,14 @@ def check_requests(requests, models):
         if (kind not in ("advise", "mulligan", "choose") or not isinstance(code, str)
                 or not code.strip() or code.startswith("@") or req.get("matchId", 0) != 0):
             raise ValueError("需要独立的赛后请求和本人牌码原文")
+        if submitted is None:
+            submitted = code
+            deck = submitted_deck(code)
+        if submitted != code:
+            raise ValueError("同一局的本人牌码不一致")
+        reason = deck_limitation(deck, kind)
+        if reason:
+            raise ValueError(reason)
         marker = req.get("hasCoin" if kind == "mulligan" else "weWentFirst")
         if type(marker) is not bool:
             raise ValueError("赛后请求缺少明确的先后手")
