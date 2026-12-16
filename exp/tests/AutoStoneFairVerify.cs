@@ -38,6 +38,7 @@ internal static partial class TurnValueExperiment
         FairSuspendedRewindBurn();
         FairAzshara();
         FairBoardReturns();
+        FairEndTurnIds();
         FairRewind();
         VerifyRewindBurn(() => FairFixture(CardClass.DEMONHUNTER, seed: 1));
         VerifyAutonomousBurn();
@@ -836,6 +837,39 @@ internal static partial class TurnValueExperiment
                 "Drawing a transformed return must remove its visible definition.");
         }
         Require(transferred && retained, "Typhoon must test both owners.");
+    }
+
+    private static void FairEndTurnIds()
+    {
+        foreach (int owner in new[] { 1, 2 })
+        {
+            var game = FairFixture();
+            var visible = Add(game.Player1, "CS2_231", Zone.PLAY);
+            visible[GameTag.ATTACKABLE_BY_RUSH] = 1;
+            game.RushMinions.Add(visible.Id);
+            var trace = FairTrace(game);
+            var player = Seat(game, owner);
+            var echo = Add(game.Player2, "DAL_432", Zone.HAND);
+            echo[GameTag.GHOSTLY] = 1;
+            game.GhostlyCards.Add(echo.Id);
+            var returned = Entity.FromCard(player, Cards.FromId("CS2_182"), zone: player.DeckZone);
+            // 洗回牌库会重置突袭标记，原实体仍可在回合末清理队列里。
+            game.RushMinions.Add(returned.Id);
+            game.RushMinions.Add(returned.Id);
+            trace.BeforeDecision(game);
+            var view = SrbFair(game, 1, 37, trace.Ledger(1));
+            var root = view.FingerprintGame;
+            Require(root.RushMinions.SequenceEqual([visible.Id]), "Hidden Rush cleanup survived masking.");
+            int slot = root.Player2.HandZone[echo.ZonePosition].Id;
+            Require(slot != echo.Id, $"Echo fixture did not change hand slot {slot}.");
+            Require(root.GhostlyCards.SequenceEqual([slot]), "Echo cleanup lost its hand slot.");
+            var branch = view.ApplyLegal(BotAction.From(EndTurnTask.Any(game.Player1))).FingerprintGame;
+            Require(branch.IdEntityDic[visible.Id][GameTag.ATTACKABLE_BY_RUSH] == 0 &&
+                !branch.Player2.HandZone.Any(c => c.Id == slot), "Turn end missed public Rush or Echo expiry.");
+            Require(root.IdEntityDic[visible.Id][GameTag.ATTACKABLE_BY_RUSH] == 1 &&
+                game.RushMinions.Count == 3 && game.GhostlyCards.Single() == echo.Id,
+                "Turn end mutated the fair root or the source game.");
+        }
     }
 
     private static void FairDeckChanges()

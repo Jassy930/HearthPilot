@@ -2509,6 +2509,14 @@ public sealed class FairBotState
             slot.ZonePosition = old.ZonePosition;
             game.IdEntityDic[slot.Id] = slot;
         }
+        // 遮罩已清空突袭标记。回响仍须在回合末移除对应的匿名手牌。
+        if (game.RushMinions.Count != 0) game.RushMinions.RemoveAll(privateIds.Contains);
+        for (int i = game.GhostlyCards.Count - 1; i >= 0; i--)
+        {
+            int id = game.GhostlyCards[i];
+            if (ids.TryGetValue(id, out int mapped)) game.GhostlyCards[i] = mapped;
+            else if (privateIds.Contains(id)) game.GhostlyCards.RemoveAt(i);
+        }
         foreach (var choice in queuedChoices)
             choice.Choices = choice.Choices.Select(id => ids.TryGetValue(id, out int mapped) ? mapped : id).ToList();
         foreach (var frame in assembleFrames)
