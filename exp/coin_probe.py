@@ -4,6 +4,8 @@
 legal 是有币可打的根，按实选分为 played 和 not_played。after_play 是实际增费后下一根。
 stop 是打币即停，keep 是直接结束，spend 是打币后净耗费再结束。每个模型在相同候选中
 各取每类最高分。每根最多 12 个去重终点，缺线不补分，估值差不能解释为实战胜率变化。
+--audit 逐根核对实选下标。策略来自当前采集权重的公开前缀重算，原始 logits 未落盘。
+分布保留全部合法项，首选只在已访问动作中比较。并列下标全部列出。
 """
 
 import argparse
@@ -27,7 +29,7 @@ def gained_coin(event):
             and event["Delta6"][0] < 0)
 
 
-def route(candidate, after):
+def route(candidate, after, *, nonspend="other"):
     events = candidate["DeltaEvents"]
     if any(e["Turn"] > candidate["EotState"]["Turn"] for e in events):
         raise ValueError("Future sibling event")
@@ -46,7 +48,7 @@ def route(candidate, after):
         actions = actions[1:]
     if not actions:
         return "stop"
-    return "spend" if round(10 * sum(e["Delta6"][0] for e in actions)) > 0 else "other"
+    return "spend" if round(10 * sum(e["Delta6"][0] for e in actions)) > 0 else nonspend
 
 
 def errors(values):
@@ -73,13 +75,95 @@ def summarize(rows, names):
     return report
 
 
+@torch.inference_mode()
+def audit_decision(game, before, step, collector, device, bf16):
+    coin, group = before
+    prior_lines = {}
+    for candidate in group["Candidates"] if group else ():
+        if not candidate["IsTerminal"]:
+            kind = route(candidate, False, nonspend="no_net_spend")
+            prior_lines[kind] = max(prior_lines.get(kind, -np.inf), candidate["VLogit"])
+    actions = step["Actions"]
+    visited = decision_probe.search_scores(step) or {}
+    if not 0 <= step["ChosenIdx"] < len(actions):
+        raise ValueError("Invalid selected action after coin")
+
+    def top(values):
+        best = max((values[i] for i in visited), default=None)
+        return [i for i in visited if values[i] == best]
+
+    q_top = top(step.get("SearchQ"))
+    row = dict(seed=game["Seed"], primary_seat=game["Seat"], seat=step["Seat"], cursor=step["EventCursor"],
+               mana=[round(10 * x["State"]["Dense128"][76]) for x in (coin, step)],
+               before_logits=prior_lines, actions=actions, chosen=step["ChosenIdx"], visits=step.get("SearchVisits"),
+               q_logits=[step["SearchQ"][i] if i in visited else None for i in range(len(actions))],
+               q_top=q_top, max_q_logit=step["SearchQ"][q_top[0]] if q_top else None)
+    if not collector or len(actions) == 1 or not visited:
+        return row
+    net, vocab, decks = collector
+    batch = decision_probe.public_batch(game, [step], net.config, vocab, decks)
+    with torch.autocast(device, dtype=torch.bfloat16, enabled=bf16):
+        out = decision_probe.predict(net, decision_probe.model_inputs(batch, device))
+    z = out["policy_logits"]
+    # 与屏蔽手牌年龄的自更新训练一致，用同一次前向的根价值补全未访动作。
+    target = auto.completed_q_target(z, batch["act_mask"], torch.tensor([step["SearchQ"]]),
+                                     torch.tensor([step["SearchVisits"]]), out["value_logit"])
+    return dict(row, recomputed_prior=z[0].softmax(0).tolist(), prior_top=top(z[0].tolist()),
+                completed_q_target=target[0].tolist(), target_top=top(target[0].tolist()))
+
+
+def audit_report(rows):
+    groups = defaultdict(Counter)
+    transitions = {}
+    changes = defaultdict(list)
+    for row in rows:
+        def is_end(i):
+            return row["actions"][i]["ActionType"] == 5
+
+        chosen = row["chosen"]
+        forced = len(row["actions"]) == 1
+        counts = groups["forced" if forced else "chose_end" if is_end(chosen) else "chose_continue"]
+        counts.update(roots=1, ended=int(is_end(chosen)))
+        for kind in ("keep", "stop", "spend"):
+            counts["before_" + kind] += kind in row["before_logits"]
+        counts["before_continue"] += bool({"spend", "no_net_spend"} & row["before_logits"].keys())
+        if forced:
+            continue
+        q_top = row["q_top"]
+        counts.update(no_visits=int(not q_top), partial=int(None in row["q_logits"] and bool(q_top)),
+                      chosen_unvisited=int(row["q_logits"][chosen] is None), q_tied=int(len(q_top) > 1),
+                      chosen_outside_q_top=int(bool(q_top) and chosen not in q_top))
+        for label in ("prior", "target"):
+            top = row.get(label + "_top")
+            if top is None:
+                continue
+            transitions.setdefault(label, dict(to_end=0, from_end=0, same=0, other_action=0, roots=0, seeds=0))
+            counts[label + "_tied"] += len(top) > 1
+            if len(top) != 1 or len(q_top) != 1 or row["q_logits"][chosen] is None:
+                continue
+            pick, = top
+            delta = int(is_end(pick)) - int(is_end(chosen))
+            move = "to_end" if delta > 0 else "from_end" if delta < 0 else "same" if pick == chosen else "other_action"
+            transitions[label][move] += 1
+            changes[label].append((row["seed"], delta))
+    for label, pairs in changes.items():
+        seeds, clusters = np.unique([s for s, _ in pairs], return_inverse=True)
+        transitions[label].update(roots=len(pairs), seeds=len(seeds))
+        transitions[label]["end_rate_delta"] = paired_gain(np.array([d for _, d in pairs]), clusters)
+    return dict(by_choice=groups, changes_from_chosen=transitions, rows=rows)
+
+
 class CoinProbe:
-    def __init__(self, decks, models, device, bf16):
+    def __init__(self, decks, models, device, bf16, *, audit=False):
         self.aya = {name for name, deck in decks.items() if "JAIL_504" in deck.main}
-        self.models, self.device, self.bf16 = models, device, bf16
+        self.device, self.bf16 = device, bf16
         if any(not net.config.use_deck_context or not net.config.mask_hand_age for net, _, _ in models.values()):
             raise ValueError("Expected public deck context and masked hand age")
         decision_probe.prepare_public_models(models, device)
+        self.audit = [] if audit else None
+        self.collector = models.get("collector")
+        # 单份权重只重算打币后的决策，不重复给回合末打分。
+        self.models = {} if audit and "reference" not in models else models
         self.games = Counter(ordinary=0, excluded_aya=0, forced_aya=0, both_aya=0)
         self.coverage = defaultdict(Counter)
         self.pairs = defaultdict(list)
@@ -106,10 +190,10 @@ class CoinProbe:
                 if cursor in siblings:
                     raise ValueError("Duplicate sibling cursor")
                 siblings[cursor] = group
-        after = False
+        before = None
         for step in game["Steps"]:
             if step["Seat"] != seat or step["Turn"] != 2:
-                after = False
+                before = None
                 continue
             cursor = step["EventCursor"]
             group = siblings.pop(cursor, None)
@@ -118,9 +202,11 @@ class CoinProbe:
             coin = {i for i, a in enumerate(step["Actions"])
                     if a["ActionType"] == 0 and a.get("SourceCardId") == "GAME_005"}
             played = step["ChosenIdx"] in coin
-            if coin or after:
-                self.root(game, step, group, coin, played, after)
-            after = played and gained_coin(game[f"EventsSeat{seat}"][cursor])
+            if coin or before:
+                self.root(game, step, group, coin, played, before is not None)
+            if before and self.audit is not None:
+                self.audit.append(audit_decision(game, before, step, self.collector, self.device, self.bf16))
+            before = (step, group) if played and gained_coin(game[f"EventsSeat{seat}"][cursor]) else None
         if siblings:
             raise ValueError("Unmatched T2 sibling cursor")
 
@@ -182,20 +268,26 @@ class CoinProbe:
                 result[name]["coverage"][f"missing_stop_vs_{alt}_rate"] = (counts["roots"] - len(rows)) / counts["roots"]
                 if rows:
                     result[name]["stop_minus_" + alt] = summarize(rows, ("recorded", *self.models))
-        return dict(games=self.games, consistency={key: errors(d) for key, d in self.diffs.items()}, roots=result)
+        report = dict(games=self.games, consistency={key: errors(d) for key, d in self.diffs.items()}, roots=result)
+        if self.audit is not None:
+            report["audit"] = audit_report(self.audit)
+            if self.collector:
+                report["audit"]["policy"] = dict(source="采集权重按公开前缀重算，轨迹未保存原始策略分数", bf16=self.bf16)
+        return report
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--offline-dirs", nargs="+", type=Path, required=True)
     parser.add_argument("--validation-only", action="store_true", help="仅取排表中种子能被 10 整除的双座记录")
-    parser.add_argument("--collector", type=Path, help="生成旁支的检查点，不填两份权重时只统计原记录")
+    parser.add_argument("--audit", action="store_true", help="逐根核对打币后的选择，可单给 --collector 重算策略")
+    parser.add_argument("--collector", type=Path, help="生成旁支的采集权重，不填时只统计原记录")
     parser.add_argument("--reference", type=Path, help="只给相同候选重新估值的参照检查点")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
     parser.add_argument("--bf16", action="store_true")
     args = parser.parse_args()
-    if bool(args.collector) != bool(args.reference):
-        parser.error("Supply both --collector and --reference or neither")
+    if (args.reference and not args.collector) or (args.collector and not (args.reference or args.audit)):
+        parser.error("Use --collector with --reference or --audit")
     decks, plans, seeds = {}, {}, set()
     for path in args.offline_dirs:
         if args.collector:
@@ -205,8 +297,8 @@ def main():
             raise ValueError("Repeated seeds")
         seeds.update(plan)
         plans[path] = plan
-    specs = [f"collector={args.collector}", f"reference={args.reference}"] if args.collector else []
-    probe = CoinProbe(decks, decision_probe.load_models(specs, decks), args.device, args.bf16)
+    specs = [f"{name}={file}" for name, file in (("collector", args.collector), ("reference", args.reference)) if file]
+    probe = CoinProbe(decks, decision_probe.load_models(specs, decks), args.device, args.bf16, audit=args.audit)
     for path, plan in plans.items():
         selected = {s for s in plan if not args.validation_only or s % 10 == 0}
         for game in decision_probe.read_selected(path, plan, selected):
