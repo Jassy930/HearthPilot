@@ -11,6 +11,7 @@ internal static partial class TurnValueExperiment
     public static int AutoStoneFairVerify()
     {
         FairMulligan();
+        FairRepeatedChoices();
         FairRitualCounters();
         FairStartOfGame();
         FairTurnStartGear();
@@ -54,6 +55,58 @@ internal static partial class TurnValueExperiment
         GumbelBranchVerify();
         Console.WriteLine("PASS AutoStone fair view: mulligan, hidden deck, opponent plays and branch history");
         return 0;
+    }
+
+    private static void FairRepeatedChoices()
+    {
+        var deck = Enumerable.Range(0, 30).Select(i => i % 2 == 0 ? "CS2_182" : "CS2_029").ToArray();
+        foreach (int seat in new[] { 1, 2 })
+        {
+            var game = FairFixture(own: deck);
+            var trace = FairTrace(game);
+            if (seat == 2) FairMove(game, trace, t => t is EndTurnTask);
+            var key = Add(game.CurrentPlayer, "JAIL_319", Zone.HAND);
+            trace.BeforeDecision(game);
+            FairMove(game, trace, t => t.Source == key);
+            bool Refresh(PlayerTask t) => t is ChooseTask c && game.IdEntityDic[c.Choices.Single()].Card.Id == "JAIL_319t";
+            trace = trace.ForkReplay();
+            for (int n = 0; n <= 2; n++)
+            {
+                var before = game.Random.CaptureState();
+                var log = trace.Log(seat).All();
+                var other = trace.ForkReplay();
+                var answer = new AutoEvent(game.Turn, 19, AutoChoose + 1, true, "", "", 0, new float[6]);
+                other.Log(seat).SeedHistory(log.Append(answer with { Turn = game.Turn - 1 })
+                    .Concat(Enumerable.Repeat(answer with { IsOwn = false }, 257)), game.Turn);
+                var clean = trace.ForkReplay();
+                clean.Log(seat).SeedHistory([], game.Turn);
+                var template = GumbelTemplate(game, seat, trace);
+                var move = BotAction.From(Legal(game, trace.Steps.Count).Single(Refresh));
+                foreach (int seed in new[] { 1091239010, -37 })
+                {
+                    var original = GumbelTemplate(game, seat, clean).Instantiate(seed).FingerprintGame;
+                    if (n != 0) original.SetRandomSeed(((long)n << 32) | unchecked((uint)seed));
+                    var expected = original.Random.CaptureState();
+                    var root = template.Instantiate(seed);
+                    var view = root.FingerprintGame;
+                    Require(view.Random.CaptureState().Equals(expected) &&
+                        view.CurrentPlayer.DeckZone.Select(c => (c.Id, c.Card.Id))
+                            .SequenceEqual(original.CurrentPlayer.DeckZone.Select(c => (c.Id, c.Card.Id))),
+                        $"Choice {n} in seat {seat} changed the deck or used the wrong effect stream.");
+                    var first = root.Apply(move).FingerprintGame.Random.CaptureState();
+                    Require(root.Apply(move).FingerprintGame.Random.CaptureState().Equals(first) &&
+                        view.Random.CaptureState().Equals(expected) && template.Instantiate(seed).FingerprintGame.Random.CaptureState().Equals(expected) &&
+                        GumbelTemplate(game, seat, other).Instantiate(seed).FingerprintGame.Random.CaptureState().Equals(expected),
+                        "A sibling, history window or private answer changed a repeated search.");
+                }
+                Require(game.Random.CaptureState().Equals(before), "Choice search consumed live randomness.");
+                FairMove(game, trace, n < 2 ? Refresh : t => t is ChooseTask && !Refresh(t));
+            }
+            var ordinary = GumbelTemplate(game, seat, trace).Instantiate(37).FingerprintGame;
+            var rng = game.Random.Clone();
+            rng.SetSeed(37);
+            Require(ordinary.Random.CaptureState().Equals(rng.CaptureState()), "Choice seed leaked into ordinary play.");
+        }
     }
 
     private static void FairRitualCounters()

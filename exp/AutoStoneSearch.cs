@@ -230,11 +230,17 @@ internal static partial class TurnValueExperiment
     private static int Salt(int seed, int actor, int turn, int world) => Salt(Salt(seed, actor, turn), 0, world);
 
     private static FairBotState.FairWorldTemplate GumbelTemplate(Game game, int actor, AutoMatchTrace trace,
-        IReadOnlyDictionary<string, int> ownDeck = null) =>
-        FairBotState.CreateTemplate(game, actor, DeckStyle.Control, new FairOptions {
+        IReadOnlyDictionary<string, int> ownDeck = null)
+    {
+        var template = FairBotState.CreateTemplate(game, actor, DeckStyle.Control, new FairOptions {
             TrackOwnDeck = true, Observations = trace.Ledger(actor), RemoveOpponentSecrets = true,
             MaterializeOwnDeckTriggers = true, ExplicitOwnDeck = ownDeck, ShowOwnCarriedCards = true, ShowPublicCaptures = true
         });
+        if (game.Step == Step.BEGIN_MULLIGAN || Seat(game, actor).Choice == null) return template;
+        // 同回合连续选择不能反复预演同一次掷骰。步号还包含对手私选和公开爆牌。
+        int answered = trace.Log(actor).All().Count(e => e.IsOwn && e.Turn == game.Turn && e.EventType == AutoChoose + 1);
+        return answered == 0 ? template : template.AfterChoices(answered);
+    }
 
     private sealed class AutoQAggregation
     {

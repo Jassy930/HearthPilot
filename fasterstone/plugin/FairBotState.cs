@@ -1271,6 +1271,15 @@ public sealed class FairBotState
             using var timing = SearchPhaseTiming.Measure(SearchPhaseTiming.Phase.Instantiate);
             return instantiate(artificialSeed);
         }
+#if ENGINE_SOURCE
+        // 先按原种子完成牌库和代理绑定。同一决策的各候选仍共享同一条效果随机序列。
+        internal FairWorldTemplate AfterChoices(int answered) => new(seed =>
+        {
+            var root = instantiate(seed);
+            root.game.SetRandomSeed(((long)answered << 32) | unchecked((uint)seed));
+            return root;
+        });
+#endif
     }
 
     internal static FairWorldTemplate CreateTemplate(EngineGame source, int owner, DeckStyle style, FairOptions options)
