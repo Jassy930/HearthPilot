@@ -14,6 +14,7 @@ import torch
 from decision_probe import add_holdout_options, model_inputs, predict, public_batch, run, search_scores
 from eval_opponent import paired_gain
 from multideck import add_history
+from probe_columns import MetricColumn
 import train_autostone as auto
 
 
@@ -70,6 +71,19 @@ def value_metrics(outcomes, logits):
                 ece=float(np.abs(np.bincount(bins, weights=p - outcomes)).sum() / len(p)))
 
 
+def actor_strata(actors, pool):
+    # 只在实际出现的牌组上拆分名称，避免为每行保存和排序最长流派名宽度的字符串。
+    decks = {name: i for i, name in enumerate(dict.fromkeys(actors))}
+    ids = np.fromiter(map(decks.__getitem__, actors), dtype=np.intp, count=len(actors))
+    for field, items in (("class", [pool[a].hero_class for a in decks]),
+                         ("archetype", [a.rsplit(" #", 1)[0] for a in decks])):
+        labels, codes = np.unique(items, return_inverse=True)
+        rows = codes[ids]
+        for i, label in enumerate(labels):
+            if label != "unclassified":
+                yield f"{field}_{label}", rows == i
+
+
 @torch.enable_grad()
 def parameter_counts(model, batch):
     # 只计连接到公开策略或价值的整张参数表，冻结的语义表属于 buffer。
@@ -92,11 +106,11 @@ class DistillProbe:
         self.device = device
         self.pool = pool
         self.actors = []
-        self.values = defaultdict(list)
+        self.values = defaultdict(MetricColumn)
         self.params = {}
         self.seeds = set()
         self.games = 0
-        self.rows = defaultdict(list)
+        self.rows = defaultdict(MetricColumn)
         self.single_win = None
         if single_win_pair:
             from decision_probe_single_win import SingleWinPair
@@ -176,7 +190,7 @@ class DistillProbe:
     def report(self):
         if not self.rows:
             raise ValueError("No visited multi-action policy targets")
-        data = {k: torch.cat(v).numpy() for k, v in self.rows.items()}
+        data = {k: v.numpy() for k, v in self.rows.items()}
         n, kind = data["actions"], data["kind"]
         _, cluster = np.unique(data["seed"], return_inverse=True)
         strata = {f"kind_{k}": kind == k for k in np.unique(kind)}
@@ -185,11 +199,8 @@ class DistillProbe:
         strata.update(deck_0_5=remaining <= 5, deck_6_15=(remaining > 5) & (remaining <= 15),
                       deck_16_plus=remaining > 15)
         if self.pool is not None:
-            values = {k: torch.cat(v).numpy() for k, v in self.values.items()}
-            for field, items in (("class", [self.pool[a].hero_class for a in self.actors]),
-                                 ("archetype", [a.rsplit(" #", 1)[0] for a in self.actors])):
-                codes = np.asarray(items)
-                strata.update({f"{field}_{s}": codes == s for s in np.unique(codes) if s != "unclassified"})
+            values = {k: v.numpy() for k, v in self.values.items()}
+            strata.update(actor_strata(self.actors, self.pool))
         results = {}
         for name in self.models:
             kl = data[name, "kl"]

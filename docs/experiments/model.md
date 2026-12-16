@@ -2693,3 +2693,30 @@ python exp/train_autostone.py exit "${fit[@]}" --init "$r12a" --lr 3e-6 --update
 基于 `8115795`。A′ 的 `exit-log.jsonl` 每轮末验后与蒸馏共用同一统计。`params` 是学生全部参数，含冻结参数，不含固定语义缓冲、教师或优化器。与同一成品的 FP32 `distill_probe.py` 报告 `validation.models.<名称>.parameters.total` 核对，再取同处 `active` 报告公开策略和价值实际连接的参数量。训练中不增加前向或梯度计算。
 
 仅 CUDA 记录 `peak_cuda_bytes`，取当前进程在 `--device` 上由 PyTorch 分配的张量峰值，包含同进程的参照和验证。每次独立运行用新进程。恢复后原日志行不补写，汇总按已记录行取最大值。单轮中断前如未写过日志，前一进程峰值未知。主线反馈 `7d94d44` 合入 `02bb2f8` 后在 dt 通过 46 项 CPU 定向检查，包括模拟非默认 CUDA 设备、扩词后的学生和不含成本字段的旧断点。未据此估计实卡峰值。
+
+### 2026-12-16 · 5 万和 10 万局的 FP32 普通验证
+
+`d4e4a92`、`da9db98` 只改离线汇总。每局用完即释放输入，逐列按原精度和顺序保留评分，职业与流派只拆解已出现的牌表名称。按第十一批开发集的 820 局、63,704 个策略目标和 88,739 个状态外推，普通验证 5,000 / 10,000 局约有 38.8 万 / 77.7 万个目标。集成版含 `top1_gap`，计入采集器共 7 个模型时，每个目标占 `36 + 7 × 112` 字节，每个状态另占 `12 + 7 × 4` 字节。原汇总拼接时两份列共约 649 / 1,298 MiB，改后有效列约 324 / 649 MiB。模型、索引、容器预留、排序和布尔掩码等另计。固定牌池下按种子聚类用分组求和，AUC 用排序及同分归约。以上为静态估算，进程峰值与耗时待实测。
+
+**验收。** 在同一台 dt 上先用第十一批已审普通验证、Top100、训练种子 42。沿用上文的 `dirs`、`index`、`r12a`、`runs`，`c`、`d1`、`flat`、`both` 分别指同预算的 C、D1 双项、D2 扁平、两者联合训练目录。四组均用 `public_counts`。`before`、`after` 为仅相差本次探针改动的集成源码目录，包含相同的计分字段。每版只解压一遍验证局，核对完整 JSON（含种子聚类区间）以及两种表。CSV 仅保留八位小数。
+
+```bash
+set -euo pipefail
+export OMP_NUM_THREADS=1
+check=$(mktemp -d "${runs:?}/probe-memory.XXXXXX")
+data=(--offline-dirs "${dirs[@]}" --data-index "$index" --collector "$r12a" --device cuda --all --mask-hand-age)
+if [[ -n ${held:-} ]]; then data+=(--holdout-seeds "$held" --defer-holdout); fi
+models=(--model "c=$c/final.pt" --model "d1=$d1/final.pt" --model "flat=$flat/final.pt" --model "both=$both/final.pt"
+        --reference d1 c --reference both d1 --reference flat both --reference c flat)
+for mode in before after; do
+    src=${!mode}
+    /usr/bin/time -f 'peak_kib=%M elapsed_s=%e' -o "$check/$mode.time" \
+        python "$src/exp/distill_probe.py" "${data[@]}" "${models[@]}" > "$check/$mode.json"
+    python "$src/exp/v4_table.py" "$check/$mode.json" > "$check/$mode.csv"
+    python "$src/exp/v4_table.py" "$check/$mode.json" --segments > "$check/$mode.segments.csv"
+done
+for suffix in json csv segments.csv; do cmp "$check/before.$suffix" "$check/after.$suffix"; done
+cat "$check/"*.time
+```
+
+四条配对差依次为 D1−C、联合−D1、D2−联合、C−D2。后两项换方向时区间取 `[−上界, −下界]`。四个区间不能拼成交互效应的区间。随机蒸馏的联合组使用 `--student multideck --token-init both --action-head flat --public-history public_counts --mask-hand-age`。后续用[已蒸馏的 V4-S 自采两轮](#已蒸馏的-v4-s-自采两轮)接续完整权重，保留教师训练史。无教师起点另用 `random_selfplay.py --v4-s`，两种词表不能混入同一份蒸馏探针。

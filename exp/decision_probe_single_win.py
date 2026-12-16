@@ -6,6 +6,7 @@ import numpy as np
 import torch
 
 from eval_opponent import paired_gain
+from probe_columns import MetricColumn
 
 
 def outcome_flags(game, steps):
@@ -26,7 +27,7 @@ class SingleWinPair:
         if len(set(pair)) != 2 or "collector" in pair or not set(pair) <= models.keys():
             raise ValueError("Expected two distinct student names in --single-win-pair")
         self.pair = pair
-        self.rows = defaultdict(list)
+        self.rows = defaultdict(MetricColumn)
 
     def add(self, game, steps, rows, mask, outputs):
         # 所有模型已前向完成。胜负、剩余回合、搜索访问与实选索引只用于离线分组和评分。
@@ -45,7 +46,7 @@ class SingleWinPair:
             if not torch.isfinite(logits[mask]).all() or not torch.isneginf(logits[~mask]).all():
                 raise ValueError(f"{name}: invalid legal logits or padding")
             order = logits.argsort(dim=-1, descending=True, stable=True)
-            self.rows[name, "best"].append(order[:, 0].clone())
+            self.rows[name, "best"].append(order[:, 0])
             self.rows[name, "collector_top1"].append(order[:, 0] == prior_best)
             self.rows[name, "recorded_top1"].append(order[:, 0] == chosen)
             self.rows[name, "recorded_top8"].append((order[:, :8] == chosen[:, None]).any(-1))
@@ -53,7 +54,7 @@ class SingleWinPair:
             self.rows[name, "recorded_nll"].append(-logits.log_softmax(-1)[pos])
 
     def report(self, common):
-        data = {k: torch.cat(v).numpy() for k, v in self.rows.items()}
+        data = {k: v.numpy() for k, v in self.rows.items()}
         base, candidate = self.pair
         single, cap, won = data["single"], data["cap"], data["won"]
         eligible = single & cap & won
