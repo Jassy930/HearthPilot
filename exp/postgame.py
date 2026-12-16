@@ -153,7 +153,15 @@ def snapshot(tracker, deck, choice_id):
         if Counter(c["cardId"] for c in offered) - Counter(tracker.own_deck_list):
             return None, "起手与牌表不符"
     for field in ("offered", "ownHand", "choiceOptions"):
-        if any(not tracker.entities[c["entityId"]].tag("COST") for c in req.get(field, ())):
+        for card in req.get(field, ()):
+            entity = tracker.entities[card["entityId"]]
+            if entity.tag("COST"):
+                continue
+            # 客户端有时省略开局发给后手的幸运币的零费标签。
+            if (field == "ownHand" and first == "0" and entity.card_id == "GAME_005"
+                    and entity.tag("CARDTYPE") == "SPELL" and entity.itag("CREATOR") == tracker.game_entity_id):
+                card["cost"] = 0
+                continue
             return None, "卡牌费用未知"
     if req["type"] == "mulligan":
         hand = [tracker.entities[c["entityId"]] for c in req["offered"]]
@@ -163,6 +171,7 @@ def snapshot(tracker, deck, choice_id):
                        for c, row in zip(hand, req["offered"]))
                 or (first in ("0", "1") and (first == "1") == req["hasCoin"])):
             return None, "换牌座位、手牌或先后手不符"
+        req["offered"].sort(key=lambda card: tracker.entities[card["entityId"]].itag("ZONE_POSITION"))
     else:
         if first not in ("0", "1"):
             return None, "先后手未知"

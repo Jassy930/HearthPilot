@@ -379,6 +379,44 @@ class PostgameTest(unittest.TestCase):
         self.log.write_text(fixture().replace("tag=COST value=2", ""))
         self.assertEqual(review(self.log, 1, code())[1][0]["skip"], "卡牌费用未知")
 
+    def test_opening_coin_can_have_implicit_zero_cost(self):
+        mark = "GameState.DebugPrintOptions() - id=16"
+        text = fixture().replace("FIRST_PLAYER value=1", "FIRST_PLAYER value=0").replace("TURN value=5", "TURN value=2")
+        prefix = "GameState.DebugPrintPower() - "
+        coin = "".join(prefix + tag + "\n" for tag in (
+            "FULL_ENTITY - Creating ID=84 CardID=GAME_005", "tag=CONTROLLER value=1", "tag=ZONE value=HAND",
+            "tag=ZONE_POSITION value=3", "tag=CARDTYPE value=SPELL", "tag=CREATOR value=1"))
+        for context in (False, True):
+            def run(source):
+                self.log.write_text(source)
+                return review(self.log, 1, code(), deck_context=context)[0]
+
+            free = run(text.replace(mark, coin + prefix + "tag=COST value=0\n" + mark))
+            self.assertEqual(json.loads(free[0])["ownHand"][-1]["cost"], 0)
+            taxed = run(text.replace(mark, coin + prefix + "tag=COST value=1\n" + mark))
+            self.assertEqual(json.loads(taxed[0])["ownHand"][-1]["cost"], 1)
+            implicit = text.replace(mark, coin + mark)
+            for card in ("GAME_005", "REV_COIN1"):
+                with self.subTest(context=context, card=card):
+                    self.assertEqual(run(implicit.replace("GAME_005", card)), free)
+            for field, other in (("CREATOR value=1", "CREATOR value=31"), ("FIRST_PLAYER value=0", "FIRST_PLAYER value=1"),
+                                 ("GAME_005", "CORE_EX1_391"), ("CARDTYPE value=SPELL", "CARDTYPE value=MINION")):
+                with self.subTest(context=context, field=field):
+                    self.assertEqual(run(implicit.replace(field, other)), [])
+
+    def test_mulligan_slots_follow_hand_positions(self):
+        text = choices()
+        a = "id=31 cardId=CORE_EX1_606 player=1"
+        b = "id=40 cardId=DINO_401 player=1"
+        swapped = text.replace(a, "SWAP").replace(b, a).replace("SWAP", b)
+        self.assertNotEqual(swapped, text)
+        for context in (False, True):
+            self.log.write_text(text)
+            before = review(self.log, 1, code(), deck_context=context)[0]
+            self.assertEqual([c["entityId"] for c in json.loads(before[0])["offered"]], [31, 32, 40])
+            self.log.write_text(swapped)
+            self.assertEqual(review(self.log, 1, code(), deck_context=context)[0], before)
+
     def test_no_default_turn_health_hero_power_cost_or_board_order(self):
         def board(eid, place):
             return "".join(f"GameState.DebugPrintPower() - {s}\n" for s in (
