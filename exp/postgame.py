@@ -328,8 +328,10 @@ def compare(tracker, req, played, reply):
     return dict(result, status="首选来源目标一致" if same else "首选来源目标分歧")
 
 
-def review(path, number, code="", answers=()):
+def review(path, number, code="", answers=(), *, deck_context=False):
     lines = closed_game(path, number)
+    if deck_context and not code:
+        raise ValueError("需要核实本人实际牌码和完整日志才能使用起始牌表与公开历史")
     deck = submitted_deck(code) if code else None
     tracker = PowerLogTracker("own", deck.main.elements() if deck else [], code)
     options = {}
@@ -350,6 +352,10 @@ def review(path, number, code="", answers=()):
                 req, reason = None, "缺少本次合法选项"
             row = dict(line=i, turn=tracker.event_turn, kind="option" if send else "choice")
             if req:
+                if deck_context:
+                    # 顾问在累计公开事件后再截窗。换牌估值与自博弈相同，起点为空历史。
+                    req.update(matchId=0, postgameDeckConfirmed=True, postgameHistoryComplete=True,
+                               historyEvents=[] if req["type"] == "mulligan" else tracker.history_events)
                 row["id"] = tracker.advisor_choice_id(req)
                 row["request"] = len(requests)
                 requests.append(json.dumps(req, separators=(",", ":")))
@@ -464,13 +470,14 @@ def main():
     parser.add_argument("log", type=Path)
     parser.add_argument("--game", required=True, type=int, help="从 1 起，按 CREATE_GAME 顺序")
     parser.add_argument("--deck", type=Path, help="含一副本人套牌代码的文本，省略时只核查日志")
+    parser.add_argument("--deck-context", action="store_true", help="已核实本人牌码且整局日志连续，保留完整可见前缀")
     parser.add_argument("--out", type=Path, help="新建私有目录，保存请求与单独的人类操作记录")
     parser.add_argument("--answers", type=Path, help="由 postgame_infer.py 生成的双模型结果")
     args = parser.parse_args()
     if bool(args.out) != bool(args.deck) or (args.answers and not args.out):
         parser.error("导出或复核需要同时指定 --deck 和 --out")
     code = read_code(args.deck) if args.deck else ""
-    requests, rows = review(args.log, args.game, code)
+    requests, rows = review(args.log, args.game, code, deck_context=args.deck_context)
     print(json.dumps(dict(sends=len(rows), requests=len(requests),
                           counts=Counter(row.get("skip", row["kind"]) for row in rows)), ensure_ascii=False))
     if not args.out:
@@ -487,7 +494,7 @@ def main():
         answers = load_answers(json.loads(args.answers.read_text(encoding="utf-8")), requests)
         order = list(answers)
         secrets.SystemRandom().shuffle(order)
-        verified, rows = review(args.log, args.game, code, [answers[m] for m in order])
+        verified, rows = review(args.log, args.game, code, [answers[m] for m in order], deck_context=args.deck_context)
         if verified != requests:
             raise ValueError("复盘时请求发生变化")
         with (args.out / "review.html").open("x", encoding="utf-8") as f:

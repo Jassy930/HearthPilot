@@ -194,6 +194,31 @@ class PostgameTest(unittest.TestCase):
         self.log.write_text(fixture().replace("ID=32 CardID=CORE_EX1_606", "ID=32 CardID=UNKNOWN"))
         self.assertEqual(review(self.log, 1, code())[0], [])
 
+    def test_confirmed_deck_preserves_the_full_visible_prefix_only(self):
+        power = "GameState.DebugPrintPower() - "
+        attack = power + "BLOCK_START BlockType=ATTACK Entity=20 EffectCardId= EffectIndex=-1 Target=21 SubOption=-1\n"
+        attack += power + "BLOCK_END\n"
+        marker = "GameState.DebugPrintOptions() - id=16"
+        log = choices().replace(marker, attack * 257 + marker)
+        self.log.write_text(log)
+        old = list(map(json.loads, review(self.log, 1, code())[0]))
+        self.assertEqual(len(old[1]["historyEvents"]), 256)
+        self.assertTrue(all("postgameDeckConfirmed" not in q and "postgameHistoryComplete" not in q for q in old))
+        full, _ = review(self.log, 1, code(), deck_context=True)
+        mull, ordinary, choice = map(json.loads, full)
+        self.assertEqual(mull["historyEvents"], [])
+        for req in (mull, ordinary, choice):
+            self.assertTrue(req["postgameDeckConfirmed"] and req["postgameHistoryComplete"])
+            self.assertEqual((req["matchId"], req["deckCode"]), (0, code()))
+        for req in (ordinary, choice):
+            self.assertEqual(len(req["historyEvents"]), 257)
+            self.assertEqual(req["historyEvents"][1:], old[1]["historyEvents"])
+        self.log.write_text(log.replace("FUTURE", "LATER").replace("ID=99 CardID=", "ID=99 CardID=HIDDEN")
+                            .replace("selectedOption=3", "selectedOption=2").replace("WON", "LOST"))
+        self.assertEqual(review(self.log, 1, code(), deck_context=True)[0], full)
+        with self.assertRaises(ValueError):
+            review(self.log, 1, deck_context=True)
+
     def test_private_hand_and_deck_cannot_change_enemy_progress(self):
         prefix = "GameState.DebugPrintPower() - "
         for zone in ("HAND", "DECK"):
@@ -381,6 +406,9 @@ class PostgameTest(unittest.TestCase):
                 "--out", str(self.log.parent / "first")]
         with patch("sys.argv", argv):
             main()
+        with patch("sys.argv", argv + ["--deck-context", "--answers", "not-read.json"]):
+            with self.assertRaisesRegex(ValueError, "待核对的请求"):
+                main()
         self.log.write_text(fixture().replace("selectedOption=3", "selectedOption=2"))
         with patch("sys.argv", argv + ["--answers", "not-read.json"]):
             with self.assertRaisesRegex(ValueError, "原始操作记录已改变"):
