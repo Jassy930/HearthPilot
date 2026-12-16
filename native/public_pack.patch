@@ -1,0 +1,365 @@
+diff --git a/exp/AutoStoneGpuClient.cs b/exp/AutoStoneGpuClient.cs
+index 86da2070a162a3f0b262941548e31e05e15030d0..e411344bbcf66c2dca92c05eae9251c1993cce32 100644
+--- a/exp/AutoStoneGpuClient.cs
++++ b/exp/AutoStoneGpuClient.cs
+@@ -33,4 +33,12 @@ internal static partial class TurnValueExperiment
+         internal AutoStoneGpuClient.StepRowKey Key;
+         internal long WireBytes;
++        internal volatile PackedRow Packed;
++    }
++
++    // 令牌只标识本客户端、本线程的一段有效字节，不让节点持有整个发送缓冲。
++    internal sealed class PackedRow(object page, int offset, int length)
++    {
++        internal readonly object Page = page;
++        internal readonly int Offset = offset, Length = length;
+     }
+
+@@ -57,4 +65,5 @@ internal static partial class TurnValueExperiment
+         private static readonly byte[] EmptyDeltas = new byte[MaxWireEvents * 24];
+         private ThreadLocal<StepCache> stepCaches;
++        private ThreadLocal<PublicPack> publicPacks;
+         private int disposed;
+
+@@ -114,15 +123,16 @@ internal static partial class TurnValueExperiment
+         }
+
+-        private byte[] Request(Action<BinaryWriter> encode)
++        private byte[] Request(Action<BinaryWriter> encode, PublicPack pack = null)
+         {
+             ObjectDisposedException.ThrowIf(disposed != 0, this);
+-            var frame = stepCaches?.Value.Frame ?? new MemoryStream();
+-            frame.SetLength(0);
+-            frame.Position = sizeof(uint);
++            int start = pack?.Begin() ?? 0;
++            var frame = pack?.Frame ?? stepCaches?.Value.Frame ?? new MemoryStream();
++            frame.SetLength(start);
++            frame.Position = start + sizeof(uint);
+             using (var writer = new BinaryWriter(frame, Encoding.UTF8, leaveOpen: true)) encode(writer);
+-            long length = frame.Length - sizeof(uint);
++            long length = frame.Length - start - sizeof(uint);
+             if (length > MaxFrame) throw new InvalidDataException("AutoStone GPU request exceeds the frame limit.");
+             var bytes = frame.GetBuffer();
+-            BinaryPrimitives.WriteUInt32BigEndian(bytes, (uint)length);
++            BinaryPrimitives.WriteUInt32BigEndian(bytes.AsSpan(start), (uint)length);
+             Span<byte> header = stackalloc byte[sizeof(uint)];
+             for (int attempt = 0; ; attempt++)
+@@ -131,5 +141,5 @@ internal static partial class TurnValueExperiment
+                 {
+                     var stream = (clients.Value ??= Connect()).GetStream();
+-                    stream.Write(bytes.AsSpan(0, (int)frame.Length));
++                    stream.Write(bytes.AsSpan(start, sizeof(uint) + (int)length));
+                     stream.ReadExactly(header);
+                     uint size = BinaryPrimitives.ReadUInt32BigEndian(header);
+@@ -192,4 +202,6 @@ internal static partial class TurnValueExperiment
+                 && history.ValueKind == JsonValueKind.String && history.ValueEquals("none"))
+                 stepCaches = new ThreadLocal<StepCache>(() => new StepCache(), trackAllValues: true);
++            if (publicHistory && Environment.GetEnvironmentVariable("AUTOSTONE_BENCH_PUBLIC_PACK") == "1")
++                publicPacks = new ThreadLocal<PublicPack>(() => new PublicPack(), trackAllValues: true);
+             return ids;
+
+@@ -421,4 +433,6 @@ internal static partial class TurnValueExperiment
+             if (stepCaches != null)
+                 return EvaluateCachedSteps(rows, ids, stepCaches.Value);
++            var pack = publicPacks?.Value;
++            int previous = 0, within = 0, copied = 0;
+             var payload = Request(w =>
+             {
+@@ -426,10 +440,23 @@ internal static partial class TurnValueExperiment
+                 w.Write(slot);
+                 w.Write((ushort)rows.Length);
++                int first = (int)(pack?.Frame.Position ?? 0);
+                 foreach (var row in rows)
+                 {
++                    if (pack != null && row.Packed is { } saved && ReferenceEquals(saved.Page, pack.Page))
++                    {
++                        // 只复制同一冻结节点的完整行。位置、批形与每行响应都不合并。
++                        w.Write(pack.Frame.GetBuffer(), saved.Offset, saved.Length);
++                        if (saved.Offset < first) previous++;
++                        else within++;
++                        copied += saved.Length;
++                        continue;
++                    }
++                    int offset = (int)(pack?.Frame.Position ?? 0);
+                     WriteState(w, row.State, row.Events, ids);
+                     WriteActions(w, row.Actions, ids);
++                    if (pack != null)
++                        row.Packed = new PackedRow(pack.Page, offset, (int)pack.Frame.Position - offset);
+                 }
+-            });
++            }, pack);
+             using var reader = ReadResponse(payload, 5, rows.Sum(row => 2L + row.Actions.Length));
+             if (reader.ReadInt32() != rows.Length)
+@@ -438,4 +465,11 @@ internal static partial class TurnValueExperiment
+             for (int i = 0; i < results.Length; i++)
+                 results[i] = (ReadLogit(reader), ReadLogits(reader, rows[i].Actions.Length));
++            if (pack != null)
++            {
++                pack.Rows += rows.Length;
++                pack.Previous += previous;
++                pack.Within += within;
++                pack.Bytes += copied;
++            }
+             return results;
+         }
+@@ -544,4 +578,24 @@ internal static partial class TurnValueExperiment
+         }
+
++        private sealed class PublicPack
++        {
++            private const int Limit = 1 << 20;
++            internal MemoryStream Frame = new();
++            internal object Page = new();
++            internal long Rows, Previous, Within, Bytes;
++
++            internal int Begin()
++            {
++                // 整帧追加，增长换数组时已写入的偏移仍然有效。只在两帧之间回卷。
++                if (Frame.Length >= Limit)
++                {
++                    Page = new object();
++                    if (Frame.Capacity > 2 * Limit) Frame = new MemoryStream();
++                    else Frame.SetLength(0);
++                }
++                return (int)Frame.Length;
++            }
++        }
++
+         private sealed class StepCache
+         {
+@@ -680,4 +734,11 @@ internal static partial class TurnValueExperiment
+             foreach (var client in clients.Values) client?.Dispose();
+             clients.Dispose();
++            if (publicPacks != null)
++            {
++                var packs = publicPacks.Values;
++                publicPacks.Dispose();
++                Console.Error.WriteLine($"AutoStone public pack slot={slot} rows={packs.Sum(p => p.Rows)} " +
++                    $"within={packs.Sum(p => p.Within)} previous={packs.Sum(p => p.Previous)} bytes={packs.Sum(p => p.Bytes)}");
++            }
+             if (stepCaches != null)
+             {
+diff --git a/native/compare_search.py b/native/compare_search.py
+index 195044c6f5ebd8edbb144d3ad9b3bd515569d5b1..c10d547b5268b0ae790f30a8b94fd9b488f7973b 100644
+--- a/native/compare_search.py
++++ b/native/compare_search.py
+@@ -1,3 +1,3 @@
+-"""用固定测试分数逐请求比较两版单路 Gumbel 采样，仅读取导出包的词表。"""
++"""用固定分数核对两端 deck_v2 全量请求和压缩轨迹，只读词表及预处理标记。"""
+ import argparse
+ from contextlib import ExitStack
+@@ -6,4 +6,5 @@ import json
+ import os
+ from pathlib import Path
++import re
+ import socket
+ import struct
+@@ -13,18 +14,33 @@ from tempfile import TemporaryDirectory
+ from zipfile import ZipFile
+
++import numpy as np
++
+ HERE = Path(__file__).resolve().parent
+ BUILD = HERE / "build"
+ sys.path.insert(0, str(HERE.parent / "exp"))
+ from autostone_gpu_server import FrameReader, REQUEST_HEADER, frame, read_frame
++from multideck import public_kind
+
+
+ def rows(payload):
+     op, slot, count = REQUEST_HEADER.unpack_from(payload)
+-    if slot or op not in (1, 2, 3) or (op == 1) != (count == 0):
+-        raise ValueError("只支持原版单槽策略和估值请求")
++    if slot or op not in (0x81, 0x82, 0x83) or (op == 0x81) != (count == 0):
++        raise ValueError("需要单槽牌组策略或估值请求")
+     reader = FrameReader(payload, REQUEST_HEADER.size)
+     for _ in range(count or 1):
++        n = reader.count(200)
++        if not n:
++            raise ValueError("缺少起始牌组")
++        starting = reader.array("<i4", n, 4)
++        counts = reader.array("<i4", 32)
+         row = reader.state(128, 44, 6)
+-        if op != 2:
++        row.update(starting=starting, event_counts=counts)
++        kind, own, side, step, turn = row["ev_meta"].T
++        if (any(row[k].view("u1").any() for k in ("ev_src", "ev_tgt", "ev_delta"))
++                or side.any() or step.any() or (own > 1).any() or (turn > 63).any()
++                or not public_kind(kind).all() or not public_kind(np.flatnonzero(counts) % 16).all()
++                or len(kind) != min(256, counts.sum()) or (np.bincount(kind + 16 * own, minlength=32) > counts).any()):
++            raise ValueError("公开历史遮挡或计数不符")
++        if op != 0x82:
+             reader.actions(row)
+         yield row
+@@ -35,10 +51,10 @@ def rows(payload):
+ def reply(payload, vocab):
+     if payload[0] == 0:
+-        if json.loads(payload[1:]) != {"op": "vocab", "slot": 0}:
++        if json.loads(payload[1:]) not in ({"op": "vocab", "slot": 0}, {"op": "vocab"}):
+             raise ValueError("未知控制请求")
+         return b"\0" + vocab
+     op, _, count = REQUEST_HEADER.unpack_from(payload)
+     answer = bytearray(b"\0")
+-    if op != 1:
++    if op != 0x81:
+         answer.extend(struct.pack("<i", count))
+     for row in rows(payload):
+@@ -46,5 +62,5 @@ def reply(payload, vocab):
+         value = dense[0] - dense[1] + (dense[4] - dense[5]) * 0.25
+         answer.extend(struct.pack("<f", value))
+-        if op != 2:
++        if op != 0x82:
+             # 让分数随合法动作改变，降低立即结束回合的倾向，以覆盖更深的搜索。
+             logits = [((13 * src + 3 * tgt + 5 * pos + choice + 7 * j) % 23 - 11) / 8 - 2 * (kind == 5)
+@@ -75,4 +91,8 @@ def compare(reference, candidate, policy, first, seeds):
+         name, = [p for p in package.namelist() if p.endswith("/extra/vocab.json")]
+         vocab = package.read(name)
++        meta = json.loads(vocab)
++        tags = package.read(name.removesuffix("vocab.json") + "preprocess").split()
++        if tags[1:2] != [b"deck_v2"] or meta.get("history_mode") != "public" or meta.get("use_deck_context") is not True:
++            raise ValueError("需要公开历史的 deck_v2 导出包")
+     checker = BUILD / "check_matchups_zstd"
+     with TemporaryDirectory(dir=BUILD) as tmp, ExitStack() as stack:
+@@ -91,11 +111,15 @@ def compare(reference, candidate, policy, first, seeds):
+             with path.open("wb") as output:
+                 pack = stack.enter_context(subprocess.Popen([checker, "--pack"], stdin=subprocess.PIPE, stdout=output))
+-            with pack.stdin:
++            log = Path(tmp) / f"{label}.log"
++            stack.callback(lambda: sys.stderr.write(log.read_text()))
++            with pack.stdin, log.open("w") as err:
+                 fd = pack.stdin.fileno()
+                 process = stack.enter_context(subprocess.Popen([
+                     executable, "autostone-rollout", "model=" + model, "opp_model=self", "search_mode=gumbel",
+                     "rollout_k=16", "lethal_k=64", "lethal_ms=0", "group_k=1", "workers=1",
++                    "mull_draws=4", "plan_reuse=0", "include_privileged=1",
+                     f"matchups={plan}", f"first={first}", f"seeds={seeds}", f"out=/dev/fd/{fd}"],
+-                    pass_fds=(fd,), env=dict(os.environ, AUTOSTONE_BENCH_CLIENT_CACHE="1")))
++                    pass_fds=(fd,), stderr=err, env=dict(os.environ, AUTOSTONE_BENCH_CLIENT_CACHE="1",
++                        AUTOSTONE_BENCH_PUBLIC_PACK="1" if label == "candidate" else "0")))
+             stack.callback(process.kill)
+             conn = stack.enter_context(listener.accept()[0])
+@@ -106,5 +130,5 @@ def compare(reference, candidate, policy, first, seeds):
+         sock_a, stream_a, path_a, process_a, pack_a = launch(reference, "reference")
+         sock_b, stream_b, path_b, process_b, pack_b = launch(candidate, "candidate")
+-        count = 0
++        count = policy_rows = policy_bytes = 0
+         while True:
+             left, right = read_frame(stream_a), read_frame(stream_b)
+@@ -114,4 +138,7 @@ def compare(reference, candidate, policy, first, seeds):
+                 break
+             response = frame(reply(left, vocab))
++            if left[0] == 0x83:
++                policy_rows += REQUEST_HEADER.unpack_from(left)[2]
++                policy_bytes += len(left) - REQUEST_HEADER.size
+             sock_a.sendall(response)
+             sock_b.sendall(response)
+@@ -120,8 +147,28 @@ def compare(reference, candidate, policy, first, seeds):
+             if process.wait(timeout=60) or pack.wait(timeout=60):
+                 raise RuntimeError(f"{path.name} 采样或压缩失败")
+-            subprocess.run([checker, plan, path], check=True)
++            subprocess.run([checker, plan, "--training", path], check=True)
+         if count < 2 or not cmp(path_a, path_b, shallow=False):
+             raise ValueError("缺少推理请求或完整轨迹字节不同")
+-        print(f"{count} 次请求和 {2 * int(seeds)} 局轨迹逐字节一致")
++        prefix = "AutoStone public pack "
++        logs = {}
++        for label in ("reference", "candidate"):
++            lines = (Path(tmp) / f"{label}.log").read_text().splitlines()
++            if "AutoStone opponent hand age: masked" not in lines or any(s.startswith("GUMBEL_REJECT ") for s in lines):
++                raise ValueError(f"{label} 未确认手牌年龄遮挡或出现模拟拒绝")
++            logs[label] = [s for s in lines if s.startswith(prefix)]
++        if logs["reference"]:
++            raise ValueError("基线误开复用")
++        lines = logs["candidate"]
++        if len(lines) != 1:
++            raise ValueError(f"需要一条候选复用统计，收到 {lines}")
++        line = lines[0]
++        match = re.fullmatch(prefix + r"slot=0 rows=(\d+) within=(\d+) previous=(\d+) bytes=(\d+)", line)
++        if not match:
++            raise ValueError(line)
++        sent, within, previous, copied = map(int, match.groups())
++        if sent != policy_rows or not 0 < within + previous < sent or not 0 < copied < policy_bytes:
++            raise ValueError(f"未发生复用或计数不符 {line} / {policy_rows} 行 {policy_bytes} 字节")
++        print(f"PUBLIC_PACK_OK {count} 次请求和 {2 * int(seeds)} 局轨迹逐字节一致，"
++              f"分支策略 {sent} 行，批内 {within}，前批 {previous}，复制 {copied}/{policy_bytes} 字节")
+
+
+diff --git a/tests/r11-speed-client/ClientWireTest.cs b/tests/r11-speed-client/ClientWireTest.cs
+index ee073ac50989f80246b71bbb7c7980f8821cc819..58ffda3720c7b410b07b23e1e97470f8bd5b1710 100644
+--- a/tests/r11-speed-client/ClientWireTest.cs
++++ b/tests/r11-speed-client/ClientWireTest.cs
+@@ -218,4 +218,5 @@ internal static class ClientWireTest
+                 "Step cache mixed starting decks or public counts.");
+         }
++        Environment.SetEnvironmentVariable("AUTOSTONE_BENCH_PUBLIC_PACK", "0");
+         using (var server = new WireServer(true, "public", deckContext: true, publicHistory: "recent"))
+         using (var client = Client(server))
+@@ -255,4 +256,54 @@ internal static class ClientWireTest
+                 bytes[16..26].SequenceEqual(new byte[] { 1, 1, 0, 0, 2, 2, 0, 0, 0, 2 }),
+                 "Public wire must only convey event type, owner and turn.");
++
++            Environment.SetEnvironmentVariable("AUTOSTONE_BENCH_PUBLIC_PACK", "1");
++            using var packedServer = new WireServer(true, "public", deckContext: true, publicHistory: "recent");
++            using var packed = Client(packedServer);
++            server.NumberRows = packedServer.NumberRows = true;
++            void Compare(params PolicyInput[] batch)
++            {
++                int requests = packedServer.Batches.Count;
++                var expected = client.EvaluateInputs(batch);
++                var actual = packed.EvaluateInputs(batch);
++                var left = server.Batches.Last();
++                var right = packedServer.Batches.Last();
++                Check(packedServer.Batches.Count == requests + 1 && left.Length == batch.Length &&
++                    right.Length == batch.Length, "Changed public request count or batch size.");
++                for (int i = 0; i < batch.Length; i++)
++                    Check(left[i].WithoutEvents.SequenceEqual(right[i].WithoutEvents) &&
++                        left[i].History.SequenceEqual(right[i].History) && expected[i].ValueLogit == actual[i].ValueLogit &&
++                        expected[i].PolicyLogits.SequenceEqual(actual[i].PolicyLogits), "Changed public row or response.");
++            }
++
++            var node = new PolicyInput(states[0], History(), Actions(2));
++            var reverse = new PolicyInput(states[1], History(), Actions(2));
++            var wide = new PolicyInput(extended, History(), Actions(3));
++            var longer = new PolicyInput(PublicState(longPrefix.Prepend(a)), History(), Actions(3));
++            client.EvaluateInputs([node]);
++            Check(node.Packed == null, "Public packing is not opt-in.");
++            var deck = states[0] with { StartingCards = [1, 2, 0, 1] };
++            Compare(node, wide, reverse, longer, new PolicyInput(deck, History(), Actions(2)),
++                new PolicyInput(states[0], History(), Actions(4)), node);
++            var original = node.Packed;
++            Check(original is { Offset: 8 }, "Did not reuse the first public row in its batch.");
++            Compare(reverse, node, wide, node);
++            Check(ReferenceEquals(original, node.Packed), "Did not reuse a public row across batches.");
++            ExpectInvalid(() => packed.EvaluateInputs([node,
++                new PolicyInput(extended with { PublicEvents = new int[257] }, History(), Actions(3))]));
++            packedServer.RejectNext = true;
++            ExpectInvalid(() => packed.EvaluateInputs([node, node]));
++            Compare(node, node);
++            Compare(Enumerable.Repeat(wide, 110).ToArray());
++            Compare(node);
++            Check(!ReferenceEquals(original!.Page, node.Packed.Page), "Reused a row after overwriting its buffer.");
++
++            using var otherServer = new WireServer(true, "public", alternate: true,
++                deckContext: true, publicHistory: "public_counts");
++            using var other = Client(otherServer);
++            other.EvaluateInputs([node, node]);
++            Check(!packedServer.Batches.Last()[0].WithoutEvents.SequenceEqual(otherServer.Batches.Single()[0].WithoutEvents),
++                "Reused a packed public row from another vocabulary.");
++            Compare(node, reverse);
++            Environment.SetEnvironmentVariable("AUTOSTONE_BENCH_PUBLIC_PACK", null);
+         }
+         using (var server = new WireServer(true, "none", deckContext: true, publicHistory: "recent"))
+@@ -274,5 +325,5 @@ sealed class WireServer : IDisposable
+     public int Port => ((IPEndPoint)listener.LocalEndpoint).Port;
+     public ConcurrentQueue<Row[]> Batches { get; } = new();
+-    public volatile bool RejectNext;
++    public volatile bool RejectNext, NumberRows;
+
+     public WireServer(JsonNode? fixedWeights, JsonNode? mode, bool alternate = false, bool deckContext = false,
+@@ -345,5 +396,5 @@ sealed class WireServer : IDisposable
+                     writer.Write(RejectNext && i == rows.Length - 1 ? float.NaN : value);
+                     writer.Write(actions);
+-                    writer.Write((float)position);
++                    writer.Write((float)(NumberRows ? position + i : position));
+                 }
+                 if (request.Position != request.Length) throw new Exception("Trailing request bytes.");

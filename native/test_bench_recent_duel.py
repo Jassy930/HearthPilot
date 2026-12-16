@@ -1,0 +1,88 @@
+"""无模型检查并发复验的角色、活动轮差分和失败条件。"""
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+from zipfile import ZipFile
+
+from bench_recent_duel import client_counts, driver, fields, games, service_counts, snapshot
+
+
+class RecentDuel(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.run_dir = Path(temp.name).resolve()
+        self.manifest = self.run_dir / "duel-run.tsv"
+        self.manifest.write_text("candidate_port\t11\nbaseline_port\t12\n")
+
+    def test_driver(self):
+        original = Path(__file__).with_name("sample.sh").read_text()
+        script = driver(original)
+        subprocess.run(["bash", "-n"], input=script, text=True, check=True)
+        self.assertIn('policy_server="$BASELINE_SERVER" start_server "$baseline"', script)
+        self.assertEqual(script.count('if [[ $run == "$MEASURE" ]]'), 2)
+        self.assertEqual(script.count('"$PROBE" snapshot'), 3)
+        with self.assertRaises(ValueError):
+            driver(original.replace('start_server "$baseline"', "unknown"))
+
+    def test_identity(self):
+        info = {}
+        with self.manifest.open("a") as f:
+            for port, role in (("11", "candidate"), ("12", "baseline")):
+                data = dict(static_weights=True, mask_hand_age=True, history_mode="none")
+                public = role == "candidate"
+                if public:
+                    data.update(history_mode="public", use_deck_context=True, action_head="query", public_history="recent")
+                info[port] = data
+                path = self.run_dir / role
+                with ZipFile(path, "w") as z:
+                    z.writestr("f/extra/vocab.json", json.dumps(data))
+                    z.writestr("f/extra/preprocess", "3 deck_v2" if public else "3 none_v2")
+                print(role, path, file=f, sep="\t")
+        with patch("bench_recent_duel.control", side_effect=lambda port, op: info[port] if op == "vocab" else {}):
+            snapshot(self.run_dir, "warm")
+            info["11"] = info["12"]
+            with self.assertRaisesRegex(ValueError, "元数据"):
+                snapshot(self.run_dir, "warm")
+        self.manifest.write_text(self.manifest.read_text().replace("port\t12", "port\t11"))
+        with self.assertRaises(ValueError):
+            fields(self.run_dir)
+
+    def test_service(self):
+        log = self.run_dir / "server.log"
+        log.write_text("Recent graph enabled\nREADY 11\n" + "".join(
+            f"Deck prepared rows={n}\nRecent graph calls={k} captured=1 replayed={k-5}\n"
+            for n, k in [(11, 5), (13, 6), (48, 7)]))
+        stats = [dict(candidate=dict(rows=n, batches=b, ties=0, graphs=0, fallback=n))
+                 for n, b in [(11, 5), (16, 7), (51, 9)]]
+        rounds = service_counts(self.run_dir, "candidate", "B", stats)
+        self.assertEqual(rounds["primary"]["unprepared"], 3)
+        self.assertEqual(rounds["opponent"]["rows_per_batch"], 17.5)
+        self.assertEqual(rounds["opponent"]["calls"], 1)
+        with self.assertRaises(ValueError):
+            service_counts(self.run_dir, "candidate", "A", stats)
+        log.write_text(log.read_text().replace("calls=7", "calls=9"))
+        with self.assertRaises(ValueError):
+            service_counts(self.run_dir, "candidate", "B", stats)
+
+    def test_cache(self):
+        line = "AutoStone bench client cache slot=0 batches=2 rows=4 cache_hits=1 batch_hits=1 server_rows=2\n"
+        for i in range(2):
+            f = self.run_dir / f"primary-{i}.log"
+            f.write_text(json.dumps(dict(games=2, seconds=1+i)) + "\n" + line)
+        counts, elapsed = client_counts(self.run_dir, "primary", 2)
+        self.assertEqual((counts["server_rows"], elapsed), (4, 2))
+        for bad in (line + line, line.replace("rows=4", "rows=8")):
+            f.write_text('{"games":2,"seconds":1}\n' + bad)
+            with self.assertRaises(ValueError):
+                client_counts(self.run_dir, "primary", 2)
+
+    def test_only_times_removed(self):
+        def run(ms, turn):
+            return games(self.run_dir, lambda paths: [
+                dict(Seed=3, Seat=1, FirstSeat=2, AvgDecisionMs=ms, DecisionTimes=[dict(Turn=turn, Seat=1, Ms=ms)])])
+        self.assertEqual(run(1, 1), run(52, 1))
+        self.assertNotEqual(run(1, 1), run(1, 2))

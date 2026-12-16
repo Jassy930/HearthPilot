@@ -1,0 +1,269 @@
+"""独立目录运行固定搜索配对，在预热后和两轮间采集服务计数。"""
+import argparse
+from collections import Counter
+import csv
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import struct
+import subprocess
+import sys
+from zipfile import ZipFile
+
+from bench_recent_compare import counters
+
+
+PHASES = ("warm", "primary", "opponent")
+ROLES = ("candidate", "baseline")
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def fields(run):
+    with (run / "duel-run.tsv").open(newline="") as f:
+        pairs = list(csv.reader(f, dialect="excel-tab", strict=True))
+    info = dict(pairs)
+    require(len(info) == len(pairs) and info["candidate_port"] != info["baseline_port"], "角色清单或端口错误")
+    return info
+
+
+def control(port, command):
+    body = b"\0" + json.dumps({"op": command}, separators=(",", ":")).encode()
+    with socket.create_connection(("127.0.0.1", int(port)), timeout=20) as s, s.makefile("rb") as f:
+        s.sendall(struct.pack(">I", len(body)) + body)
+        size, = struct.unpack(">I", f.read(4))
+        answer = f.read(size)
+    require(len(answer) == size and answer[:1] == b"\0", "服务控制帧不完整")
+    return json.loads(answer[1:])
+
+
+def snapshot(run, phase):
+    require(phase in PHASES, "未知轮次")
+    info = fields(run)
+    data = {}
+    for role in ROLES:
+        port = info[role + "_port"]
+        if phase == "warm":
+            with ZipFile(info[role]) as z:
+                name, = [n for n in z.namelist() if n.endswith("/extra/vocab.json")]
+                meta = json.loads(z.read(name))
+                require(meta == control(port, "vocab"), f"{role} 词表或服务元数据不符")
+                mode = z.read(name.removesuffix("vocab.json") + "preprocess").split()[1]
+            public = role == "candidate"
+            require(meta["static_weights"] and meta["mask_hand_age"] and (
+                mode == b"deck_v2" and meta["history_mode"] == "public" and meta["use_deck_context"]
+                and meta["action_head"] == "query" and meta["public_history"] == "recent" if public else
+                mode == b"none_v2" and meta["history_mode"] == "none" and not meta.get("use_deck_context")
+            ), f"{role} 导出包模式不符")
+        data[role] = control(port, "stats")
+    with (run / f"{phase}.stats").open("x") as output:
+        json.dump(data, output)
+
+
+def driver(source):
+    # 只在独立副本固定对手的原服务。角色表另记该路径，不能把它算到候选服务名下。
+    def once(needle, replacement):
+        nonlocal source
+        require(source.count(needle) == 1, f"sample.sh 已变化，找不到唯一插入点 {needle}")
+        source = source.replace(needle, replacement)
+
+    start = 'start_server "$baseline" "$run/baseline.log"'
+    once(start, 'policy_server="$BASELINE_SERVER" ' + start)
+    field = '"policy_server=$policy_server"'
+    once(field, field + ' "baseline_policy_server=$BASELINE_SERVER"')
+    for phase in PHASES:
+        warm = phase == "warm"
+        prefix = '    paired_duel "$run/warm"' if warm else f"        sample {phase} "
+        line, = [s for s in source.splitlines(True) if s.startswith(prefix)]
+        hook = f'"$PY" "$PROBE" snapshot "$run" {phase}'
+        if not warm:
+            hook = '    if [[ $run == "$MEASURE" ]]; then ' + hook + '; fi'
+        once(line, line + "    " + hook + "\n")
+    return source
+
+
+def client_counts(run, phase, shards):
+    # 两轮都只有 R12a 无历史端会在 Dispose 时输出一行。
+    cache = Counter()
+    seconds = []
+    for i in range(shards):
+        lines = (run / f"{phase}-{i}.log").read_text().splitlines()
+        summary, = [json.loads(s) for s in lines if s.startswith('{"games":')]
+        seconds.append(summary["seconds"])
+        line, = [s for s in lines if s.startswith("AutoStone bench client cache")]
+        match = re.fullmatch(r"AutoStone bench client cache slot=0 batches=(\d+) rows=(\d+) "
+                             r"cache_hits=(\d+) batch_hits=(\d+) server_rows=(\d+)", line)
+        require(match, line)
+        batches, rows, hits, same, sent = map(int, match.groups())
+        require(rows >= batches > 0 and rows == hits + same + sent, "分片缓存行数不符")
+        cache.update(batches=batches, rows=rows, cache_hits=hits, batch_hits=same, server_rows=sent)
+    return cache, max(seconds)
+
+
+def service_counts(run, role, arm, stats):
+    log = (run / ("server.log" if role == "candidate" else "baseline.log")).read_text()
+    port, = re.findall(r"^READY (\d+)$", log, re.M)
+    require(port == fields(run)[role + "_port"], "服务端口不符")
+    prepared, recent = counters(log)
+    prep = role == "candidate" and arm != "C"
+    split = role == "candidate" and arm == "B"
+    require(len(prepared) == 3 * prep and len(recent) == 3 * split
+            and log.splitlines().count("Recent graph enabled") == int(split), f"{role} 服务快照缺失或选路错误")
+    rounds = {}
+    for i, phase in enumerate(PHASES[1:], 1):
+        before, after = stats[i-1][role], stats[i][role]
+        result = {k: after[k] - before[k] for k in ("rows", "batches", "ties", "fallback", "graphs")}
+        n, b = result["rows"], result["batches"]
+        require(0 < b <= n <= 256*b and min(result.values()) >= 0, f"{role} 统计异常")
+        result["rows_per_batch"] = n / b
+        if role == "candidate":
+            require(result["ties"] == result["graphs"] == 0 and result["fallback"] == n,
+                    "deck_v2 原尺寸路径不符")
+        if prep:
+            ready = prepared[i] - prepared[i-1]
+            require(0 <= ready <= n, "预处理计数异常")
+            result.update(prepared=ready, unprepared=n-ready)
+        if split:
+            calls, captures, replays = (x-y for x, y in zip(recent[i], recent[i-1]))
+            require(0 <= captures + replays <= calls <= min(ready, b) and min(captures, replays) >= 0
+                    and n <= 32*calls + 256*(b-calls)
+                    and (ready < n or n >= calls + 33*(b-calls)), "拆图计数异常")
+            result.update(calls=calls, captures=captures, replays=replays)
+        rounds[phase] = result
+    return rounds
+
+
+def games(run, records):
+    result = {}
+    for phase in PHASES[1:]:
+        for g in records(run.glob(f"{phase}-*.jsonl")):
+            key = phase, g["Seed"], g["Seat"], g["FirstSeat"]
+            require(key not in result and not g.get("ScheduledTurnMs") and not g.get("Error"), "重复、限时或错误局")
+            for k in ("AvgDecisionMs", "MaxDecisionMs", "AvgTurnMs", "MaxTurnMs"):
+                g.pop(k, None)
+            for event in g["DecisionTimes"]:
+                event.pop("Ms")
+            result[key] = g
+    return result
+
+
+def run(args):
+    sys.path.insert(0, str(Path("exp").resolve()))
+    from audit_search_logs import audit
+    from duel_report import duel_conditions, records
+
+    build, out = args.build.resolve(), args.out.resolve()
+    original, recent = (build / "policy_server").resolve(strict=True), args.recent.resolve(strict=True)
+    q, r = args.query.resolve(strict=True), args.baseline.resolve(strict=True)
+    require(not original.samefile(recent) and not q.samefile(r), "需要两套不同服务和两个不同模型")
+    require(args.seeds >= args.shards >= 1 and args.workers >= 1, "无效并发或种子数")
+    require(all(path.is_file() for path in args.training), "缺少训练排表")
+    check = build / "check_matchups_zstd"
+    if not check.exists():
+        check = build / "check_matchups"
+    pool = Path("native/hsguru-37.2.2-20261214.tsv").resolve(strict=True)
+    script = driver(Path("native/sample.sh").read_text())
+    out.mkdir()
+    previous, reference, plan = {}, None, None
+    table = []
+    for i, arm in enumerate(args.order, 1):
+        label = f"{i}-{arm}"
+        root = out / label
+        sample = root / "sample"
+        local = root / "native/build"
+        local.mkdir(parents=True)
+        server = recent if arm == "B" else original
+        for name, path in (("cpp", build / "cpp"), ("matchups", build / "matchups"),
+                           ("check_matchups", check), ("policy_server", server)):
+            (local / name).symlink_to(path.resolve(strict=True))
+        launch = root / "native/sample.sh"
+        launch.write_text(script)
+        prep = "0" if arm == "C" else "1"
+        env = os.environ | dict(BASELINE_SERVER=str(original), PROBE=str(Path(__file__).resolve()), PY=sys.executable,
+                                MEASURE=str(sample), TMPDIR=str(root), PYTHONDONTWRITEBYTECODE="1",
+                                HEARTHPILOT_DECK_PREP=prep, HEARTHPILOT_DECK_GRAPHS="0",
+                                OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
+        with (root / "sample.log").open("x") as f:
+            subprocess.run(["/usr/bin/time", "-f", "%e %U %S %M", "-o", root / "sample.time", "bash", launch,
+                            "--duel", q, r, sample, "100", str(args.first), str(args.seeds), str(args.shards),
+                            str(args.workers), pool], env=env, stdout=f, stderr=subprocess.STDOUT, check=True)
+        expected = dict(engine=str((build / "cpp/Experiment").resolve()), policy_server=str(server),
+                        baseline_policy_server=str(original), candidate=str(q), baseline=str(r),
+                        first=str(args.first), seeds=str(args.seeds), workers=str(args.workers), shards=str(args.shards),
+                        search_mode="gumbel", rollout_k="16", lethal_k="64", lethal_ms="0", mull_draws="4",
+                        plan_reuse="1", mulligan_only="0", HEARTHPILOT_DECK_PREP=prep, HEARTHPILOT_DECK_GRAPHS="0",
+                        AUTOSTONE_BENCH_CLIENT_CACHE="1", candidate_preparation="off" if arm == "C" else "flat_v1 recent",
+                        baseline_preparation="off" if arm == "C" else "unsupported")
+        require(expected.items() <= fields(sample).items() and "duel_turn_ms" not in duel_conditions(sample),
+                "实际运行条件不符")
+        current = (sample / "plan.json").read_bytes()
+        if plan is None:
+            plan = current
+        require(plan == current and not (sample / "population.json").exists(), "正式排表或公共牌池变化")
+        paired = ["--compare-run", previous[arm]] if arm in previous else []
+        with (sample / "report.json").open("x") as f:
+            subprocess.run([sys.executable, "-B", "exp/duel_report.py", sample / "plan.json",
+                            "--training", *args.training, *paired, "--turn-budget-ms", "500",
+                            "--primary", *sorted(sample.glob("primary-*.jsonl")),
+                            "--opponent", *sorted(sample.glob("opponent-*.jsonl"))], stdout=f, check=True)
+        report = json.loads((sample / "report.json").read_text())
+        clock = report["turn_budget"]
+        require(not report["errors"] and clock["mode"] == "posthoc" and report["total"]["games"] == 4*args.seeds
+                and all(not clock[role]["search_stops"] for role in ROLES), "非固定搜索或局数不符")
+        observed = games(sample, records)
+        if reference is None:
+            reference = observed
+        require(reference.keys() == observed.keys() and len(observed) == 4*args.seeds, "座位或先手变化")
+        changed = sum(reference[k] != g for k, g in observed.items())
+        stats = [json.loads((sample / f"{phase}.stats").read_text()) for phase in PHASES]
+        service = {role: service_counts(sample, role, arm, stats) for role in ROLES}
+        engine = 0
+        for phase in PHASES[1:]:
+            cache, elapsed = client_counts(sample, phase, args.shards)
+            require(cache["server_rows"] <= service["baseline"][phase]["rows"], "对手送服行数不符")
+            service["baseline"][phase]["client"] = cache
+            engine += elapsed
+        audit_log, warm = audit(sample), audit(sample / "warm")
+        wall, user, system, rss = map(float, (root / "sample.time").read_text().split())
+        result = dict(arm=label, engine_max_sum=engine, wall=wall, user=user, system=system, peak_kib=rss,
+                      changed_from_first=changed, total=report["total"], posthoc=clock["total"],
+                      candidate=clock["candidate"], baseline=clock["baseline"], service=service,
+                      audit=audit_log, warm_audit=warm)
+        (root / "summary.json").write_text(json.dumps(result, indent=2))
+        print(json.dumps(result), flush=True)
+        counts = Counter()
+        for phase in PHASES[1:]:
+            counts.update(service["candidate"][phase])
+        c = clock["candidate"]
+        table.append((label, round(engine, 3), round(c["avg_decision_ms"], 3),
+                      round(clock["baseline"]["avg_decision_ms"], 3), round(c["p95_ms"], 2), round(c["p99_ms"], 2),
+                      counts["rows"], counts["batches"], round(counts["rows"] / counts["batches"], 2),
+                      counts.get("unprepared", "-"), counts.get("calls", "-"), counts.get("replays", "-"),
+                      changed, audit_log["affected_games"]))
+        previous[arm] = sample
+    print("arm engine_s query_ms r12a_ms query_turn_p95_ms query_turn_p99_ms rows batches mean_rows "
+          "unprepared split_calls replays changed affected")
+    for row in table:
+        print(*row)
+    print("RECENT_DUEL_OK", args.order, args.shards, args.workers, 4*args.seeds, "games per arm")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "snapshot":
+        snapshot(Path(sys.argv[2]), sys.argv[3])
+    else:
+        parser = argparse.ArgumentParser(description=__doc__)
+        for name in ("build", "recent", "query", "baseline", "out"):
+            parser.add_argument(name, type=Path)
+        parser.add_argument("--training", nargs="+", type=Path, required=True)
+        parser.add_argument("--first", type=int, default=9410000)
+        parser.add_argument("--seeds", type=int, default=64)
+        parser.add_argument("--shards", type=int, default=8)
+        parser.add_argument("--workers", type=int, default=6)
+        parser.add_argument("--order", choices=("A", "B", "C", "AB", "ABBA", "ACCA"), default="ABBA")
+        run(parser.parse_args())
