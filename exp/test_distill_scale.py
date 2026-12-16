@@ -560,7 +560,11 @@ def test_cold_start_checks_raw_states_before_network_masking():
         row["State"]["Dense128"][88] = 0
 
 
-def test_cold_start_two_compressed_rounds_and_resume(tmp_path, monkeypatch, zstd):
+def test_cold_start_two_compressed_rounds_and_resume(tmp_path, monkeypatch, zstd, capsys):
+    from distill_probe import main as probe
+    from test_duel_external import deck
+
+    monkeypatch.setattr("deck_pool.decode_deck", deck)
     monkeypatch.setattr(random_selfplay, "public_vocab", lambda: VOCAB)
     monkeypatch.setattr(random_selfplay, "random_model", tiny)
     monkeypatch.setattr("multideck.load_decks", lambda *_: dict(DECKS, other=DECKS["mine"]))
@@ -596,7 +600,7 @@ def test_cold_start_two_compressed_rounds_and_resume(tmp_path, monkeypatch, zstd
     for first in (10, 20):
         plan, folder, out = tmp_path / "plan.json", tmp_path / f"round{first}", tmp_path / f"fit{first}"
         plan.write_text(json.dumps(dict(First=first, Pairs=[[0, 1]] * 2,
-                                        Decks=[dict(Label=k) for k in ("other", "mine")])))
+                                        Decks=[dict(Label=k, Code="abb") for k in ("other", "mine")])))
         raw, collector, index = folder / "rollout-0.jsonl", folder / "collector.pt", folder / "data.pt"
         start = ["--v4-s"] if first == 10 else ["--init", str(previous / "final.pt")]
         argv = ["cold", "--plan", str(plan), "--out", str(folder), "--worker", "Experiment", "--full-search",
@@ -646,6 +650,21 @@ def test_cold_start_two_compressed_rounds_and_resume(tmp_path, monkeypatch, zstd
         assert torch.equal(student.dense_mean, prior.dense_mean) and not student.dense_mean.count_nonzero()
         assert not torch.equal(student.pol_head2.weight, prior.pol_head2.weight)
         previous, old_collector, old_index = out, collector, index
+
+    # 两条路线复用第二轮同一采集器和索引。归一化必须来自上一轮，不能取第二轮训练统计。
+    shared = ["--offline-dirs", str(folder), "--data-index", str(index), "--mask-hand-age"]
+    exit_run = tmp_path / "exit"
+    with patch.object(sys, "argv", ["train", "exit", *shared, "--init", str(collector), "--device", "cpu",
+                                    "--no-omniscient-critic", "--update-epochs", "1", "--save-every", "1",
+                                    "--seed", "42", "--batch-games", "1", "--out", str(exit_run)]):
+        auto.main()
+    capsys.readouterr()
+    probe([*shared, "--all", "--collector", str(collector),
+           "--model", f"self={out / 'final.pt'}", "--trained-on", "self", str(index), "2",
+           "--model", f"exit={exit_run / 'final.pt'}", "--trained-on", "exit", str(index), "2"])
+    budgets = json.loads(capsys.readouterr().out)["validation"]["training_budgets"]
+    assert budgets["self"]["mode"] == "self" and budgets["exit"]["mode"] == "exit"
+    assert budgets["self"]["search_policy_steps"] == budgets["exit"]["search_policy_steps"] == 4
 
 
 def test_parallel_index_chunks_keep_physical_offsets_and_moments(tmp_path, zstd):

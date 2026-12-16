@@ -88,6 +88,19 @@ def test_four_arm_cli_checks_run_identity_and_preserves_old_report(tmp_path, mon
         args.extend(["--model", f"{name}={folder / 'final.pt'}"])
     main(args)
     old = json.loads(capsys.readouterr().out)
+    (tmp_path / "population.json").write_text(json.dumps({d["Label"]: d["Code"] for d in plan["Decks"]}))
+    scale = ["--mask-hand-age"]
+    for name in ARMS:
+        scale.extend(["--trained-on", name, str(index), "9"])
+    snapshot = tmp_path / "step-9.pt"
+    snapshot.write_bytes((folder / "resume.pt").read_bytes())
+    main([*args[:-1], f"{name}={snapshot}", *scale])
+    audited = json.loads(capsys.readouterr().out)
+    assert list(rows(audited)) == list(rows(old))
+    budgets = audited["validation"].pop("training_budgets")
+    assert audited == old and all(budgets[n]["search_policy_steps"] == 72 for n in ARMS)
+    with pytest.raises(ValueError, match="live recovery"):
+        main([*args[:-1], f"{name}={folder / 'resume.pt'}", *scale])
     flags = ["--d1-flat", *ARMS]
     main(args + flags)
     report = json.loads(capsys.readouterr().out)
@@ -110,6 +123,8 @@ def test_four_arm_cli_checks_run_identity_and_preserves_old_report(tmp_path, mon
     torch.save(dict(source=source, splits=splits, mean=torch.ones(128), std=torch.ones(128)), index)
     with pytest.raises(ValueError, match="training statistics"):
         main(args + flags)
+    with pytest.raises(ValueError, match="training statistics"):
+        main(args + scale)
     torch.save(dict(source=source, splits=splits, mean=torch.zeros(128), std=torch.ones(128)), index)
     # 联合组的断点与末步彼此匹配，仍须与其余三组核对。
     for change, count, error in ((dict(seed=43), 72, "seed"), (dict(from_v3=True), 72, "initialization"),
@@ -119,6 +134,8 @@ def test_four_arm_cli_checks_run_identity_and_preserves_old_report(tmp_path, mon
         auto.save_checkpoint(folder / "final.pt", student, VOCAB, step=9, epoch=1, **(common | change))
         with pytest.raises(ValueError, match=error):
             main(args + flags)
+        with pytest.raises(ValueError, match="target count" if error == "budget" else error):
+            main(args + scale)
     student.sem_emb[1].zero_()
     auto.save_checkpoint(folder / "resume.pt", student, VOCAB, settings=settings, history=history)
     auto.save_checkpoint(folder / "final.pt", student, VOCAB, step=9, epoch=1, **common)

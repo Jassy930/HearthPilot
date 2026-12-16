@@ -8,6 +8,20 @@ from pathlib import Path
 import torch
 
 
+def verify_final(path, saved, expected):
+    final = torch.load(path / "final.pt", weights_only=True, map_location="cpu", mmap=True)
+    model = {k: saved.get(k) for k in ("config", "vocab", "unknown_card_id_start")}
+    for key, value in (model | expected).items():
+        if final.get(key) != value:
+            raise ValueError(f"{path.name}: final.pt differs from resume.pt in {key}")
+    # 同架构、同一步数也可能误拿另一组的权重。
+    a, b = saved["state_dict"], final["state_dict"]
+    if a.keys() != b.keys() or any(a[k].dtype != b[k].dtype or not torch.equal(a[k], b[k]) for k in a):
+        raise ValueError(f"{path.name}: final.pt weights differ from resume.pt")
+    if expected.get("freeze_count_weights") and b["event_counts.weight"].count_nonzero():
+        raise ValueError(f"{path.name}: expected zero event count weights")
+
+
 def read_run(path, *, final_key=None):
     # 只取与训练进度原子保存的记录，权重与优化器保持文件映射，不构建模型。
     saved = torch.load(path / "resume.pt", weights_only=True, map_location="cpu", mmap=True)
@@ -16,20 +30,10 @@ def read_run(path, *, final_key=None):
         steps = math.ceil(history[0]["train_games"] / settings["batch_games"]) * settings["epochs"]
         if history[-1]["step"] != steps:
             raise ValueError(f"{path.name}: incomplete training budget")
-        final = torch.load(path / "final.pt", weights_only=True, map_location="cpu", mmap=True)
-        expected = {k: saved.get(k) for k in ("config", "vocab", "unknown_card_id_start")}
-        expected.update({k: settings.get(k) for k in ("student", "seed", "lr", "branch_lr_scale",
-                                                     "center_main_role", "freeze_count_weights", final_key)})
+        expected = {k: settings.get(k) for k in ("student", "seed", "lr", "branch_lr_scale",
+                                                 "center_main_role", "freeze_count_weights", final_key)}
         expected.update(step=steps, epoch=settings["epochs"])
-        for key, value in expected.items():
-            if final.get(key) != value:
-                raise ValueError(f"{path.name}: final.pt differs from resume.pt in {key}")
-        # 同架构、同一步数也可能误拿另一组的权重。
-        a, b = saved["state_dict"], final["state_dict"]
-        if a.keys() != b.keys() or any(a[k].dtype != b[k].dtype or not torch.equal(a[k], b[k]) for k in a):
-            raise ValueError(f"{path.name}: final.pt weights differ from resume.pt")
-        if settings.get("freeze_count_weights") and b["event_counts.weight"].count_nonzero():
-            raise ValueError(f"{path.name}: expected zero event count weights")
+        verify_final(path, saved, expected)
     return settings, history
 
 

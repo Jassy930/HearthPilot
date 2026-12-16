@@ -328,6 +328,8 @@ def main(argv=None):
     parser.add_argument("--single-win-pair", nargs=2, metavar=("BASE", "CANDIDATE"),
                         help="按总访问次数和该回合实胜分组，报告候选相对参照的改判和配对差")
     parser.add_argument("--model", action="append", required=True, help="NAME=CHECKPOINT，首个模型作配对差值基准")
+    parser.add_argument("--trained-on", nargs=3, action="append", metavar=("NAME", "INDEX", "STEP"),
+                        help="每个学生给出本轮训练索引和步数，按规模递增核对同一采集器、冻结统计与普通验证前缀")
     parser.add_argument("--reference", nargs=2, action="append", default=[], metavar=("MODEL", "BASE"),
                         help="指定该学生的配对 KL 参照，可用 collector。每个学生至多指定一次")
     parser.add_argument("--d1-flat", nargs=4, metavar=("C", "D1", "FLAT", "BOTH"),
@@ -335,14 +337,23 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.per_dir is not None and args.per_dir < 1:
         parser.error("Expected positive --per-dir")
+    if args.trained_on and any(Path(spec.partition("=")[2]).resolve().name == "resume.pt" for spec in args.model):
+        raise ValueError("Use a step-N.pt snapshot, not the live recovery point")
     args.model.insert(0, f"collector={args.collector}")
+    budgets = {}
 
     def probe(models, pool):
+        if args.trained_on:
+            from scale_audit import verify
+            budgets.update(verify(args, models))
         design = check_d1_flat(args, models) if args.d1_flat else None
         return DistillProbe(models, pool, mask_hand_age=args.mask_hand_age, device=args.device,
                             references=args.reference, single_win_pair=args.single_win_pair, d1_flat=design)
 
-    print(json.dumps(run(args, probe), allow_nan=False, indent=2))
+    report = run(args, probe)
+    if budgets:
+        report["validation"]["training_budgets"] = budgets
+    print(json.dumps(report, allow_nan=False, indent=2))
 
 
 if __name__ == "__main__":
