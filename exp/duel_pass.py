@@ -134,6 +134,8 @@ def flip_samples(reference, candidate, plan, before, after, initiative):
                 if failures is not None:
                     rejection = failures.get((prefix, row["Seed"], row["Seat"]), dict(worlds=0, actions=0))
                 game = dict(result=results[key][1], turns=row["Turns"], gumbel_rejection=rejection)
+                if "GumbelFallbacks" in row:
+                    game["gumbel_fallbacks"] = row["GumbelFallbacks"]
                 for role, actor in (("holder", case["holder_seat"]), ("other", 3 - case["holder_seat"])):
                     primary = actor == row["Seat"]
                     counts = dict(decisions=row["Steps" if primary else "OpponentSteps"],

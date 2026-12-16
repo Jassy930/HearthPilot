@@ -99,10 +99,10 @@ internal static partial class TurnValueExperiment
             GumbelSearchSnapshot run = null;
             policy.ObserveGumbel = search => run = search;
             var picked = policy.Choose(game, [enemy, own], recordPolicy: false);
-            Require(picked == enemy && run.Chosen == -1 && run.Visits.Sum() == 0 && run.AllRollouts.Count == 0,
+            Require(picked == enemy && policy.GumbelFallback && run.Chosen == -1 && run.Visits.Sum() == 0 && run.AllRollouts.Count == 0,
                 "A fully rejected duel search must fall back to the root policy.");
             picked = policy.Choose(game, [enemy, pass], recordPolicy: false);
-            Require(picked == pass && run.Chosen == 1 && run.Visits.SequenceEqual(new[] { 0, 32 }),
+            Require(picked == pass && !policy.GumbelFallback && run.Chosen == 1 && run.Visits.SequenceEqual(new[] { 0, 32 }),
                 "A partially rejected search discarded its scored action.");
             using var output = new StringWriter();
             trace.WriteGumbelFailures(output, 2, 0);

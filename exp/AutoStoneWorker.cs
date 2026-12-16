@@ -1775,6 +1775,7 @@ internal static partial class TurnValueExperiment
         public AutoStoneGpuClient MulliganModel { get; init; }
         public AutoMulliganTrial MulliganTrial { get; private set; }
         public bool StoppedForTime { get; private set; }
+        public bool GumbelFallback { get; private set; }
         private int timedTurn = -1;
         private long turnTicks;
         public int DecisionCount { get; private set; }
@@ -1786,6 +1787,7 @@ internal static partial class TurnValueExperiment
         {
             LastRerank = null;
             StoppedForTime = false;
+            GumbelFallback = false;
             var ctrl = legal[0].Controller;
             if (game.Step == Step.BEGIN_MULLIGAN)
             {
@@ -2800,7 +2802,7 @@ internal static partial class TurnValueExperiment
         AutoStoneSeatPolicy other, MetaPlaySettings settings, bool record, bool recordOther = false,
         AutoAutopsyTracker autopsy = null, Action<Game, List<PlayerTask>, PlayerTask> observeDecision = null,
         Func<Game, List<PlayerTask>, bool> stopBeforeDecision = null, Action<Game> observeAfterTask = null,
-        List<AutoDecisionTime> times = null)
+        List<AutoDecisionTime> times = null, List<int> gumbelFallbacks = null)
     {
         if (settings != null)
         {
@@ -2838,6 +2840,7 @@ internal static partial class TurnValueExperiment
             times?.Add(new AutoDecisionTime(ours ? seat : 3 - seat, live.Step == Step.BEGIN_MULLIGAN ? 0 : live.Turn,
                 1000.0 * (Stopwatch.GetTimestamp() - start) / Stopwatch.Frequency, legal.Count, legal.IndexOf(task),
                 policy.StoppedForTime));
+            if (policy.GumbelFallback) gumbelFallbacks?.Add(step);
             var missed = trace.BeforeEndTurn(live, legal, task);
             trace.BeforeTask(live, legal, task, capture);
             autopsy?.ObserveDecision(live, legal, task, missed);
@@ -2938,7 +2941,8 @@ internal static partial class TurnValueExperiment
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<AutoDecisionTime> DecisionTimes = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int ScheduledTurnMs = 0,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AutoMulliganTrial MulliganTrial = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? OpponentSteps = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? OpponentSteps = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<int> GumbelFallbacks = null);
 
     public static int AutoStoneDuel(string[] args) => AutoStoneDuelCore(args, mineHpProbe: false);
 
@@ -3017,6 +3021,9 @@ internal static partial class TurnValueExperiment
             var autopsy = turnOutput == null ? null : new AutoAutopsyTracker(seed, seat, primary.Label, opponent.Label,
                 trace, learner, lethalCap, defenseCap);
             List<AutoDecisionTime> times = opponentModel == null || mineHpProbe ? null : [];
+            // 与 DecisionTimes 共用含换牌的下标。空数组代表无回退，旧局缺字段时未知。
+            List<int> fallbacks = times != null && search.SearchMode == "gumbel" && search.RolloutK > 1 &&
+                !search.UseBeamEv ? [] : null;
             int? opponentSteps = null;
             AutoMulliganTrial opening = null;
             int winner = -1, turns = 0;
@@ -3028,7 +3035,8 @@ internal static partial class TurnValueExperiment
                     trace, group: 0, mullDraws, v63, truncOpp: truncOpp)
                     { DuelTurnMs = duelTurnMs, MulliganModel = trial == "opponent" ? opponentModel : null };
                 (winner, turns) = AutoPlayMatch(run, seed, seat, primary, opponent, trace, learner, adversary, settings,
-                    record: false, autopsy: autopsy, stopBeforeDecision: mineHpProbe ? CaptureProbe : null, times: times);
+                    record: false, autopsy: autopsy, stopBeforeDecision: mineHpProbe ? CaptureProbe : null, times: times,
+                    gumbelFallbacks: fallbacks);
                 if (times != null) opponentSteps = adversary.DecisionCount;
                 if (trial != null)
                     opening = (trial == "primary" ? learner : adversary).MulliganTrial
@@ -3049,7 +3057,8 @@ internal static partial class TurnValueExperiment
                 trace.TurnsSeat1, trace.TurnsSeat2, trace.MissedFreeDamageSeat1, trace.MissedFreeDamageSeat2, trace.FirstSeat);
             results[index] = result;
             if (!mineHpProbe) AutoWrite(output, result with
-                { DecisionTimes = times, OpponentSteps = opponentSteps, ScheduledTurnMs = duelTurnMs, MulliganTrial = opening });
+                { DecisionTimes = times, OpponentSteps = opponentSteps, ScheduledTurnMs = duelTurnMs, MulliganTrial = opening,
+                    GumbelFallbacks = fallbacks });
             if (winner >= 0 && autopsy != null)
                 foreach (var turnRecord in autopsy.OnGameFinished(winner, turns))
                     AutoWrite(turnOutput, turnRecord);

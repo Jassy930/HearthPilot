@@ -717,6 +717,40 @@ class DuelReportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Mixed"):
             self.run_report()
 
+    def test_gumbel_fallbacks_and_stops_are_separate_after_swapping(self):
+        for row in self.primary + self.swapped:
+            seat = row["Seat"]
+            row["OpponentSteps"] = 1
+            row["DecisionTimes"] = [dict(Seat=s, Turn=t, Ms=1, LegalCount=2, LegalIndex=0)
+                                    for s, t in [(1, 0), (2, 0)] + [(seat, 1)] * row["Steps"] + [(3 - seat, 2)]]
+        self.assertNotIn("gumbel_fallbacks", self.run_report()["timing"]["candidate"])
+        for row in self.primary + self.swapped:
+            row["GumbelFallbacks"] = []
+        self.primary[0]["GumbelFallbacks"] = [2]
+        self.swapped[1]["GumbelFallbacks"] = [2, 4]
+        fixed = self.run_report()["timing"]
+        self.assertEqual(fixed["candidate"]["gumbel_fallbacks"], 2)
+        self.assertEqual(fixed["baseline"]["gumbel_fallbacks"], 1)
+        self.assertEqual(fixed["candidate"]["gumbel_fallbacks_with_stop"], 0)
+        for row in self.primary + self.swapped:
+            row["ScheduledTurnMs"] = 10
+        for i in (3, 4):
+            self.swapped[1]["DecisionTimes"][i]["StoppedForTime"] = True
+        timed = self.run_report()
+        for role in ("candidate", "baseline"):
+            self.assertEqual(timed["turn_budget"][role]["search_stops"], 1)
+            self.assertEqual(timed["timing"][role]["gumbel_fallbacks"], fixed[role]["gumbel_fallbacks"])
+        self.assertEqual(timed["timing"]["candidate"]["gumbel_fallbacks_with_stop"], 1)
+        self.assertEqual(timed["timing"]["baseline"]["gumbel_fallbacks_with_stop"], 0)
+        for invalid in (None, 0, [True], [2.0], [-1], [1], [5], [3, 2], [2, 2]):
+            with patch.dict(self.swapped[1], GumbelFallbacks=invalid), self.assertRaisesRegex(ValueError, "fallback"):
+                self.run_report()
+        with patch.dict(self.primary[0]["DecisionTimes"][2], LegalCount=1), self.assertRaisesRegex(ValueError, "fallback"):
+            self.run_report()
+        del self.primary[0]["GumbelFallbacks"]
+        with self.assertRaisesRegex(ValueError, "Mixed"):
+            self.run_report()
+
     def test_duel_indices_cover_both_seats_including_mulligans(self):
         for row in self.primary + self.swapped:
             row["OpponentSteps"] = 0

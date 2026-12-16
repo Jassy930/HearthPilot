@@ -119,10 +119,15 @@ def test_first_choice_uses_both_seats_and_keeps_mulligans(duel):
             for row in rows:
                 for t in row["DecisionTimes"]:
                     t.update(LegalCount=3, LegalIndex=0)
+                if side:
+                    row["GumbelFallbacks"] = [2] if path.name.startswith("opponent") else []
                 row["DecisionTimes"][2 if path.name.startswith("opponent") else 0]["LegalIndex"] = side
                 row["DecisionTimes"][-1]["LegalIndex"] = 2 * side
             path.write_text("\n".join(map(json.dumps, rows)))
     a, b = run(*duel, flips=True)["flips"]
+    assert "gumbel_fallbacks" not in a["reference"]
+    assert a["candidate"]["gumbel_fallbacks"] == [2]
+    assert b["candidate"]["gumbel_fallbacks"] == []
     assert a["first_difference"] == dict(kind="choice", step=2, turn=1, actor="holder",
                                           legal_count=3, reference=0, candidate=1)
     assert b["first_difference"] == dict(kind="choice", step=0, turn=0, actor="other",

@@ -863,15 +863,19 @@ internal static partial class TurnValueExperiment
                     var b = new AutoStoneSeatPolicy(model, seed, 3 - seat, opponent, 0, 0, search, trace, 0, 1);
                     var tracker = new AutoAutopsyTracker(seed, seat, primary.Label, opponent.Label, trace, a, 4000, 2500);
                     var times = new List<AutoDecisionTime>();
+                    var fallbacks = new List<int>();
                     var (winner, turns) = AutoPlayMatch(run, seed, seat, primary, opponent, trace, a, b, null,
-                        record: false, autopsy: tracker, times: times);
+                        record: false, autopsy: tracker, times: times, gumbelFallbacks: fallbacks);
                     var item = new AutoDuelGame(seed, seat, primary.Label, opponent.Label, winner, turns, a.DecisionCount,
                         null, 0, 0, 0, 0, 0, TurnsSeat1: trace.TurnsSeat1, TurnsSeat2: trace.TurnsSeat2,
                         MissedFreeDamageSeat1: trace.MissedFreeDamageSeat1, MissedFreeDamageSeat2: trace.MissedFreeDamageSeat2,
-                        FirstSeat: trace.FirstSeat, DecisionTimes: times, OpponentSteps: b.DecisionCount);
+                        FirstSeat: trace.FirstSeat, DecisionTimes: times, OpponentSteps: b.DecisionCount,
+                        GumbelFallbacks: fallbacks);
                     using var probes = new StringWriter();
-                    var replay = ReplayDuel(run, JsonSerializer.Deserialize(JsonSerializer.Serialize(item, AutoJson),
-                        WorkerJson.Default.AutoDuelGame), probes: probes);
+                    var saved = JsonSerializer.Deserialize(JsonSerializer.Serialize(item, AutoJson), WorkerJson.Default.AutoDuelGame);
+                    Require(saved.GumbelFallbacks?.SequenceEqual(fallbacks) == true &&
+                        fallbacks.All(i => times[i].Turn > 0 && times[i].LegalCount > 1), "Lost or misplaced Gumbel fallback.");
+                    var replay = ReplayDuel(run, saved, probes: probes);
                     string summary = probes.ToString().Trim();
                     Require(summary.StartsWith($"PROBE duel={seed} seat={seat} roots=") &&
                         !summary.Contains("roots=0 ") && !summary.EndsWith("attempts=0"), "Missing duel root probes.");

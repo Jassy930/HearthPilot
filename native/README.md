@@ -330,6 +330,10 @@ bash native/sample.sh --duel candidate.pt r12a.pt data/compare-8740000 100 87400
 
 `exp/duel_report.py` 校验启动表的双向角色与排表范围。配对时还要求两端的基线、引擎、服务路径、预算、并发和预处理请求相同，允许切换候选包、候选实际预处理模式和启动端口。只有一边提供启动表时拒绝比较。两边都没有表的旧实验仍能比较，需另查运行记录确认条件。
 
+双模型 Gumbel 对战在每局的 `GumbelFallbacks` 中记录搜索没有返回动作、最终由根策略选择的决策。数组元素是 `DecisionTimes` 从零开始的下标，编号包含换牌，换牌本身不会回退。空数组表示零次，旧版缺字段表示未知。`duel_pass.py --flips` 在逆转局的两侧分别保留这些下标，可与首个分歧的 `step` 直接比较。
+
+`duel_report.py` 在 `timing.candidate` 和 `timing.baseline` 分别汇总 `gumbel_fallbacks`，其中同时提前停搜的次数为 `gumbel_fallbacks_with_stop`。停搜时若已有搜索结果，则只算停搜。拒绝日志中的回退已包含在总数内，不能另行相加。
+
 记录逻辑不读取权重内容，路径相同不能证明文件未被替换，也无法区分同名的旧 `none` 和 `none_v2`。应保留冻结导出包及其导出记录。启动表含本机路径，仅留在实验目录。完成情况仍看退出码与 `duel.json`。
 
 `--duel` 需要 Bash 4.4 以上和 GNU realpath。在 Linux 上可用 `python3 native/test_sample.py -v` 核对启动记录与两轮实参。测试使用替身，无需模型或 GPU。

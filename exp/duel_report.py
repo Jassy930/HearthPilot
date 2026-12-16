@@ -86,6 +86,12 @@ def timed_result(record, candidate, budget, turns, decisions, rewinds=None):
     if not times:
         raise ValueError("Missing both players' decision times")
     replay = "LegalIndex" in times[0]
+    fallbacks = record.get("GumbelFallbacks", [])
+    if (not isinstance(fallbacks, list)
+            or any(type(i) is not int or not 0 <= i < len(times) or not times[i]["Turn"]
+                   or times[i].get("LegalCount") == 1 for i in fallbacks)
+            or fallbacks != sorted(set(fallbacks))):
+        raise ValueError("Invalid Gumbel fallback indices")
     elapsed, pending_stops = Counter(), Counter()
     timeout = previous = 0
     steps = [0, 0, 0]
@@ -118,6 +124,9 @@ def timed_result(record, candidate, budget, turns, decisions, rewinds=None):
             steps[seat] += 1
             cost["count"] += 1
             cost["stopped"] += stopped
+            if i in fallbacks:
+                cost["gumbel_fallbacks"] += 1
+                cost["gumbel_fallbacks_with_stop"] += stopped
             cost["ms"] += ms
         # 与 AutoStoneWorker 的 timedTurn 一致，回到同号回合时本座的计时重新开始。
         if turn != last_turn[seat]:
@@ -307,7 +316,8 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_se
                 if type(first) is not int or first not in (1, 2) or first_seats.setdefault((seed, seat), first) != first:
                     raise ValueError("Inconsistent first player after swapping models")
             times = record.get("DecisionTimes")
-            fields = ("DecisionTimes" in record, "OpponentSteps" in record, bool(times and "LegalIndex" in times[0]))
+            fields = ("DecisionTimes" in record, "OpponentSteps" in record, bool(times and "LegalIndex" in times[0]),
+                      "GumbelFallbacks" in record)
             if timing_fields is not None and fields != timing_fields:
                 raise ValueError("Mixed decision timing formats")
             timing_fields = fields
@@ -403,6 +413,9 @@ def analyze(plan, train, decks, primary, opponent, turn_budget_ms=None, *, by_se
         for role, cost in decisions.items():
             n = cost["count"]
             costs[role] = dict(decisions=n, avg_decision_ms=cost["ms"] / n if n else None)
+            if timing_fields[3]:
+                costs[role].update(gumbel_fallbacks=cost["gumbel_fallbacks"],
+                                   gumbel_fallbacks_with_stop=cost["gumbel_fallbacks_with_stop"])
     if turn_budget_ms is not None:
         tables["turn_budget"] = dict(ms=turn_budget_ms, mode="scheduled" if scheduled else "posthoc",
                                      total=timed.report(), **breakdown(timed_cells))
