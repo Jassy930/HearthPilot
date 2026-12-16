@@ -135,6 +135,60 @@ class PostgameTest(unittest.TestCase):
         self.log.write_text(fixture().replace("ID=32 CardID=CORE_EX1_606", "ID=32 CardID=UNKNOWN"))
         self.assertEqual(review(self.log, 1, code())[0], [])
 
+    def test_private_hand_and_deck_cannot_change_enemy_progress(self):
+        prefix = "GameState.DebugPrintPower() - "
+        for zone in ("HAND", "DECK"):
+            log = fixture().replace("ID=99 CardID=\n" + prefix + "tag=ZONE value=HAND",
+                                    "ID=99 CardID=\n" + prefix + "tag=ZONE value=" + zone)
+            self.log.write_text(log)
+            before, _ = review(self.log, 1, code())
+            self.assertEqual(len(before), 1)
+            hidden = (f"\n{prefix}tag=CONTROLLER value=2\n{prefix}tag=ZONE value=PLAY\n"
+                      f"{prefix}SHOW_ENTITY - Updating Entity=99 CardID=BE_013\n"
+                      f"{prefix}HIDE_ENTITY - Entity=99 tag=ZONE value={zone}")
+            for card in ("BE_013", "BE_013t2e1", hidden):
+                options = "GameState.DebugPrintOptions() - id=16"
+                text = log.replace("ID=99 CardID=", "ID=99 CardID=" + card).replace(
+                    options, prefix + "TAG_CHANGE Entity=99 tag=COST value=3\n" + options)
+                self.log.write_text(text)
+                self.assertEqual(review(self.log, 1, code())[0], before)
+
+    def test_wrong_deck_rejected_after_mulligan_even_if_bad_card_is_returned(self):
+        self.log.write_text(choices())
+        wrong = json.loads(POOL.read_text(encoding="utf-8"))["海盗战"]
+        requests, rows = review(self.log, 1, wrong)
+        self.assertEqual(requests, [])
+        self.assertEqual([r["skip"] for r in rows], ["起手与牌表不符"] * 3)
+
+    def test_mulligan_uses_latest_known_cost_and_class_only_once(self):
+        text = choices()
+        hero = text[text.index("GameState.DebugPrintPower() - FULL_ENTITY - Creating ID=21"):
+                    text.index("GameState.DebugPrintPower() - FULL_ENTITY - Creating ID=22")]
+        cost = "GameState.DebugPrintPower() - tag=COST value=8\n"
+        send = "GameState.SendChoices() - id=1\n"
+        text = text.replace(hero, "").replace(cost, "").replace(
+            send, hero + "GameState.DebugPrintPower() - TAG_CHANGE Entity=40 tag=COST value=8\n" + send * 2)
+        self.log.write_text(text)
+        requests, rows = review(self.log, 1, code())
+        req = json.loads(requests[0])
+        self.assertEqual((req["opponentClass"], req["offered"][-1]["cost"]), ("MAGE", 8))
+        self.assertEqual(len(requests), 3)
+        self.assertIn("skip", rows[1])
+
+    def test_ambiguous_mulligan_and_terminal_player_state_are_skipped(self):
+        text = choices()
+        for bad in (text.replace("tag=ZONE_POSITION value=3", "tag=ZONE_POSITION value=2"),
+                    text.replace("tag=FIRST_PLAYER value=1", "tag=FIRST_PLAYER value=0"),
+                    text.replace("Entities[1]=[id=32", "Entities[1]=[id=31")):
+            self.log.write_text(bad)
+            self.assertIn("skip", review(self.log, 1, code())[1][0])
+        for change in ("3 tag=CURRENT_PLAYER value=1", "2 tag=PLAYSTATE value=CONCEDED",
+                       "2 tag=PLAYSTATE value=WON", "3 tag=PLAYSTATE value=LOST"):
+            self.log.write_text(fixture().replace("GameState.DebugPrintOptions() - id=16",
+                                "GameState.DebugPrintPower() - TAG_CHANGE Entity=" + change
+                                + "\nGameState.DebugPrintOptions() - id=16"))
+            self.assertEqual(review(self.log, 1, code())[0], [])
+
     def test_distinguishes_free_cards_from_absent_cost(self):
         self.log.write_text(fixture().replace("tag=COST value=2", "tag=COST value=0"))
         self.assertEqual(len(review(self.log, 1, code())[0]), 1)

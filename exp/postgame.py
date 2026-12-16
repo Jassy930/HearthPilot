@@ -77,7 +77,10 @@ def snapshot(tracker, deck, choice_id):
     if local not in (1, 2) or set(tracker.players) != {1, 2}:
         return None, "不能确定座位"
     for eid in tracker.players.values():
-        hero = tracker.entities.get(tracker.entities[eid].itag("HERO_ENTITY"))
+        player = tracker.entities[eid]
+        if player.tag("PLAYSTATE") in ("WON", "LOST", "TIED", "CONCEDED", "DISCONNECTED", "QUIT"):
+            return None, "已结束或离开对局"
+        hero = tracker.entities.get(player.itag("HERO_ENTITY"))
         if not hero or (hero.tag("CLASS") not in CLASS_ENUM_MAP
                         and not hero.card_id.startswith(tuple(HERO_CLASS_PREFIX))):
             return None, "职业缺失"
@@ -90,14 +93,26 @@ def snapshot(tracker, deck, choice_id):
         return None, "未提供起始牌表"
     if tracker._hero_class_of(local) != deck.hero_class:
         return None, "职业与牌表不符"
+    if tracker.mulligan_offer:
+        # 洗回牌库后只核对余牌张数会漏掉同职业的错误牌码。
+        offered = tracker.mulligan_offer[1]["offered"]
+        if Counter(c["cardId"] for c in offered) - deck.main:
+            return None, "起手与牌表不符"
     for field in ("offered", "ownHand", "choiceOptions"):
         if any(not tracker.entities[c["entityId"]].tag("COST") for c in req.get(field, ())):
             return None, "卡牌费用未知"
     if req["type"] == "mulligan":
-        if (Counter(x["cardId"] for x in req["offered"]) - deck.main
-                or any(tracker.entities[c["entityId"]].itag("CONTROLLER") != local for c in req["offered"])):
-            return None, "起手与牌表不符"
+        hand = [tracker.entities[c["entityId"]] for c in req["offered"]]
+        first = tracker.entities[tracker.players[local]].tag("FIRST_PLAYER")
+        if (len({c.id for c in hand}) != len(hand)
+                or sorted(c.itag("ZONE_POSITION") for c in hand) != list(range(1, len(hand) + 1))
+                or any(c.itag("CONTROLLER") != local or c.tag("ZONE") != "HAND" or c.card_id != row["cardId"]
+                       for c, row in zip(hand, req["offered"]))
+                or (first in ("0", "1") and (first == "1") == req["hasCoin"])):
+            return None, "换牌座位、手牌或先后手不符"
     else:
+        if tracker.entities[tracker.players[3 - local]].itag("CURRENT_PLAYER") == 1:
+            return None, "双方同时标记为当前玩家"
         if req["type"] == "advise" and tracker.pending_choice:
             return None, "尚有待选项"
         if req["type"] == "choose" and (req["choiceType"] != "GENERAL" or
@@ -212,6 +227,7 @@ def review(path, number, code="", answers=()):
     tracker = PowerLogTracker("own", deck.main.elements() if deck else [], code)
     options = {}
     incomplete = False
+    sent_choices = set()
     requests, rows = [], []
     for i, line in lines:
         send = re.search(r"GameState\.SendOption\(\)\s*-\s*", line)
@@ -219,6 +235,10 @@ def review(path, number, code="", answers=()):
         if send or choice:
             # 先冻结请求。发送内容、真人选项和后续结算都不能进入推理文件。
             req, reason = snapshot(tracker, deck, int(choice[1]) if choice else None)
+            if choice:
+                if choice[1] in sent_choices:
+                    req, reason = None, "重复发送选择"
+                sent_choices.add(choice[1])
             if send and (not options or tracker.options_id is None or incomplete):
                 req, reason = None, "缺少本次合法选项"
             row = dict(line=i, turn=tracker.event_turn, kind="option" if send else "choice")

@@ -287,9 +287,8 @@ class PowerLogTracker:
     def _infer_local_player(self):
         if self.local_player_id is not None:
             return
-        # Whoever has revealed non-Coin CardIDs in HAND is the local player!
         for e in self.entities.values():
-            if e.tag("ZONE") == "HAND" and e.card_id and e.card_id != "GAME_005":
+            if e.tag("ZONE") == "HAND" and e.card_id not in ("", "UNKNOWN", "INVALID", "UNKNOWN_SECRET", "GAME_005"):
                 ctrl = e.itag("CONTROLLER")
                 if ctrl in (1, 2):
                     self.local_player_id = ctrl
@@ -459,6 +458,9 @@ class PowerLogTracker:
                 entity.play_entry_controller = pid
         elif tag == "ZONE":
             entity.play_entry_controller = 0
+        # HIDE_ENTITY 可以保留旧牌号。对手隐藏区的费用和附魔都不能作为公开进度。
+        if pid != self.local_player_id and zone in ("", "HAND", "DECK", "SECRET"):
+            return
         if pid in self.cthun_discount:
             if card in CTHUN_ABILITIES:
                 if tag == "REVEALED" and entity.itag("REVEALED") == 1:
@@ -1412,7 +1414,10 @@ class PowerLogTracker:
 
     def advisor_request(self):
         if self.mulligan_offer and self.mulligan_kept is None and self._mulligan_input():
-            return self.mulligan_offer[1]
+            # 选项 ID 先到，英雄和费用可能在发送换牌前才补齐。
+            offer = self.mulligan_offer[1]
+            cards = [dict(c, cost=self.entities[c["entityId"]].itag("COST")) for c in offer["offered"]]
+            return self.build_mulligan_request(cards, offer["hasCoin"])
         if not self.is_our_main_turn():
             return None
         if not self.client_animations_idle():

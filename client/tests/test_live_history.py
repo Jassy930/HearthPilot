@@ -24,6 +24,13 @@ class LiveHistoryTests(unittest.TestCase):
         for body in bodies:
             self.tracker.feed_line("D 00:00:00 GameState.DebugPrintPower() - " + body)
 
+    def test_unknown_hand_before_deal_does_not_decide_our_seat(self):
+        self.entity(21, "UNKNOWN", 2, "HAND", "INVALID")
+        self.entity(22, "INVALID", 2, "HAND", "INVALID")
+        self.assertIsNone(self.tracker.local_player_id)
+        self.entity(23, "CORE_EX1_606", 1, "HAND", "SPELL")
+        self.assertEqual(self.tracker.local_player_id, 1)
+
     def entity(self, eid, card, controller, zone, kind, **tags):
         self.power(f"FULL_ENTITY - Creating ID={eid} CardID={card}",
                    f"tag=CONTROLLER value={controller}", f"tag=ZONE value={zone}",
