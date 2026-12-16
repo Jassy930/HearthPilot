@@ -132,11 +132,14 @@ internal static partial class TurnValueExperiment
             foreach (string id in new[] { "CS2_231", "CS2_200", "CS2_182" })
                 Entity.FromCard(owner, Cards.FromId(id), zone: owner.DeckZone);
             var before = live.SaveSnapshot();
+            foreach (string spell in new[] { "TLC_515", "CORE_DS1_184" })
+                Require(!StoneRejectedUnknown(live, spell), $"{spell}: unexpected anonymous card in the live deck.");
             foreach (var source in new[] { live.CloneExact(), Game.LoadSnapshot(before) })
             {
                 var known = new Dictionary<string, int> { ["CS2_231"] = 1, ["CS2_200"] = 1 };
                 var template = GumbelTemplate(source, seat, FairTrace(source), known);
                 int stopped = 0, continued = 0;
+                int boundRejections = 0, directRejections = 0;
                 // 固定自动选择的随机数，令匿名槽依次落在领牌和两种留选位置。
                 for (int position = 0; position < 3; position++)
                 {
@@ -148,6 +151,8 @@ internal static partial class TurnValueExperiment
                     int at = Array.IndexOf(deck.ToArray(), unknown);
                     deck.SetEntity(at, deck[position]);
                     deck.SetEntity(position, unknown);
+                    if (StoneRejectedUnknown(game, "TLC_515")) boundRejections++;
+                    if (StoneRejectedUnknown(game, "CORE_DS1_184")) directRejections++;
                     CastMap(p);
                     var watch = p.AppliedEnchantments.Single(e => e.Card.Id == "TLC_515e");
                     var chosen = p.HandZone.Last();
@@ -181,6 +186,8 @@ internal static partial class TurnValueExperiment
                     continued++;
                 }
                 Require(stopped == 1 && continued == 2, "Automatic map did not cover all three slot positions.");
+                Require(boundRejections == 2 && directRejections == 2,
+                    "Stone must encounter anonymous rejections through both proxies and direct deck offers.");
                 var hidden = GumbelTemplate(source, seat, FairTrace(source), new Dictionary<string, int>()).Instantiate(9);
                 var player = hidden.FingerprintGame.CurrentPlayer;
                 CastMap(player);
@@ -190,6 +197,28 @@ internal static partial class TurnValueExperiment
                     "A single anonymous offer left a binding or an extra map effect.");
             }
             Require(before.SequenceEqual(live.SaveSnapshot()), "Automatic map changed the live game.");
+        }
+
+        static bool StoneRejectedUnknown(Game source, string spell)
+        {
+            var game = source.CloneExact();
+            var p = game.CurrentPlayer;
+            var originals = p.DeckZone.Select(c => c.Id).ToArray();
+            var stone = (Weapon)Entity.FromCard(p, Cards.FromId("TLC_460t"), zone: p.SetasideZone);
+            Require(AutoPlayRules.Play(stone, p.Hero) &&
+                AutoPlayRules.Play(Entity.FromCard(p, Cards.FromId(spell), zone: p.SetasideZone), p.Hero),
+                $"{spell}: automatic Discover failed.");
+            Require(stone.Durability == 7 && p.Choice == null && !game.Resolution.HasSuspendedEffect &&
+                PayloadRules.Entries(p, 118191).Length == 0 && !p.SetasideZone.Any(c => c is Unknown && PayloadRules.IsStored(c)),
+                $"{spell}/{p.PlayerId}: Stone must spend one charge and drain without storing anonymous cards.");
+            int picked = p.HandZone.Last().Id;
+            Require(p.DeckZone.Count == 2 && p.DeckZone.Select(c => c.Id).SequenceEqual(originals.Where(id => id != picked)),
+                $"{spell}/{p.PlayerId}: Stone moved an unchosen original.");
+            var known = p.DeckZone.Where(c => c is not Unknown).ToArray();
+            Require(p.BoardZone.Count == known.Length &&
+                known.All(c => p.BoardZone.Any(copy => copy.Card.Id == c.Card.Id && copy.Id != c.Id)),
+                $"{spell}/{p.PlayerId}: Stone must copy exactly the known rejections.");
+            return p.DeckZone.Any(c => c is Unknown);
         }
 
         static void CastMap(Controller p)
