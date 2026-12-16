@@ -836,8 +836,12 @@ internal static partial class TurnValueExperiment
                         null, 0, 0, 0, 0, 0, TurnsSeat1: trace.TurnsSeat1, TurnsSeat2: trace.TurnsSeat2,
                         MissedFreeDamageSeat1: trace.MissedFreeDamageSeat1, MissedFreeDamageSeat2: trace.MissedFreeDamageSeat2,
                         FirstSeat: trace.FirstSeat, DecisionTimes: times, OpponentSteps: b.DecisionCount);
+                    using var probes = new StringWriter();
                     var replay = ReplayDuel(run, JsonSerializer.Deserialize(JsonSerializer.Serialize(item, AutoJson),
-                        WorkerJson.Default.AutoDuelGame));
+                        WorkerJson.Default.AutoDuelGame), probes: probes);
+                    string summary = probes.ToString().Trim();
+                    Require(summary.StartsWith($"PROBE duel={seed} seat={seat} roots=") &&
+                        !summary.Contains("roots=0 ") && !summary.EndsWith("attempts=0"), "Missing duel root probes.");
                     var actual = tracker.OnGameFinished(winner, turns).ToArray();
                     Require(actual.Length > 0 && actual.Length == replay.Length, "Missing duel turns.");
                     foreach (var row in actual) row.V7LethalHitThisTurn = row.LethalBoostThisTurn = null;

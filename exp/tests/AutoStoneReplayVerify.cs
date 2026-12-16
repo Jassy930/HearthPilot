@@ -28,11 +28,11 @@ internal static partial class TurnValueExperiment
             return duel;
         }
 
-        bool hasRolloutProbe = options.ContainsKey("verify_unvisited") || options.ContainsKey("verify_unusual") ||
-            options.ContainsKey("verify_all_roots");
+        bool hasVisitProbe = options.ContainsKey("verify_unvisited") || options.ContainsKey("verify_unusual");
+        bool verifyAllRoots = Flag("verify_all_roots");
         if (Flag("failed_prefix"))
         {
-            if (options.ContainsKey("turn_log") || hasRolloutProbe)
+            if (options.ContainsKey("turn_log") || hasVisitProbe || options.ContainsKey("verify_all_roots"))
                 throw new InvalidDataException("A failed duel prefix has neither a result nor rollout visits.");
             int prefixes = 0;
             foreach (var line in File.ReadLines(V7Path(V7Required(options, "in"))))
@@ -46,7 +46,7 @@ internal static partial class TurnValueExperiment
         }
         if (options.ContainsKey("turn_log"))
         {
-            if (hasRolloutProbe)
+            if (hasVisitProbe)
                 throw new InvalidDataException("Duel logs contain actions, not rollout visits.");
             var input = V7Path(V7Required(options, "in"));
             var path = V7Required(options, "turn_log");
@@ -59,7 +59,8 @@ internal static partial class TurnValueExperiment
                 using (var output = new StreamWriter(file))
                 foreach (var line in File.ReadLines(input))
                 {
-                    foreach (var turn in ReplayDuel(run, ReadDuel(line))) AutoWrite(output, turn);
+                    foreach (var turn in ReplayDuel(run, ReadDuel(line), probes: verifyAllRoots ? Console.Out : null))
+                        AutoWrite(output, turn);
                     count++;
                 }
                 if (count == 0) throw new InvalidDataException("Empty duel input.");
@@ -73,8 +74,7 @@ internal static partial class TurnValueExperiment
         {
             "0" => false, "1" => true, _ => throw new InvalidDataException($"Expected {name}=0 or 1.")
         };
-        bool verifyUnvisited = Flag("verify_unvisited"), verifyUnusual = Flag("verify_unusual"),
-            verifyAllRoots = Flag("verify_all_roots");
+        bool verifyUnvisited = Flag("verify_unvisited"), verifyUnusual = Flag("verify_unusual");
         int games = 0;
         foreach (var line in File.ReadLines(V7Path(V7Required(options, "in"))))
         {
@@ -92,7 +92,8 @@ internal static partial class TurnValueExperiment
         return 0;
     }
 
-    private static AutoAutopsyTurn[] ReplayDuel(AutoRun run, AutoDuelGame item, TextWriter failedPrefix = null)
+    private static AutoAutopsyTurn[] ReplayDuel(AutoRun run, AutoDuelGame item, TextWriter failedPrefix = null,
+        TextWriter probes = null)
     {
         var (primary, opponent) = run.DeckPair(item.Seed);
         if (item.Seat is not (1 or 2) || item.DecisionTimes is not { Count: > 0 } ||
@@ -103,6 +104,8 @@ internal static partial class TurnValueExperiment
         var trace = ComboTrace(run, item.Seed, item.Seat, primary, opponent);
         var tracker = new AutoAutopsyTracker(item.Seed, item.Seat, item.Primary, item.Opponent, trace, null, 4000, 2500);
         int[] steps = new int[3];
+        int roots = 0, attempts = 0;
+        string failure = null;
         for (int i = 0; i < item.DecisionTimes.Count; i++)
         {
             if (game.State == State.COMPLETE) throw new InvalidDataException($"Extra decision at {i}.");
@@ -114,6 +117,18 @@ internal static partial class TurnValueExperiment
                 decision.Turn != turn || decision.Seat != legal[0].Controller.PlayerId)
                 throw new InvalidDataException($"Duel {item.Seed}/{item.Seat} action mismatch at {i}.");
             if (turn > 0) steps[decision.Seat]++;
+            if (probes != null && turn > 0 && failure == null)
+            {
+                // 双座共用原动作下标，搜索日志的 decision 则从各自换牌后第一手计起。
+                var tasks = CfRerankLegal(game, trace, legal);
+                if (tasks.Length > 1)
+                {
+                    roots++;
+                    var error = ProbeReplayRoot(game, trace, tasks, item.Seed, i, ref attempts);
+                    if (error != null)
+                        failure = $"actor={decision.Seat} turn={turn} decision={steps[decision.Seat]} {error}";
+                }
+            }
             var task = legal[decision.LegalIndex];
             var missed = trace.BeforeEndTurn(game, legal, task);
             trace.BeforeTask(game, legal, task, record: false);
@@ -142,6 +157,8 @@ internal static partial class TurnValueExperiment
         if (failed != null)
             throw new InvalidDataException($"Duel {item.Seed}/{item.Seat} incomplete turn analysis at turn " +
                 $"{failed.Turn}, actor {failed.ActorSeat}: {failed.TelemetryError}");
+        if (failure != null) throw new InvalidDataException($"Duel {item.Seed}/{item.Seat}: {failure}");
+        probes?.WriteLine($"PROBE duel={item.Seed} seat={item.Seat} roots={roots} attempts={attempts}");
         return rows;
     }
 
