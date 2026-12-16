@@ -93,7 +93,8 @@ internal static partial class TurnValueExperiment
                 if (rootKeys.TryGetValue(action, out var key)) return key;
 
                 // The beam can retain a different representative of a collapsed placement or choice.
-                var task = rootView.FingerprintGame.CurrentPlayer.Options().FirstOrDefault(t => action.Equals(BotAction.From(t)));
+                if (!rootView.TryGetDecisionTasks(out var tasks)) return null;
+                var task = tasks.FirstOrDefault(t => action.Equals(BotAction.From(t)));
                 if (task == null) return null;
                 key = ActionKey(task, action, rootView.Facts.Own.Board.Count);
                 return legalKeys.Contains(key) ? key : null;
@@ -666,11 +667,10 @@ internal static partial class TurnValueExperiment
 
         private static LegalAction[] LegalActions(FairBotState state)
         {
-            if (!state.CanExpand) return Array.Empty<LegalAction>();
-            var bot = state.FingerprintGame.CurrentPlayer;
+            if (!state.TryGetDecisionTasks(out var tasks)) return Array.Empty<LegalAction>();
             int boardCount = state.Facts.Own.Board.Count;
             var legal = new List<LegalAction>();
-            foreach (var task in bot.Options())
+            foreach (var task in tasks)
             {
                 var action = BotAction.From(task);
                 string key = ActionKey(task, action, boardCount);

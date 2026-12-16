@@ -128,7 +128,7 @@ public sealed class ReplyJob : INodeJob
                     return;
                 }
                 // A different Secret can invalidate the policy tail. Settle the real prefix before scoring it.
-                if (!actualReply.IsTerminal && actualReply.Facts.CurrentPlayerId == actualRoot.Facts.Own.PlayerId
+                if (!actualReply.IsTerminal && actualReply.OwnsDecision && actualReply.Facts.CurrentPlayerId == actualRoot.Facts.Own.PlayerId
                     && !actualEnded) {
                     if (actualReply.HasPendingChoice) {
                         if (actualSettlements++ >= TurnBeam.SettlementLimit || !actualReply.CanExpand) {

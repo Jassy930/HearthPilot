@@ -220,7 +220,7 @@ internal sealed class TurnBeam : INodeJob
                     settledChoices++;
                     return;
                 }
-                if (!leaf.State.IsTerminal && leaf.State.Facts.CurrentPlayerId == rootState.Facts.Own.PlayerId) {
+                if (!leaf.State.IsTerminal && leaf.State.OwnsDecision && leaf.State.Facts.CurrentPlayerId == rootState.Facts.Own.PlayerId) {
                     var end = leaf.State.ReplyEndTurnAction;
                     leaf.State = leaf.State.ForReplyEndTurn();
                     // Expanded END_TURN is already a sentinel in Actions; capped prefixes need it appended.

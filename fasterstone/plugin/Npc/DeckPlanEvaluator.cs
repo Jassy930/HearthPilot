@@ -581,8 +581,7 @@ public static class GoldenPublicKey
         state.AppendOwnDeckKnowledge(b);
         if (includeEffects) b.Append("|effects:").Append(state.OwnVisibleEffectsKey());
         if (state.RewindKeep != null) b.Append('|').Append(state.RewindKeep.ToString());
-        else if (state.CanExpand) {
-            var tasks = state.FingerprintGame.CurrentPlayer.Options();
+        else if (state.TryGetDecisionTasks(out var tasks)) {
             var texts = new string[tasks.Count];
             for (int i = 0; i < texts.Length; i++) texts[i] = BotAction.TaskText(tasks[i]);
             Array.Sort(texts, StringComparer.Ordinal);

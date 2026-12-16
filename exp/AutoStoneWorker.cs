@@ -58,11 +58,10 @@ internal static partial class TurnValueExperiment
     private static PlayerTask[] AutoSearchTasks(FairBotState state)
     {
         using var timing = SearchPhaseTiming.Measure(SearchPhaseTiming.Phase.AutoSearchTasks);
-        if (!state.CanExpand) return [];
-        var player = state.FingerprintGame.CurrentPlayer;
-        var legal = player.Options();
-        if (player.Choice != null) return AutoChoiceTasks(legal);
+        if (!state.TryGetDecisionTasks(out var legal)) return [];
+        if (state.HasPendingChoice) return AutoChoiceTasks(legal);
         if (legal.Count <= 1) return legal.ToArray();
+        var player = legal[0].Controller;
         if (legal.Count <= 12 && LegalFamiliesDistinct(legal, player))
         {
             var result = legal.ToArray();
@@ -1998,7 +1997,7 @@ internal static partial class TurnValueExperiment
                         won = true;
                         return first;
                     }
-                    if (move.Type == PlayerTaskType.END_TURN || next.IsTerminal || next.CurrentPlayerId != actor)
+                    if (move.Type == PlayerTaskType.END_TURN || next.IsTerminal || !next.OwnsDecision)
                     {
                         // Keep the pre-pass world for sampling the reply before its turn-start draw.
                         if (move.Type != PlayerTaskType.END_TURN)
