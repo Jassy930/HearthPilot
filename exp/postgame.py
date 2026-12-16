@@ -58,6 +58,18 @@ def closed_game(path, number):
     return lines
 
 
+def check_match_mode(lines):
+    expected = {"GameType": "GT_RANKED", "FormatType": "FT_STANDARD"}
+    seen = set()
+    for _, line in lines:
+        field = re.search(r"GameState\.DebugPrintGame\(\)\s*-\s*(GameType|FormatType)\s*=\s*(\w+)", line)
+        if field:
+            if field[2] != expected[field[1]]:
+                raise ValueError("本局的模式标记与标准天梯不符，保留日志，跳过首测。")
+            seen.add(field[1])
+    return seen == expected.keys()
+
+
 def submitted_deck(code):
     try:
         deck = decode_deck(code)
@@ -205,6 +217,10 @@ def snapshot(tracker, deck, choice_id):
             return None, "场上实体生命值或耐久未知"
         if tracker._available_mana(local) is None:
             return None, "可用法力未知"
+        if not tracker.entities[tracker.players[3 - local]].tag("RESOURCES"):
+            if req["turn"] != 1 or first != "1":
+                return None, "对手法力上限未知"
+            req["enemyHero"]["baseMana"] = 0
         remaining = req["ownDeckRemaining"]
         size = sum(e.tag("ZONE") == "DECK" and e.itag("CONTROLLER") == local
                    for e in tracker.entities.values())
@@ -359,6 +375,8 @@ def review(path, number, code="", answers=(), *, deck_context=False):
     if deck_context and not code:
         raise ValueError("需要核实本人实际牌码和完整日志才能使用起始牌表与公开历史")
     deck = submitted_deck(code) if code else None
+    if deck:
+        check_match_mode(lines)
     beatrix = next((card for owner, card in deck.sideboards if owner == "JAIL_397"), "") if deck else ""
     tracker = PowerLogTracker("own", deck.main.elements() if deck else [], code, beatrix_card=beatrix,
                               pad_unknown_deck=False)

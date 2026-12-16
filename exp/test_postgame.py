@@ -7,8 +7,8 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from postgame import (MODELS, POOL, SEARCH, check_requests, check_setup, closed_game, load_answers, main, read_code, render,
-                      review, review_summary, save_latest)
+from postgame import (MODELS, POOL, SEARCH, check_match_mode, check_requests, check_setup, closed_game, load_answers, main,
+                      read_code, render, review, review_summary, save_latest)
 from postgame_infer import check_policy
 from test_deck_pool import encode
 
@@ -21,7 +21,7 @@ def fixture():
                   "Player EntityID=2 PlayerID=1 GameAccountId=[hi=42 lo=55]",
                   "tag=HERO_ENTITY value=20", "tag=CURRENT_PLAYER value=1", "tag=RESOURCES value=3",
                   "tag=FIRST_PLAYER value=1", "Player EntityID=3 PlayerID=2 GameAccountId=[hi=3 lo=5]",
-                  "tag=HERO_ENTITY value=21")
+                  "tag=HERO_ENTITY value=21", "tag=RESOURCES value=1")
     lines += ["GameState.DebugPrintGame() - PlayerID=1, PlayerName=Fixture#1234"]
     for eid, cid, kind, seat in ((20, "HERO_01", "HERO", 1), (21, "HERO_08", "HERO", 2),
                                  (22, "CS2_102", "HERO_POWER", 1), (23, "CS2_034", "HERO_POWER", 2)):
@@ -167,6 +167,21 @@ class PostgameTest(unittest.TestCase):
         self.assertEqual(len(review(self.log, 2, code())[0]), 1)
         with self.assertRaises(ValueError):
             closed_game(self.log, 3)
+
+    def test_standard_deck_does_not_prove_ranked_standard_game(self):
+        mark = "GameState.DebugPrintGame() - "
+        ranked = mark + "GameType=GT_RANKED\n" + mark + "FormatType=FT_STANDARD\n"
+        sample = fixture().replace(mark, ranked + mark)
+        self.assertFalse(check_match_mode(closed_game(self.log, 1)))
+        for variant, other in (("casual", sample.replace("GT_RANKED", "GT_CASUAL")),
+                               ("wild", sample.replace("FT_STANDARD", "FT_WILD")),
+                               ("conflict", sample.replace(ranked, ranked + mark + "GameType=GT_CASUAL\n"))):
+            self.log.write_text(other + sample)
+            self.assertFalse(review(self.log, 1)[0])
+            with self.subTest(mode=variant), self.assertRaisesRegex(ValueError, "标准天梯"):
+                review(self.log, 1, code())
+            self.assertTrue(check_match_mode(closed_game(self.log, 2)))
+            self.assertEqual(len(review(self.log, 2, code())[0]), 1)
 
     def test_saves_only_the_last_complete_game_of_the_latest_session(self):
         old, new = (self.log.parent / f"Hearthstone_{n}" for n in (1, 2))
@@ -378,6 +393,23 @@ class PostgameTest(unittest.TestCase):
         self.assertEqual(len(review(self.log, 1, code())[0]), 1)
         self.log.write_text(fixture().replace("tag=COST value=2", ""))
         self.assertEqual(review(self.log, 1, code())[1][0]["skip"], "卡牌费用未知")
+
+    def test_opposing_crystals_before_and_after_their_first_turn(self):
+        tag = "GameState.DebugPrintPower() - tag=RESOURCES value=1\n"
+        late = choices().replace(tag, "")
+        first = late.replace("TURN value=5", "TURN value=1")
+        for context in (False, True):
+            for source, expected in ((first, 0), (first.replace("HERO_ENTITY value=21\n",
+                    "HERO_ENTITY value=21\n" + tag), 1), (late, None)):
+                self.log.write_text(source)
+                requests, rows = review(self.log, 1, code(), deck_context=context)
+                with self.subTest(context=context, expected=expected):
+                    self.assertEqual(rows[0]["kind"], "mulligan")
+                    if expected is None:
+                        self.assertEqual([row.get("skip") for row in rows[1:]], ["对手法力上限未知"] * 2)
+                    else:
+                        self.assertEqual([json.loads(r)["enemyHero"]["baseMana"] for r in requests[1:]],
+                                         [expected] * 2)
 
     def test_opening_coin_can_have_implicit_zero_cost(self):
         mark = "GameState.DebugPrintOptions() - id=16"

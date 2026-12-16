@@ -10,12 +10,14 @@ python3 -B - <<'PY'
 from pathlib import Path
 import sys
 sys.path.insert(0, "exp")
-from postgame import read_code, save_latest
+from postgame import check_match_mode, closed_game, read_code, save_latest
 
 folder = Path("data/postgame")
 try:
     game = save_latest(None, folder)
     print("已将最新一局保存在本机", game.resolve())
+    if not check_match_mode(closed_game(game / "Power.log", 1)):
+        print("日志缺少完整模式标记，请手动确认打的是标准天梯。")
     source = folder / "我的套牌.txt"
     if not source.exists():
         source.touch(mode=0o600, exist_ok=False)
