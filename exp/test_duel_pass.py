@@ -1,0 +1,160 @@
+"""只造两组两种子的四局对战，故意打乱文件内的顺序。"""
+
+from collections import Counter
+import csv
+import json
+
+import pytest
+
+import deck_pool
+from duel_pass import run
+from duel_report import records
+
+
+def tally(w1, w2, draws, histogram):
+    games = 2 * (len(histogram) - 1)
+    return dict(games=games, first_wins=w1, second_wins=w2, seed_win_histogram=histogram,
+                wins=w1 + w2, draws=draws, losses=games - w1 - w2 - draws)
+
+
+@pytest.fixture
+def duel(tmp_path, monkeypatch):
+    def deck(code):
+        return deck_pool.Deck(2, "MAGE", Counter(["JAIL_504" if code == "A" else "B"]), Counter(), Counter())
+
+    monkeypatch.setattr(deck_pool, "decode_deck", deck)
+    plan = dict(First=100, Decks=[dict(Label=c, Code=c) for c in "AB"], Pairs=[[0, 1], [0, 1]])
+    train = tmp_path / "train.json"
+    train.write_text(json.dumps(dict(plan, First=20)))
+    ref, cur = tmp_path / "ref", tmp_path / "cur"
+    for folder, outcomes, hits, primary, opponent, combined in (
+        (ref, ("WWDL", "LDWW"), {(1, 0), (0, 3), (1, 2)}, tally(1, 1, 1, [1, 0, 1]),
+         tally(1, 1, 1, [1, 0, 1]), tally(2, 2, 2, [0, 0, 2, 0, 0])),
+        (cur, ("WDLW", "WDWW"), {(1, 2), (0, 1)}, tally(1, 1, 1, [0, 2, 0]),
+         tally(1, 2, 1, [0, 1, 1]), tally(2, 3, 2, [0, 0, 1, 1, 0])),
+    ):
+        folder.mkdir()
+        (folder / "plan.json").write_text(json.dumps(plan))
+        (folder / "server.log").write_text("READY 8\n")
+        (folder / "baseline.log").write_text("READY 9\n")
+        (folder / "duel.json").write_text(json.dumps(dict(paired_seeds=2, primary=primary, opponent=opponent,
+                                                         combined=combined)))
+        args = dict(engine="engine", policy_server="server", candidate=folder.name, baseline="fixed",
+                    candidate_port=8, baseline_port=9, first=100, seeds=2, shards=1, workers=2, mulligan_only=0,
+                    search_mode="gumbel", rollout_k=16, lethal_k=64, lethal_ms=0, mull_draws=4, plan_reuse=1,
+                    AUTOSTONE_BENCH_CLIENT_CACHE=1, HEARTHPILOT_DECK_PREP=0, HEARTHPILOT_DECK_GRAPHS=0,
+                    candidate_preparation="off", baseline_preparation="off")
+        with (folder / "duel-run.tsv").open("w", newline="") as f:
+            csv.writer(f, dialect="excel-tab").writerows((args | {
+                "primary.model": "candidate", "primary.opp_model": "baseline",
+                "opponent.model": "baseline", "opponent.opp_model": "candidate"}).items())
+        for swap, prefix in enumerate(("primary", "opponent")):
+            rows = []
+            for i, result in enumerate(outcomes[swap]):
+                seat = 1 + i % 2
+                holder = 3 - seat if swap else seat
+                times = [dict(Seat=s, Turn=0, Ms=2 if s == holder else 6) for s in (1, 2)]
+                # 第一副牌固定后手，物理座 1 和真实先手不总是一致。
+                for turn, s in enumerate((3 - seat, seat), 1):
+                    times.extend(dict(Seat=s, Turn=turn, Ms=t) for t in ((4, 8) if s == holder else (18,)))
+                row = dict(Seed=100 + i // 2, Seat=seat, FirstSeat=3 - seat, Primary="A", Opponent="B",
+                           Turns=3, Winner=dict(W=holder, D=0, L=3 - holder)[result],
+                           Steps=2 - swap, OpponentSteps=1 + swap, AvgDecisionMs=18 if swap else 6,
+                           DecisionTimes=times, TurnsSeat1=1, TurnsSeat2=1)
+                row[f"MissedFreeDamageSeat{holder}"] = int((swap, i) in hits)
+                row[f"MissedFreeDamageSeat{3 - holder}"] = 1
+                rows.append(json.dumps(row))
+            (folder / f"{prefix}-0.jsonl").write_text("\n".join(rows if folder == ref else rows[::-1]))
+    return ref, cur, [train]
+
+
+def test_matched_pass_by_actual_holder_and_role(duel):
+    report = run(*duel)
+    a, b = report["reference"], report["candidate"]
+    assert [(r["wins"], r["draws"], r["losses"]) for r in (a, b)] == [(4, 2, 2), (5, 2, 1)]
+    assert a["holder"]["flagged_games"] == 3 and b["holder"]["flag_rate_per_end"] == .25
+    assert b["other"]["flagged_games"] == 8
+    assert [(s["decisions"], s["avg_mulligan_ms"], s["avg_decision_ms"]) for s in
+            (b["holder"], b["other"])] == [(16, 2, 6), (8, 6, 18)]
+    assert report["outcomes_by_holder_flag"] == dict(reference_only={"L->W": 2}, candidate_only={"W->D": 1},
+                                                      both={"W->W": 1}, neither={"W->W": 2, "D->L": 1, "D->D": 1})
+    delta = report["flagged_game_delta"]
+    assert delta["delta"] == -.125
+    assert delta["ci95"] == pytest.approx([-.125 - 1.95996398454 / 8, -.125 + 1.95996398454 / 8])
+
+
+def test_same_round_and_seat_wins_can_change_seed_histogram(duel):
+    path = duel[0] / "opponent-0.jsonl"
+    rows = list(records([path]))
+    for row in rows:
+        row["Seed"] = 201 - row["Seed"]
+    path.write_text("\n".join(map(json.dumps, rows)))
+    with pytest.raises(ValueError, match="histogram for combined"):
+        run(*duel)
+
+
+def test_missing_completion_or_wrong_physical_seat(duel):
+    path = duel[1] / "duel.json"
+    summary = json.loads(path.read_text())
+    summary["opponent"].update(first_wins=2, second_wins=1)
+    path.write_text(json.dumps(summary))
+    with pytest.raises(ValueError, match="seat wins"):
+        run(*duel)
+    path.unlink()
+    with pytest.raises(ValueError, match="completed"):
+        run(*duel)
+
+
+def test_ports_are_checked_per_role_and_need_not_match_between_runs(duel):
+    path = duel[1] / "server.log"
+    path.write_text("READY 18\n")
+    with pytest.raises(ValueError, match="candidate service port"):
+        run(*duel)
+    launch = duel[1] / "duel-run.tsv"
+    launch.write_text(launch.read_text().replace("candidate_port\t8", "candidate_port\t18"))
+    assert run(*duel)["games"] == 8
+
+
+def test_no_manual_end_is_separate_and_missing_counts_fail(duel):
+    for swap, prefix in enumerate(("primary", "opponent")):
+        path = duel[0] / f"{prefix}-0.jsonl"
+        rows = list(records([path]))
+        for row in rows:
+            holder = 3 - row["Seat"] if swap else row["Seat"]
+            row[f"TurnsSeat{holder}"] = row[f"MissedFreeDamageSeat{holder}"] = 0
+        path.write_text("\n".join(map(json.dumps, rows)))
+    result = run(*duel)
+    assert result["reference"]["holder"]["flag_rate_per_end"] is None
+    assert result["reference"]["holder"]["games_without_end"] == 8
+    assert set(result["outcomes_by_holder_flag"]) == {"missing_end"}
+    del rows[0]["MissedFreeDamageSeat1"]
+    path.write_text("\n".join(map(json.dumps, rows)))
+    with pytest.raises(ValueError, match="end-turn counters"):
+        run(*duel)
+
+
+def test_correct_games_in_incorrect_shards(duel):
+    for folder in duel[:2]:
+        metadata = folder / "duel-run.tsv"
+        metadata.write_text(metadata.read_text().replace("shards\t1", "shards\t2"))
+        for prefix in ("primary", "opponent"):
+            rows = list(records([folder / f"{prefix}-0.jsonl"]))
+            for i in (0, 1):
+                seed = 101 - i if folder == duel[1] else 100 + i
+                (folder / f"{prefix}-{i}.jsonl").write_text("\n".join(json.dumps(r) for r in rows if r["Seed"] == seed))
+    with pytest.raises(ValueError, match="Wrong shard"):
+        run(*duel)
+
+
+def test_matching_but_wrong_start_in_both_runs(duel, monkeypatch):
+    monkeypatch.setattr(deck_pool, "decode_deck", lambda c: deck_pool.Deck(2, "MAGE", Counter(c), Counter(), Counter()))
+    for first in (1, 2):
+        for folder in duel[:2]:
+            for part in folder.glob("*.jsonl"):
+                rows = [dict(row, FirstSeat=first) for row in records([part])]
+                part.write_text("\n".join(map(json.dumps, rows)))
+        if first == 1:
+            assert run(*duel)["games"] == 8
+        else:
+            with pytest.raises(ValueError, match="starting seat"):
+                run(*duel)
