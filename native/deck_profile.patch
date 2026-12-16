@@ -1,0 +1,155 @@
+diff --git a/native/inference.h b/native/inference.h
+--- a/native/inference.h
++++ b/native/inference.h
+@@ -9,4 +9,5 @@
+ #include <torch/script.h>
+ #include <atomic>
++#include <chrono>
+ #include <deque>
+ #include <map>
+@@ -249,4 +250,35 @@
+ }
+
++// 仅用于同步 deck_v2 服务。每次 stats 报告上个阶段，绝不在批内输出日志。
++struct DeckMeter {
++    static int64_t now() {
++        using namespace std::chrono;
++        return duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
++    }
++
++    struct Cell {
++        int64_t blocks = 0, rows = 0, ns = 0, prepared = 0, misses = 0, miss_ns = 0, encoded = 0;
++    } cells[2][5]{};
++    struct Op {
++        int64_t frames = 0, rows = 0, forward_ns = 0, other_ns = 0;
++    } ops[4]{};
++    int64_t polls = 0, both = 0, clears = 0, collect = 0, policy = 0, value = 0, send = 0;
++    int64_t encoded = 0, deck_host = 0;
++
++    void report(std::ostream& out) {
++        out << "Deck profile " << polls << ' ' << both << ' ' << clears << ' ' << collect << ' '
++            << policy << ' ' << value << ' ' << send << ' ' << deck_host;
++        for (int i = 1; i <= 3; ++i) {
++            auto& op = ops[i];
++            out << ' ' << op.frames << ' ' << op.rows << ' ' << op.forward_ns << ' ' << op.other_ns;
++        }
++        for (auto& side : cells) for (auto& c : side)
++            out << ' ' << c.blocks << ' ' << c.rows << ' ' << c.ns << ' ' << c.prepared
++                << ' ' << c.misses << ' ' << c.miss_ns << ' ' << c.encoded;
++        out << '\n';
++        *this = {};
++    }
++};
++
+ struct Engine {
+     torch::jit::Module model;
+@@ -261,4 +293,5 @@
+     std::map<std::pair<int64_t, int64_t>, std::map<Deck, Encoded>> deck_cache{};
+     size_t deck_bytes = 0;
++    DeckMeter meter{};
+
+     Encoded encode_decks(const std::map<Deck, int64_t>& decks, int64_t width) {
+@@ -271,4 +304,5 @@
+             auto it = cached.find(deck);
+             if (it == cached.end()) {
++                meter.encoded += count;
+                 auto cards = at::zeros({count, width, 4}, at::kLong);
+                 for (const auto& [key, row] : decks)
+@@ -282,4 +316,5 @@
+                     if (deck_bytes + bytes > limit) {
+                         deck_cache.clear();
++                        ++meter.clears;
+                         deck_bytes = 0;
+                     }
+@@ -343,5 +378,7 @@
+             width = std::max(width, int64_t(row->starting.size() / 4));
+         }
++        auto start_deck = DeckMeter::now();
+         auto [memory, mask] = encode_decks(decks, width);
++        meter.deck_host += DeckMeter::now() - start_deck;
+         auto fill_counts = [&](at::Tensor events) {
+             auto* dst = events.data_ptr<float>();
+@@ -486,5 +523,19 @@
+                 // 多牌组要等异步合批结束后才知道是否有对应的图。
+                 if (!masks.deck_context) fallback += batch.size();
++                int bin = s.rows <= 8 ? 0 : s.rows <= 32 ? 1 : s.rows <= 64 ? 2 : s.rows <= 128 ? 3 : 4;
++                auto& cell = meter.cells[!policy][bin];
++                auto ready = prepared_rows.load(), encoded = meter.encoded;
++                auto t = DeckMeter::now();
+                 exact(batch);
++                auto elapsed = DeckMeter::now() - t;
++                ++cell.blocks;
++                cell.rows += s.rows;
++                cell.ns += elapsed;
++                cell.prepared += prepared_rows.load() - ready;
++                if (meter.encoded > encoded) {
++                    ++cell.misses;
++                    cell.miss_ns += elapsed;
++                    cell.encoded += meter.encoded - encoded;
++                }
+                 continue;
+             }
+diff --git a/native/policy_server.cpp b/native/policy_server.cpp
+--- a/native/policy_server.cpp
++++ b/native/policy_server.cpp
+@@ -142,9 +142,10 @@
+ }
+
+-static string control(string command, const string& vocab, const Engine& engine) {
++static string control(string command, const string& vocab, Engine& engine) {
+     erase_if(command, [](unsigned char c) { return isspace(c); });
+     if (command == R"({"op":"vocab","slot":0})" || command == R"({"op":"vocab"})")
+         return vocab;
+     if (command == R"({"op":"stats"})") {
++        engine.meter.report(cerr);
+         if (engine.prepared != deck_inputs::Mode::off)
+             cerr << "Deck prepared rows=" << engine.prepared_rows << '\n';
+@@ -176,4 +177,6 @@
+     model.eval();
+     wire::Masks masks(meta.at("preprocess").empty() ? "3 none " + meta.at("eot_v3") : meta.at("preprocess"));
++    if (!masks.history || !masks.deck_context)
++        throw invalid_argument("Deck profile requires deck_v2");
+     Engine engine{std::move(model), masks, {}};
+     if (auto* value = getenv("HEARTHPILOT_DECK_GRAPHS"))
+@@ -222,4 +225,6 @@
+         if (ready < 0 && errno == EINTR) continue;
+         checked(ready);
++        using inference::DeckMeter;
++        auto received = DeckMeter::now();
+         if (fds[0].revents & POLLIN) {
+             int fd = checked(accept(listener, nullptr, nullptr));
+@@ -271,6 +276,9 @@
+         // 无历史模型复用混合批次。带历史时，策略和估值的补齐宽度与重算规则不同。
+         ExactWorker::Job job;
++        auto start = DeckMeter::now();
+         engine.predict(batch, true, job.batches);
++        auto boundary = DeckMeter::now();
+         engine.predict(values, false, job.batches);
++        auto end = DeckMeter::now();
+         engine.predict_groups(groups[0], 4);
+         engine.predict_groups(groups[1], 5);
+@@ -278,4 +286,10 @@
+             auto& client = clients.at(fd);
+             auto& request = client.request;
++            auto& op = engine.meter.ops[request.op];
++            ++op.frames;
++            op.rows += request.rows.size();
++            op.forward_ns += end - start;
++            if (!batch.empty() && !values.empty())
++                op.other_ns += request.op == 2 ? boundary - start : end - boundary;
+             if (request.op < 4 && ranges::any_of(request.rows, [](const auto& row) { return row.output.empty(); })) {
+                 client.busy = true;
+@@ -283,4 +297,13 @@
+             } else send_frame(fd, request.response());
+         }
++        if (!pending.empty()) {
++            auto& m = engine.meter;
++            ++m.polls;
++            m.both += !batch.empty() && !values.empty();
++            m.collect += start - received;
++            m.policy += boundary - start;
++            m.value += end - boundary;
++            m.send += DeckMeter::now() - end;
++        }
+         if (!job.batches.empty()) exact.submit(std::move(job), engine);
+     }

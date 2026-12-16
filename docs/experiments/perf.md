@@ -2844,3 +2844,28 @@ python -B native/bench_recent_duel.py "$build" "$recent" "$query" "$r12a" "$out/
 - 热身后及两轮结束各读一次两端统计，核导出元数据、端口、角色、程序路径及排表。每臂 `summary.json` 给出两轮计数差、缓存、搜索拒绝、原胜率和事后判负。末表引擎秒取两轮各自最慢分片之和，决策均值不含换牌，P95/P99 为**回合**累计。按真实批次核未预处理行。B 若无退化，`split_calls / batches` 才是 1–32 行批次占比。若主耗时落在大批，不能将单行加速套用到整局。原服务没有分方法直方图及起始牌表缓存计数。
 - 重复臂按主线配对报告复核。另以首臂为准，按两轮、种子、座位及真实先手比较去时间后的逐局摘要。跨批 BF16、搜索分歧及模拟拒绝均可能改变耗时，`RECENT_DUEL_OK` 只确认整局及计数核验完成。这里不含逐动作轨迹。64 个种子只用于复验目标并发，未覆盖 9410847。
 - 2026-12-16，Mac 无模型小替身配合主线 `fc65573` 的报告程序通过 ABBA 和 C，覆盖软链输出目录、角色切换、预热扣除和重复臂对照。旧实战 readquery 的 16 片日志末尾复核出 R12a 送服 2,899,227 行，引擎 351.7776 秒。尚无新版 8×6 复验结果。
+
+### 只在独立服务细分实际批量和等待
+
+如果 A/B 仍有明显延迟，在新目录给原版候选服务应用[诊断补丁](../../native/deck_profile.patch)。只接受 `deck_v2`。R12a、引擎、正常计时和原服务都沿用上一节。补丁不切换预处理、不启用拆图、不调换请求、不增加 CUDA 同步，原有 `stats` 响应不变。额外计数按阶段写入候选服务的标准错误。诊断目标不可用作正式计时目标。
+
+```sh
+set -e
+mkdir "$out/probe" "$out/probe/native"
+cp native/{Makefile,policy_server.cpp,wire.h,inference.h,deck_inputs.h} "$out/probe/native/"
+patch -s -p1 -d "$out/probe" < native/deck_profile.patch
+CUDA_VISIBLE_DEVICES='' make -C "$out/probe/native" -j1 build/policy_server
+meter="$out/probe/native/build/policy_server"
+HEARTHPILOT_DECK_GRAPHS=0 HEARTHPILOT_DECK_PREP=1 python -B native/bench_policy_service.py \
+    "$meter" "$shard" "query=$query" --data-index "$index" --reference "$build/policy_server" \
+    --warmup 12 --repeat 100 --batch-drift >"$out/reference.jsonl" 2>"$out/reference.log" &&
+python -B native/bench_recent_duel.py "$build" "$meter" "$query" "$r12a" "$out/profile" \
+    --training "$train1" "$train2" --first 9410000 --seeds 64 --shards 8 --workers 6 --order P
+```
+
+在 Bash 中沿用原 `CXX`、`CXXFLAGS`、`LIBTORCH` 和 `CUDA_HOME`。由主控先独立单文件编译，再在授权窗口完成同批逐字节核验及一次 P。用 `1-P/summary.json` 中 `service.candidate` 的两轮 `profile` 分别判断。
+
+- 活跃轮从 `poll` 返回到结束分为收取及解码、策略、估值、回包。只计有完整请求的轮次。不含排队、空闲等待及仅收到部分帧的轮次。策略和估值各分 1–8、9–32、33–64、65–128、129–256 行五档，含 `input.read` 的原有同步。先看两段墙钟、每档墙钟和分支策略实际行数，再看预处理覆盖。不能把批次数占比当成时间占比。
+- `ops` 按单行策略、估值、批量策略统计请求数和行数。`forward_ns` 按请求累加所在轮的两段前向，`other_ns` 是其中同轮另一方法的时长。单行和批量策略的 `other_ns` 对应结果已就绪后仍在等估值的请求时间。各请求可能重叠，不能从整局秒数直接扣除。统计包括换牌。
+- `misses` 是需整块重算起始牌表的块数，`encoded` 是实际重算的牌表数，`clears` 是容量清空次数。`miss_ns` 包含这些块的整个原尺寸前向，只能给出该部分可省时间的宽松上界。`deck_host_ns` 为 `encode_decks` 主机调用时间，和前向有重叠，也不能代表 GPU 核函数耗时。
+- Mac 仅做补丁正反应用、恢复文件逐字节比较、构建命令预览和无模型替身。核对了十档分块与三类请求的行数、预处理覆盖及错误统计的拒绝。尚未编译或进行实机诊断。
