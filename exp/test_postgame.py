@@ -386,6 +386,29 @@ class PostgameTest(unittest.TestCase):
             self.assertEqual(rows[2]["actual"], dict(type="CHOOSE", source=result, target=0) if result else None)
             self.assertIsNone(rows[0]["actual"])
 
+    def test_discover_choice_in_the_next_send_line_only_updates_the_observation(self):
+        self.log.write_text(choices())
+        requests, _ = review(self.log, 1, code())
+        send = "GameState.SendChoices() - id=43"
+        header = send + " ChoiceType=GENERAL"
+        pick = ("\nD 10:35:12.1234567 GameState.SendChoices() -     m_chosenEntities[0]="
+                "[entityName=x id=73 zone=SETASIDE zonePos=0 cardId=CORE_EX1_391 player=1]")
+        second = pick.replace("73", "74").replace("CORE_EX1_391", "CATA_581")
+        for suffix, result in (
+            (pick, 73), (second, 74), (pick + second.replace("[0]", "[1]"), None),
+            (pick.replace("player=1", "player=2"), None), (pick.replace("[0]", "[1]"), None),
+            (pick.replace("391", "606"), None), (pick.replace("SendChoices", "DebugPrintEntitiesChosen"), None),
+            ("\nother event" + pick, None),
+        ):
+            self.log.write_text(choices().replace(send, header + suffix))
+            current, rows = review(self.log, 1, code())
+            self.assertEqual(current, requests)
+            self.assertEqual(len(rows), 3)
+            self.assertEqual(rows[2]["actual"], dict(type="CHOOSE", source=result, target=0) if result else None)
+        for wrong in (send, header.replace("GENERAL", "MULLIGAN"), header.replace("43", "44")):
+            self.log.write_text(choices().replace(send, wrong + pick))
+            self.assertIsNone(review(self.log, 1, code())[1][2].get("actual"))
+
     def test_checks_requests_and_models_before_revealing_results(self):
         requests = review(self.log, 1, code())[0]
         runs = {}

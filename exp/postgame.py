@@ -212,10 +212,20 @@ def actual(line, options, tracker, req):
                 position=fields.get("Position"))
 
 
-def sent_choice(tail, local, req):
-    # 仅接受与选择编号同行的一张明牌。换牌集合的极性及跨行回显都不推断。
-    match = re.fullmatch(r"\s+m_chosenEntities\[0\]=\[([^\[\]]+)\]\s*", tail)
-    if req["type"] != "choose" or not match:
+def sent_choice(tail, following, local, req):
+    if req["type"] != "choose":
+        return None
+    # 只在冻结请求后读相邻的本次发送。不能用服务器稍后的回显补选项。
+    detail = re.compile(r"GameState\.SendChoices\(\)\s*-\s*(m_chosenEntities.*)")
+    if tail.strip() == "ChoiceType=GENERAL":
+        next_line = following and detail.search(following[0][1])
+        if not next_line:
+            return None
+        tail, following = next_line[1], following[1:]
+    if following and detail.search(following[0][1]):
+        return None
+    match = re.fullmatch(r"m_chosenEntities\[0\]=\[([^\[\]]+)\]", tail.strip())
+    if not match:
         return None
     pairs = RE_BLOCK_REF_FIELD.findall(match[1])
     fields = dict(pairs)
@@ -288,7 +298,7 @@ def review(path, number, code="", answers=()):
     incomplete = False
     sent = set()
     requests, rows = [], []
-    for i, line in lines:
+    for pos, (i, line) in enumerate(lines):
         send = re.search(r"GameState\.SendOption\(\)\s*-\s*", line)
         choice = re.search(r"GameState\.SendChoices\(\)\s*-\s*id=(\d+)\b", line)
         if send or choice:
@@ -307,7 +317,8 @@ def review(path, number, code="", answers=()):
                 requests.append(json.dumps(req, separators=(",", ":")))
                 row["kind"] = req["type"]
                 row["actual"] = (actual(line, options, tracker, req) if send
-                                 else sent_choice(line[choice.end():], tracker.local_player_id, req))
+                                 else sent_choice(line[choice.end():], lines[pos + 1:pos + 3],
+                                                  tracker.local_player_id, req))
                 row["models"] = [compare(tracker, req, row["actual"], a[row["request"]]) for a in answers]
             else:
                 row["skip"] = reason
