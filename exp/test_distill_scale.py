@@ -420,7 +420,8 @@ def test_validation_workers_can_change_at_resume(tmp_path, compressed_tail, monk
     compare()
 
 
-def test_exit_skip_epoch_copies_preserves_tail_recovery_and_evaluation(tmp_path, compressed_tail):
+@pytest.mark.parametrize("flat", [False, True])
+def test_exit_skip_epoch_copies_preserves_tail_recovery_and_evaluation(tmp_path, compressed_tail, flat):
     args, _ = compressed_tail
     prior = tmp_path / "init.pt"
     auto.save_checkpoint(prior, tiny(5, 18, mask_hand_age=True), VOCAB)
@@ -429,7 +430,10 @@ def test_exit_skip_epoch_copies_preserves_tail_recovery_and_evaluation(tmp_path,
         argv = ["auto", "exit", "--init", str(prior), "--no-omniscient-critic", "--device", "cpu",
                 "--update-epochs", "1", "--batch-games", "4", "--seed", "42", "--offline-dirs", str(tmp_path),
                 "--data-index", str(args.data_index), "--holdout-seeds", str(args.holdout_seeds),
-                "--defer-holdout", "--out", str(tmp_path / name), *flags]
+                "--defer-holdout", "--out", str(tmp_path / name)]
+        if flat:
+            argv.extend(["--flat-lr-scale", "10"])
+        argv.extend(flags)
         with patch.object(sys, "argv", argv):
             auto.main()
 
@@ -467,7 +471,12 @@ def test_exit_skip_epoch_copies_preserves_tail_recovery_and_evaluation(tmp_path,
         run("split", "--save-every", "1")
     assert {p.name for p in split.glob("*.pt")} == {"resume.pt"}
     stopped = torch.load(split / "resume.pt", weights_only=True)
-    assert len(stopped["updates"]) == 1 and "skip_epoch_copies" not in json.loads(stopped["settings"])["options"]
+    options = json.loads(stopped["settings"])["options"]
+    assert len(stopped["updates"]) == 1 and "skip_epoch_copies" not in options
+    assert options.get("flat_lr_scale") == (10 if flat else None)
+    assert ("flat_lr_scale" in options) == flat
+    with pytest.raises(ValueError, match="Resume requires"):
+        run("split", skip, "--resume", "--flat-lr-scale", "1")
     with pytest.raises(ValueError, match="Resume requires"):
         run("split", skip, "--resume", "--lr", ".001")
     with patch.object(auto, "online_update", wraps=update) as resumed:

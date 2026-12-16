@@ -1,4 +1,4 @@
-"""t-base 只增加 D2 扁平交互，不接入静态牌表、计数或事件。"""
+"""V3 迁移蒸馏与离线 ExIt 只增加 D2 扁平交互，不接入静态牌表、计数或事件。"""
 
 from dataclasses import replace
 import json
@@ -11,7 +11,7 @@ from decision_probe_modules import ModuleProbe
 from distill_curve import curves, read_run
 from distill_probe import parameter_counts
 from export_native_policy import Policy, export
-from test_decision_probe_modules import models
+from test_decision_probe_modules import game as duplicate_game, models
 from test_distill_resume import tiny
 from test_train_distill import VOCAB, game
 from test_v4 import action_game, inputs_for
@@ -90,6 +90,83 @@ def test_base_flat_is_an_isolated_transfer_option(monkeypatch, flags):
                                       "--student", "base", "--out", "out", *flags])
     with pytest.raises(SystemExit):
         train_distill.main()
+
+
+@pytest.mark.parametrize("options", [
+    [], ["--offline-dirs", "data", "--dry-run-target-kl"], ["--offline-dirs", "data", "--history-mode", "full"],
+    ["--offline-dirs", "data", "--delta-arch", "2"],
+    ["--offline-dirs", "data", "--flat-lr-scale", "0"], ["--offline-dirs", "data", "--flat-lr-scale", "nan"],
+])
+def test_exit_flat_requires_offline_training_and_a_positive_scale(monkeypatch, tmp_path, options):
+    monkeypatch.setattr(sys, "argv", ["auto", "exit", "--init", "old", "--device", "cpu", "--out", str(tmp_path),
+                                      "--flat-lr-scale", "10", *options])
+    with pytest.raises(SystemExit):
+        auto.main()
+
+
+@pytest.mark.parametrize("explicit_prior", [False, True])
+def test_exit_flat_retains_v3_targets_and_regularizer_even_for_duplicates(tmp_path, monkeypatch, explicit_prior):
+    old = auto.AutoStoneNet(5, replace(tiny(5, 41).config, use_omniscient_critic=True, use_delta_head=True))
+    old.dense_mean.fill_(.3)
+    old.sem_emb[1:].normal_()
+    prior = tmp_path / "prior.pt"
+    auto.save_checkpoint(prior, old, VOCAB)
+    shard = tmp_path / "rollout-0.jsonl"
+    shard.write_text("".join(json.dumps(dict(duplicate_game(), Seed=i)) + "\n" for i in (1, 2, 10)))
+    argv = ["auto", "exit", "--init", str(prior), "--device", "cpu", "--lr", "3e-6", "--batch-games", "2",
+            "--no-omniscient-critic", "--mask-hand-age", "--seed", "42",
+            "--update-epochs", "1", "--save-every", "1", "--skip-epoch-copies"]
+    if explicit_prior:
+        other = tmp_path / "other.pt"
+        auto.save_checkpoint(other, tiny(5, 43), VOCAB)
+        argv.extend(["--offline-pairs", f"{tmp_path}={other}"])
+    else:
+        argv.extend(["--offline-dirs", str(tmp_path)])
+    targets = []
+
+    def capture(fn):
+        def checked(*args, **kwargs):
+            result = fn(*args, **kwargs)
+            targets.append(result)
+            return result
+        return checked
+
+    monkeypatch.setattr(auto, "search_policy_target", capture(auto.search_policy_target))
+    monkeypatch.setattr(auto, "prepare_online_targets", capture(auto.prepare_online_targets))
+
+    def run(name, *flags):
+        out = tmp_path / name
+        monkeypatch.setattr(sys, "argv", [*argv, "--out", str(out), *flags])
+        auto.main()
+        return torch.load(out / "resume.pt", weights_only=True)
+
+    base = run("base")
+    expected = targets.copy()
+    targets.clear()
+    flat = run("flat", "--flat-lr-scale", "10", "--history-mode", "none")
+    assert len(targets) == 4  # 初次验证、训练 TD 与搜索目标、末步验证
+    torch.testing.assert_close(targets, expected, atol=0, rtol=0)
+    assert torch.equal(base["rng"], flat["rng"]) and base["ids"] == flat["ids"]
+    for key in ("val_eot_vf", "val_turn0_vf"):
+        assert base["pre"][key] == flat["pre"][key] is not None
+    assert base["updates"][0]["vf_loss"] == flat["updates"][0]["vf_loss"]
+    assert abs(base["updates"][0]["kl_self"]) < 1e-6 < flat["updates"][0]["kl_self"]
+    assert flat["updates"][0]["kl_bc"] == flat["updates"][0]["kl_self"]
+    assert flat["updates"][0]["priv_vf_loss"] == 0
+    assert json.loads((tmp_path / "flat/exit-log.jsonl").read_text())["flat_lr_scale"] == 10
+    groups = flat["optimizer"]["param_groups"]
+    assert [(len(g["params"]), g["weight_decay"]) for g in groups if g.get("lr_scale") == 10] == [(1, .01)]
+    for g in groups:
+        assert g["lr"] == pytest.approx(3e-6 * g.get("lr_scale", 1))
+    final = tmp_path / "flat/final.pt"
+    assert torch.load(final, weights_only=True)["flat_lr_scale"] == 10
+    net, vocab = auto.load_checkpoint(final, "cpu")
+    assert net.config.action_head == "flat" and net.config.mask_hand_age and vocab == VOCAB
+    assert net.priv_critic is None and net.delta_adv_head is None and net.pol_interaction.weight.count_nonzero()
+    assert torch.equal(net.dense_mean, old.dense_mean) and torch.equal(net.sem_emb, old.sem_emb)
+    torch.testing.assert_close(net.state_dict(), flat["state_dict"], atol=0, rtol=0)
+    if not explicit_prior:
+        export(final, shard, tmp_path / "native", device="cpu", expect_student="base", expect_action_head="flat")
 
 
 @pytest.mark.parametrize("lam", [1., .8])

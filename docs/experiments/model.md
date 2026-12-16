@@ -2726,3 +2726,23 @@ cat "$check/"*.time
 本项使用第十一批原始分片和对应索引。给既有多臂 `distill_probe.py --all` 加 `--d1-flat multideck d1-both d2-flat mixed-flat`，四个参数依次引用 C、D1 双项、D2 扁平、联合组的 `--model` 名称。若沿用上例命名则加 `--d1-flat c d1 flat both`。需同批 `--data-index` 和每组原目录的 `final.pt`、`resume.pt`。有留出时传训练时的 `--holdout-seeds` 和 `--defer-holdout`。工具核对随机蒸馏配方、固定语义表、训练统计、末步预算和验证游标，不能替代采集审计或从末步反推全部初始权重。
 
 `validation.d1_flat` 在同一决策上求 `(联合−D1)−(flat−C)`，按行加权，同种子两座归入一簇。KL 为负表示加 flat 后在 D1 上降幅更大。动作数各档只用本档出现的种子，单簇没有区间，空档只记计数。95% 区间只计验证种子的波动，原报告及 CSV 不变。主线 `ee49b49` 在 dt RTX 5090 复核第十一批 Top100、训练种子 42、1,843 步。410 个验证种子共 63,704 行，整体 KL 交互 −.000295 [−.002249, +.001660]，未能确认额外收益。第十二批模拟队列复用旧离库记录，仅供诊断。
+
+### 2026-12-16 · A′ 同轮训练扁平动作头
+
+第十一批开发数据（`ee49b49`，dt RTX 5090，Top100，种子 42）的 t-flat 相对 A′ 策略 KL 低 .000204，回合末对数损失高 .002992、AUC 低 .002268。直接把十倍学习率训练的交互投影移到 t-base 未见可靠收益。候选 exflat 在 A′ 的同一轮离线 ExIt 中联合训练公开主干、价值头和零初始化的动作交互投影。保留原 V3 的冻结正则参照，采集先验按原规则取 `--init` 或显式 `--offline-pairs`，TD 和搜索目标不变。仅学生平分重复动作。与 t-flat 共用 `none_v2`，不含私有、时钟或差分价值头。
+
+主控用队列修复后重新采集并审计的 8,192 局全池，复用本批索引、A′ 与 t-flat 末步，只加以下一组。7,372 局一轮 1,843 步，ExIt 主干恒定 3e−6，只有交互投影用 `10 × 1009.1 / 1843 ≈ 5.475312` 倍，使其名义学习率总和约等于 t-flat 十倍分支的 .030273。预热、调度、损失及 AdamW 实际更新仍不同。中断时原训练命令加 `--resume`，保持原始 `--init`、倍率及分片顺序。
+
+```bash
+data=(--offline-dirs "${dirs[@]}" --data-index "$index" --mask-hand-age --device cuda)
+python exp/train_autostone.py exit "${data[@]}" --init "$r12a" --seed 42 --batch-games 4 --bf16 \
+    --lr 3e-6 --update-epochs 1 --eot-mask-version 3 --no-omniscient-critic --flat-lr-scale 5.475312 \
+    --save-every 500 --skip-epoch-copies --out "$out/exflat"
+python exp/distill_probe.py "${data[@]}" --all --collector "$r12a" --model "aprime=$out/aprime/final.pt" \
+    --model "exflat=$out/exflat/final.pt" --model "t-flat=$out/t-flat/final.pt" \
+    --reference exflat aprime --reference t-flat exflat > "$out/exflat/probe.json"
+python exp/export_native_policy.py "$out/exflat/final.pt" "$out/example/sample.jsonl" "$out/exflat/native" \
+    --expect-student base --expect-action-head flat --device cuda
+```
+
+先同批核对 A′ 和 exflat 的实际更新数、搜索监督数、开局与回合末价值、策略 KL 及首选概率差，再按原生回包和四局配对判断收益。t-flat 相对 exflat 同时改变训练方法，只作路线参照。基于 `9fadcf1` 的本线实现仅完成静态检查，压缩尾批恢复、冻结参照、重复动作和 BF16 导出夹具待主控运行。尚无新模型成绩。
