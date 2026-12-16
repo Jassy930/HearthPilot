@@ -1,4 +1,4 @@
-"""用同一份单路录制比较 1×8 与 2×4 原生搜索。仅限 Linux CPU，不运行模型。"""
+"""用同一份单路录制比较原生搜索的分片或回包节奏。仅限 Linux CPU，不运行模型。"""
 import argparse
 from collections import Counter, deque
 from contextlib import ExitStack
@@ -59,7 +59,12 @@ def process_cpu(pid):
     return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
 
 
-def serve(stack, engines, tape):
+def recent_replies(last, now):
+    # 下帧抵达即移出。连接可能活到整个进程结束，不能无限等它再发一帧。
+    return [sent + .008 for _, sent in last.values() if sent + .008 > now]
+
+
+def serve(stack, engines, tape, pace=None):
     control, replies, counts, branches = tape
     remaining, links = counts.copy(), branches.copy()
     clients, spans, last = {}, {}, {}
@@ -74,7 +79,13 @@ def serve(stack, engines, tape):
         return stream
 
     # 每个进程先请求一次词表。两边都到达后再放行，以区分额外进程的初始化成本。
-    for listener in engines:
+    for i, (listener, child) in enumerate(engines.items()):
+        deadline = time.monotonic() + listener.gettimeout()
+        while not select.select([listener], [], [], .1)[0]:
+            if child.poll() is not None:
+                raise RuntimeError(f"引擎在词表连接前退出，退出码 {child.returncode}，见 rollout-{i}.log")
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"等待词表连接超时，见 rollout-{i}.log")
         if read_frame(accept(listener)) != control:
             raise ValueError("客户端与录制词表请求不符")
     init_cpu = sum(process_cpu(child.pid) for child in engines.values())
@@ -85,14 +96,35 @@ def serve(stack, engines, tape):
     # 延迟各自从收齐请求起算，不把并发连接串成每帧一次 sleep。
     pending = deque()
     delay = 0.0
+    recent = Counter()
+    held = 0
+    blocked = None
+    blocked_seconds = 0.0
     while clients:
-        while pending and pending[0][0] <= time.monotonic():
-            due, stream, request = pending.popleft()
+        timeout = 15
+        while pending:
+            due, stream, request = pending[0]
+            now = time.monotonic()
+            if now < due:
+                timeout = due - now
+                break
+            if pace is not None:
+                expiry = recent_replies(last, now)
+                if pace and len(expiry) >= 3:
+                    if blocked is None:
+                        held += 1
+                        blocked = now
+                    timeout = min(expiry) - now
+                    break
+                if blocked is not None:
+                    blocked_seconds += now - blocked
+                    blocked = None
+                recent[len(expiry)] += 1
+            pending.popleft()
             clients[stream].sendall(replies[request])
             sent = time.monotonic()
             delay += sent - due
             last[stream] = request, sent
-        timeout = max(0.0, pending[0][0] - time.monotonic()) if pending else 15
         readable, _, _ = select.select([*engines, *clients], [], [], timeout)
         if not readable and not pending:
             raise TimeoutError("未收到下一帧")
@@ -104,16 +136,17 @@ def serve(stack, engines, tape):
             if request is None:
                 if any(stream == source for _, stream, _ in pending):
                     raise ValueError("客户端未收完响应即退出")
+                last.pop(source, None)
                 del clients[source]
                 continue
             now = time.monotonic()
+            previous, sent = last.pop(source, (control, ready))
             if not remaining[request]:
                 raise ValueError(f"未知或多余请求，操作码 {request[0]}，长度 {len(request)}")
             remaining[request] -= 1
             spans.setdefault(source, [now, now])[1] = now
             if request[0] == 3:
                 # 不同连接的顺序可以交错，同一连接内发往分支的相邻帧须与单路录制一致。
-                previous, sent = last.get(source, (control, ready))
                 if not links[previous, request]:
                     raise ValueError(f"分支前序请求不符，操作码 {previous[0]} → 3")
                 links[previous, request] -= 1
@@ -132,13 +165,19 @@ def serve(stack, engines, tape):
         active += delta
         peak = max(peak, active)
     gaps.sort()
+    pacing = {}
+    if pace is not None:
+        if recent.total() != counts.total() or (pace and max(recent) >= 3):
+            raise ValueError("回包计数或并发限制不符")
+        pacing = dict(paced=pace, recent_peers=dict(sorted(recent.items())), held_replies=held,
+                      head_wait_seconds=blocked_seconds)
     return dict(init_cpu=init_cpu, ready=ready, connections=len(spans), peak_connections=peak,
                 span_seconds=sum(b - a for a, b in spans.values()), eight_seconds=full,
                 send_late_us=delay * 1e6 / counts.total(), consecutive=len(gaps), gap_seconds=sum(gaps),
-                gap_p95_us=gaps[(95 * len(gaps) - 1) // 100] * 1e6 if gaps else None)
+                gap_p95_us=gaps[(95 * len(gaps) - 1) // 100] * 1e6 if gaps else None, **pacing)
 
 
-def run(build, plan, tape, target, processes):
+def run(build, plan, tape, target, processes, pace=None):
     # RUSAGE_CHILDREN 只计已回收的进程，先收引擎即可分开统计压缩成本。
     def finish(group):
         for child in group:
@@ -182,7 +221,7 @@ def run(build, plan, tape, target, processes):
                     env=dict(os.environ, AUTOSTONE_BENCH_CLIENT_CACHE="1", CUDA_VISIBLE_DEVICES="")))
                 stack.callback(child.kill)
                 engines[listener] = child
-        result = serve(stack, engines, tape)
+        result = serve(stack, engines, tape, pace)
         engine = finish(engines.values())
         after = finish(packs)
     end = time.monotonic()
@@ -219,6 +258,12 @@ def run(build, plan, tape, target, processes):
     result.update(checked=checked, requests=counts.total(), rows=rows.total(),
                   branch_requests=branches.total(), cache=cache,
                   compressed=sum(p.stat().st_size for p in parts))
+    if pace is not None:
+        visits = checked["search_visits"]
+        cpu = result["user"] + result["system"]
+        result.update(after_vocab_visits_per_s=visits / result["after_vocab"],
+                      engine_cpu_us_per_visit=cpu * 1e6 / visits,
+                      after_vocab_cpu_us_per_visit=(cpu - result["init_cpu"]) * 1e6 / visits)
     print(json.dumps(result), flush=True)
     return result
 
@@ -228,7 +273,8 @@ def main():
     parser.add_argument("build", type=Path, help="与录制同版的 native/build")
     parser.add_argument("source", type=Path, help="含 plan.json、record.jsonl.zst、record.checked 和 rpc.zst 的录制目录")
     parser.add_argument("output", type=Path, help="新建的结果目录")
-    parser.add_argument("--reverse", action="store_true", help="先跑双进程")
+    parser.add_argument("--pace-replies", action="store_true", help="固定单进程八路，对比正常回包与限制同时恢复的连接数")
+    parser.add_argument("--reverse", action="store_true", help="先跑双进程，回包实验则先跑限流组")
     args = parser.parse_args()
     # 旧录制通过软链接复用，部分 zstd 版本默认跳过软链接。
     trace = (args.source / "rpc.zst").resolve(strict=True)
@@ -238,10 +284,15 @@ def main():
         if proc.wait():
             raise ValueError("录制解压失败")
     args.output.mkdir()
+    arms = [("open", 1, False), ("paced", 1, True)] if args.pace_replies else [("1", 1, None), ("2", 2, None)]
+    if args.reverse:
+        arms.reverse()
     results = [run(args.build.resolve(), args.source.resolve() / "plan.json", tape,
-                   args.output / str(n), n) for n in ((2, 1) if args.reverse else (1, 2))]
+                   args.output / name, n, pace) for name, n, pace in arms]
     if results[0]["cache"] != results[1]["cache"]:
         raise ValueError("两臂缓存计数不同")
+    if args.pace_replies and not any(r["held_replies"] for r in results):
+        raise ValueError("没有延迟过回包，无法判断收益")
     print("REPLAY_OK", flush=True)
 
 
