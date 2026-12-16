@@ -104,7 +104,7 @@ def timed_result(record, candidate, budget, turns, decisions, rewinds=None):
             raise ValueError("Invalid duel action index")
         seat, turn, ms = sample["Seat"], sample["Turn"], sample["Ms"]
         if (type(seat) is not int or seat not in (1, 2) or type(turn) is not int
-                or not 0 <= turn <= record["Turns"] or type(ms) not in (float, int)
+                or not 0 <= turn <= record["Turns"] + 1 or type(ms) not in (float, int)
                 or not math.isfinite(ms) or ms < 0):
             raise ValueError("Invalid decision time")
         if turn < previous:
@@ -156,6 +156,9 @@ def timed_result(record, candidate, budget, turns, decisions, rewinds=None):
             cost[seat, "first_timeouts"] += 1
             if clock in pending_stops:
                 cost[seat, "first_timeouts_with_prior_stop"] += 1
+    # 逐次倒退已核对重来证据。若恢复后当回合结算，临时的选择回合会比终局大一。
+    if previous > record["Turns"]:
+        raise ValueError("Invalid decision time")
     primary = record["Seat"]
     if steps[primary] != record["Steps"] or (1, 0) not in elapsed or (2, 0) not in elapsed:
         raise ValueError("Incomplete decision times")

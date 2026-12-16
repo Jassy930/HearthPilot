@@ -43,7 +43,7 @@ def replay(games, turns, seed, candidate, baseline):
         previous = seq[-1]["turn"] if seq else 0
         turn = t["Turn"]
         if (t["TelemetryErrorCount"] or t["ActorSeat"] not in (1, 2)
-                or not 0 < turn <= game["Turns"] or turn == previous or t["Winner"] != game["Winner"]
+                or not 0 < turn <= game["Turns"] + 1 or turn == previous or t["Winner"] != game["Winner"]
                 or t["GameTurns"] != game["Turns"] or (not t["Actions"] and not t["EndedByTerminal"])
                 or t["Deck"] != game["Primary" if own else "Opponent"]
                 or t["OppDeck"] != game["Opponent" if own else "Primary"]):
@@ -53,6 +53,7 @@ def replay(games, turns, seed, candidate, baseline):
             if not seq or not decisions[seat]:
                 raise ValueError(f"缺少回合或逐步记录，主座 {seat}")
             seq.extend([None] * (turn - previous - 1))
+        # 只有重来且恢复后当回合结算，才可能短暂超过终局回合。末帧仍须匹配结算。
         if turn < previous:
             i = consumed[seat]
             if i >= len(decisions[seat]) or not rewind_transition(decisions[seat], i):

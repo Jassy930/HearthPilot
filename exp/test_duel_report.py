@@ -795,6 +795,19 @@ class DuelReportTests(unittest.TestCase):
             with patch.dict(times[i], change), self.assertRaisesRegex(ValueError, "Invalid decision time"):
                 self.run_report()
 
+    def test_rewind_can_end_on_the_restored_turn(self):
+        for row in self.primary + self.swapped:
+            row.update(Turns=1, Steps=3, OpponentSteps=0, DecisionTimes=[
+                dict(Seat=s, Turn=t, Ms=6, LegalCount=2, LegalIndex=0)
+                for s, t in [(1, 0), (2, 0), (row["Seat"], 1), (row["Seat"], 2), (row["Seat"], 1)]])
+        report = analyze(self.plan, self.train, self.decks, self.primary, self.swapped, 10)
+        self.assertEqual(len(report["turn_rewinds"]), 8)
+        self.assertEqual(report["turn_budget"]["total"], report["total"])
+        times = self.primary[0]["DecisionTimes"]
+        for i, change in [(-2, dict(LegalIndex=1)), (-1, dict(Turn=2))]:
+            with patch.dict(times[i], change), self.assertRaisesRegex(ValueError, "Invalid decision time"):
+                self.run_report()
+
     def test_clock_rejects_legacy_incomplete_or_invalid_timing(self):
         for budget in (0, float("nan"), 10):
             with self.assertRaises(ValueError):

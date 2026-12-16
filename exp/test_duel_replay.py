@@ -69,7 +69,13 @@ class ReplayTest(unittest.TestCase):
         frames = replay([game, self.games[0]], turns, 4, "X", "Y")["matches"][0]["turns"]
         self.assertEqual([t["turn"] for t in frames], [1, 2, 1, 2])
         self.assertEqual((frames[1]["actor"], frames[1]["rewinder"]), (1, 0))
+        restored = game | dict(Turns=1, OpponentSteps=0, DecisionTimes=times[:3])
+        final = [t | dict(GameTurns=1) for t in turns[:2]] + self.turns
+        frames = replay([restored, self.games[0]], final, 4, "X", "Y")["matches"][0]["turns"]
+        self.assertEqual([t["turn"] for t in frames], [1, 2, 1])
         times[1]["LegalIndex"] = 1
+        with self.assertRaisesRegex(ValueError, "重来"):
+            replay([restored, self.games[0]], final, 4, "X", "Y")
         for evidence in (game, {k: v for k, v in game.items() if k != "DecisionTimes"}):
             with self.assertRaisesRegex(ValueError, "重来"):
                 replay([evidence, self.games[0]], turns, 4, "X", "Y")
