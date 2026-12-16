@@ -12,8 +12,6 @@ namespace SabberStoneCore.CardSets.Client.Sets
 {
     internal static class PastCorruptedAdditionalEffects
     {
-        private static readonly OfflinePoolFilter SevenCostMinions =
-            OfflinePoolFilter.Random(type: CardType.MINION, minCost: 7, maxCost: 7);
         private const string StageDiveBuff = "DMF_526e", MoontouchedBuff = "DMF_730e",
             NitroboostBuff = "YOP_015e", SoulFragment = "SCH_307t";
 
@@ -26,7 +24,7 @@ namespace SabberStoneCore.CardSets.Client.Sets
                     {
                         if (player.BoardZone.IsFull) return;
                         var context = new EffectContext(game, player.Id, source.Id);
-                        var summoned = context.PickRandomCard(SevenCostMinions);
+                        var summoned = context.PickRandomCard(BEPools.SevenCostMinions, recipeDbfId: BEPools.AuspiciousSpiritsDbfId);
                         if (summoned != null) context.Summon(summoned.Id);
                     }) };
                     break;
