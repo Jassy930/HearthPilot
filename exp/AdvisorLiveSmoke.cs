@@ -216,6 +216,14 @@ internal static partial class TurnValueExperiment
 
                 if (turn >= 3)
                 {
+                    var pick = BuildPostChoiceRequest(request, new LiveHandCardDto
+                        { EntityId = 109, CardId = "CS2_172", Cost = 2 }, false);
+                    var chosen = BuildLiveSnapshot(pick, meta, [], out _);
+                    var prior = chosen.HistoryFacts.Query;
+                    Require(VisiblePoweredUp(chosen.Player1.HandZone.Single(c => c.Card.Id == "MEND_043")) == !ownPlayed &&
+                        prior.Plays(prior.PreviousTurnOf(chosen.Player2.Id)).Where(f => f.EntityId == 0)
+                            .Select(f => f.Definition.Materialize().Id).SequenceEqual(request.OpponentLastTurnOtherPlayedCards),
+                        "Discovery changed the previous-turn play history or Heartroot Stones condition");
                     var heartroot = Action(state, PlayerTaskType.PLAY_CARD, t => t.Source.Card.Id == "MEND_043");
                     var afterHeartroot = state.Apply(heartroot).FingerprintGame.Player1;
                     Require(afterHeartroot.Hero.Armor - game.Player1.Hero.Armor == (ownPlayed ? 3 : 6),
