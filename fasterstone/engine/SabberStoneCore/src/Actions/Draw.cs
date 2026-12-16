@@ -147,14 +147,20 @@ namespace SabberStoneCore.Actions
         private static bool PreDrawPhase(Controller controller, bool emptySource = false)
         {
             if (!emptySource && !controller.DeckZone.IsEmpty) return true;
-            int fatigueDamage = controller.Hero.Fatigue == 0 ? 1 : controller.Hero.Fatigue + 1;
+            DrawFatigue(controller, 1);
+            return false;
+        }
+
+        // Only an unobservable immune tail may share a FATIGUE block and its final counter.
+        internal static void DrawFatigue(Controller controller, int attempts)
+        {
+            int fatigueDamage = DamageArithmetic.Add(controller.Hero.Fatigue, attempts);
             if (controller.Game.EmitPowerHistory)
                 controller.Game.PowerHistory.Add(PowerHistoryBuilder.BlockStart(BlockType.FATIGUE, controller.Hero.Id, "", -1, 0));
             // Advance on the draw attempt, including prevented or redirected damage.
             controller.Hero.Fatigue = fatigueDamage;
             using (controller.Game.Facts.Fatigue()) DamageCharFunc(controller.Hero, controller.Hero, fatigueDamage, false);
             if (controller.Game.EmitPowerHistory) controller.Game.PowerHistory.Add(PowerHistoryBuilder.BlockEnd());
-            return false;
         }
     }
 #pragma warning restore CS1591

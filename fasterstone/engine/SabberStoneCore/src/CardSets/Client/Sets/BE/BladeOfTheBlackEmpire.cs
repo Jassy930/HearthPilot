@@ -1,4 +1,5 @@
 using System.Linq;
+using SabberStoneCore.Actions;
 using SabberStoneCore.EffectSystem;
 using SabberStoneCore.Enchants;
 using SabberStoneCore.Enums;
@@ -25,7 +26,7 @@ namespace SabberStoneCore.CardSets.Client.Sets
                     var hero = shadow ? c.Opponent.Hero : c.Hero;
                     // Same fatigue path as an empty-deck draw, without drawing or changing the deck.
                     if (g.History) g.PowerHistory.Add(PowerHistoryBuilder.BlockStart(BlockType.FATIGUE, hero.Id, "", -1, 0));
-                    hero.Fatigue++;
+                    hero.Fatigue = DamageArithmetic.Add(hero.Fatigue, 1);
                     new EffectContext(g, hero.Controller.Id, hero.Id).Damage(hero.Id, hero.Fatigue);
                     if (g.History) g.PowerHistory.Add(PowerHistoryBuilder.BlockEnd());
                 })
