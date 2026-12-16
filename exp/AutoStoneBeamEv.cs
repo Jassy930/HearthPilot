@@ -505,7 +505,7 @@ internal static partial class TurnValueExperiment
             return move.Matches(pass) ? pass : null;
         }
         if (move.Type is PlayerTaskType.PLAY_CARD or PlayerTaskType.HERO_POWER or PlayerTaskType.MINION_ATTACK or PlayerTaskType.HERO_ATTACK)
-            foreach (var task in player.OptionsForAction(move.Type, move.Source, move.Target, move.ChooseOne, move.Position))
+            foreach (var task in state.OptionsForAction(player, move, narrow: true))
                 if (move.Matches(task)) return task;
         return null;
     }

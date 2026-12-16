@@ -19,6 +19,7 @@ internal static partial class TurnValueExperiment
 
         foreach (int seat in new[] { 1, 2 })
         {
+            VerifyCopiedTaughtTargets(seat);
             VerifyWatfinHandCopy(seat);
             var game = FairFixture(seed: 41);
             var trace = FairTrace(game);
@@ -112,6 +113,78 @@ internal static partial class TurnValueExperiment
             }
             Require(owner.Choice != null && right.Cost == (portal ? 2 : 0), "A branch mutated the pending game.");
             return rows;
+        }
+    }
+
+    private static void VerifyCopiedTaughtTargets(int seat)
+    {
+        foreach (string id in new[] { "MEND_046t", "TIME_704t" })
+        {
+            Require(Copy(id, "CORE_CS2_009") == Copy(id, "EX1_154"),
+                "Different hidden spells with the same targets changed the copy's visible input.");
+            Copy(id, "CS2_005");
+        }
+
+        string Copy(string id, string spell)
+        {
+            var game = FairFixture(CardClass.DRUID);
+            var trace = FairTrace(game);
+            if (seat == 2) FairMove(game, trace, t => t is EndTurnTask);
+            var owner = game.CurrentPlayer;
+            owner.BaseMana = 10;
+            var enemy = owner.Opponent;
+            var original = Add(enemy, id, Zone.HAND);
+            var stored = PayloadRules.StoreCard(original, 1, Cards.FromId(spell),
+                PayloadPolicy.Copy | PayloadPolicy.Silence | PayloadPolicy.ShowOwner);
+            original[GameTag.TAG_SCRIPT_DATA_NUM_1] = stored.Id;
+            var friendly = (Minion)Add(owner, "CS2_182", Zone.PLAY);
+            var target = (Minion)Add(enemy, "CS2_182", Zone.PLAY);
+            var deja = Add(owner, "TIME_039", Zone.HAND);
+            FairMove(game, trace, t => t.Source == deja);
+            FairMove(game, trace, t => t is ChooseTask choice && game.IdEntityDic[choice.Choices.Single()].Card.Id == id);
+            var held = owner.HandZone.Single(c => c.Card.Id == id);
+            var token = SrbEncode(game, trace, seat).State.Tokens.Single(t => t.Zone == 3 && t.CardId == id);
+            Require(PayloadRules.Entries(held, 1).Single().Controller == enemy &&
+                FairCard.SharedComponent(game, original, enemy.PlayerId) == stored && token.CompRoles?.Contains(CompStoredSpell) != true,
+                "Copying a taught minion changed who can read its spell.");
+            var plays = owner.OptionsForAction(PlayerTaskType.PLAY_CARD, held.Id).Select(BotAction.From).ToArray();
+            int[] targets = spell == "CS2_005" ? [0] : [target.Id, friendly.Id];
+            Require(plays.Select(p => (p.Target, p.Position)).SequenceEqual(targets.SelectMany(t => new[] { (t, 0), (t, 1) })),
+                $"{id}/{spell} seat {seat}: expected two placements for every real target.");
+            var root = GumbelTemplate(Game.LoadSnapshot(game.SaveSnapshot()), seat, trace).Instantiate(37);
+            var projected = root.FingerprintGame.IdEntityDic[held.Id];
+            Require(PayloadRules.Entries(projected, 1).Length == 0 && projected[GameTag.TAG_SCRIPT_DATA_NUM_1] == 0,
+                "Projected copy retained a hidden spell or pointer.");
+            Require(root.Actions.Where(a => a.Source == held.Id).SequenceEqual(plays) &&
+                root.WithArtificialSeed(1).Actions.Where(a => a.Source == held.Id).SequenceEqual(plays) &&
+                root.ForkForSearch(null).Actions.Where(a => a.Source == held.Id).SequenceEqual(plays),
+                $"{id} seat {seat}: a masked spell changed the visible target or placement list.");
+            foreach (var play in plays)
+            {
+                Require(TryFindLegalReplayTask(root, play) != null, "Beam lost a legal target.");
+                var after = root.Apply(play).FingerprintGame;
+                Require(after.CurrentPlayer.BoardZone[play.Position].Id == held.Id && after.CurrentPlayer.Hero.Armor == 0 &&
+                    ((Minion)after.IdEntityDic[target.Id]).Health == target.Health &&
+                    ((Minion)after.IdEntityDic[friendly.Id]).Health == friendly.Health,
+                    "Incorrect placement or hidden spell executed.");
+            }
+            foreach (IPlayable invalid in new IPlayable[] { owner.Hero, spell == "CS2_005" ? target : null })
+            {
+                var move = BotAction.From(PlayCardTask.Any(owner, held, invalid, 0, -1));
+                Require(TryFindLegalReplayTask(root, move) == null, "Beam invented a legal target.");
+                try { root.Apply(move); }
+                catch (InvalidOperationException) { continue; }
+                throw new InvalidOperationException("Accepted an illegal target.");
+            }
+            var other = root.Actions.First(a => a.Type == PlayerTaskType.PLAY_CARD && a.Source != held.Id);
+            Require(root.Apply(other).Actions.All(a => a.Source != held.Id || a.Target == 0),
+                "An old list of targets survived a different action.");
+            if (spell == "CORE_CS2_009")
+            {
+                FairMove(game, trace, plays[0].Matches);
+                Require(target.HasTaunt, "The real spell must still resolve on its target.");
+            }
+            return JsonSerializer.Serialize(token, AutoJson);
         }
     }
 
