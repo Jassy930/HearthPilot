@@ -139,6 +139,12 @@ echo '{"games":8,"search_visits":128,"steps":8}'
         self.assertEqual(bench.recent_replies(last, .008), [.005 + .008])
         self.assertEqual(bench.recent_replies(last, .005 + .008), [])
 
+    def test_exit_before_vocab(self):
+        (self.root / "cpp/Experiment").write_text("#!/bin/sh\necho 'missing library' >&2\nexit 127\n")
+        with self.assertRaisesRegex(RuntimeError, r"词表连接前退出.*127.*rollout-0\.log"):
+            self.replay(1, VOCAB + GAME * 8, self.raw)
+        self.assertEqual((self.root / "out-1/rollout-0.log").read_text(), "missing library\n")
+
     def test_branch_order(self):
         with self.assertRaisesRegex(ValueError, "分支前序"):
             self.replay(1, VOCAB + ROOT * 8 + BRANCH * 16, self.raw)

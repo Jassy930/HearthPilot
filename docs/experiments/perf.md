@@ -2494,6 +2494,8 @@ R12a 的原生服务直接合并一次轮询收齐的策略和估值，按至多
 
 [回放工具](../../native/bench_worker_split.py)仅用于 Linux 小型单路录制，依赖 Python 3.10+、procfs、zstd 和原版可执行文件。录制目录包含 `plan.json`、`record.checked`、`record.jsonl.zst`、`rpc.zst`。最后一项解压后为请求、响应交错的原始帧，各以前置四字节大端长度分隔。首对为槽位 0 的词表，其后仅支持该槽位的 op1/2/3。解压后的请求与回复驻内存，不用于整批采集。两个输出目录必须尚不存在。
 
+先用 `ldd "$build/cpp/Experiment" "$build/check_matchups_zstd"` 核对动态库。若原构建单独提供 BDWGC，先将原库目录放在 `LD_LIBRARY_PATH` 首位，确认 `libgc.so.1` 解析到该库且两份程序均无缺库。引擎在建立词表连接前就退出时，回放端报告退出码，对应的 `rollout-*.log` 保留加载器错误。
+
 ```bash
 python3 native/test_worker_split.py
 python3 native/bench_worker_split.py "$build" "$first_record" "$out/first"

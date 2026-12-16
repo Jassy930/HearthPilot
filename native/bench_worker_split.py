@@ -79,7 +79,13 @@ def serve(stack, engines, tape, pace=None):
         return stream
 
     # 每个进程先请求一次词表。两边都到达后再放行，以区分额外进程的初始化成本。
-    for listener in engines:
+    for i, (listener, child) in enumerate(engines.items()):
+        deadline = time.monotonic() + listener.gettimeout()
+        while not select.select([listener], [], [], .1)[0]:
+            if child.poll() is not None:
+                raise RuntimeError(f"引擎在词表连接前退出，退出码 {child.returncode}，见 rollout-{i}.log")
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"等待词表连接超时，见 rollout-{i}.log")
         if read_frame(accept(listener)) != control:
             raise ValueError("客户端与录制词表请求不符")
     init_cpu = sum(process_cpu(child.pid) for child in engines.values())
