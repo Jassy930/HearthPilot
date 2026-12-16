@@ -20,6 +20,7 @@ internal static class B17TransformAttackProof
         Unpinned_TributeSoulrestTriggers();
         ArbitrarySourcesAndForcedAttacks();
         Unpinned_StaffSnapshotAndCapacity();
+        StaffAfterAutomaticDiscover();
         Unpinned_TinyPalReload();
         Unpinned_FrostSeededOrder();
         Unpinned_TributeLayers();
@@ -178,6 +179,32 @@ internal static class B17TransformAttackProof
         var rng = g.Random.CaptureState();
         Core2026Proof.Check(g.Process(ConcedeTask.Any(p)) && p.Choice == null && !g.Resolution.HasSuspendedEffect && rng.Equals(g.Random.CaptureState()),
             "concession cancels saved after-attack work without another roll");
+    }
+
+    private static void StaffAfterAutomaticDiscover()
+    {
+        foreach (bool second in new[] { false, true })
+        {
+            var game = KnownMetaProofFixture.BlackEmpireGame(CardClass.DRUID);
+            if (second) End(game);
+            var owner = game.CurrentPlayer;
+            var staff = Play(game, owner, "JAIL_875");
+            new Enchant(Effects.Attack_N(3)).ActivateTo(owner.Hero);
+            var mediator = Summon(owner.Opponent, "BE_256");
+            int hand = owner.HandZone.Count;
+            game.SetRandomSeed(14); // BE_256 的亡语在黑暗帝国牌池中施放 TIME_016。
+            Core2026Proof.Check(game.Process(HeroAttackTask.Any(owner, mediator)), "Staff attack accepted");
+            Core2026Proof.Check(owner.Opponent.Choice == null && owner.Opponent.HandZone.Single() is Minion mech &&
+                mech.AppliedEnchantments.Any(e => e.Card.Id == "TIME_016e"), "Mediator resolves its own automatic Discover once");
+            Core2026Proof.Check(owner.HandZone.Count == hand && owner.Choice?.SourceId == staff.Id &&
+                owner.Choice.Choices.Count == 3 && game.GetPendingDecisions().Single().ControllerId == owner.Id,
+                "The attacker must choose the Staff reward after the deathrattle");
+            int pick = owner.Choice.Choices[1];
+            PoolPilotProof.Resume(game, next => PlayerDecisionProof.Answer(next, pick));
+            var reward = owner.HandZone.Single(card => card.Id == pick);
+            Core2026Proof.Check(owner.HandZone.Count == hand + 1 && reward.Cost == Math.Max(0, reward.Card.Cost - 4) &&
+                owner.Choice == null && !game.Resolution.HasSuspendedEffect, "Apply the chosen Staff discount exactly once");
+        }
     }
 
     private static void Unpinned_TinyPalReload()
