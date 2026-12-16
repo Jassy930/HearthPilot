@@ -590,6 +590,25 @@ class PostgameTest(unittest.TestCase):
         self.log.write_text(choices().replace("SendChoices() - id=43", "SendChoices() - id=42"))
         self.assertEqual(review(self.log, 1, code())[1][-1]["skip"], "选择编号不符")
 
+    def test_reset_keeps_earlier_requests_but_not_stale_entities_or_history(self):
+        start = "GameState.DebugPrintOptions() - id=16"
+        power = "GameState.DebugPrintPower() - "
+        turn = "TAG_CHANGE Entity=GameEntity tag=TURN value="
+        for context in (False, True):
+            self.log.write_text(choices())
+            before, _ = review(self.log, 1, code(), deck_context=context)
+            for events in [("RESET_GAME",), ("BLOCK_START BlockType=GAME_RESET Entity=31", "BLOCK_END"),
+                           (turn + "6", turn + "5", turn + "7")]:
+                text = choices().replace(start, "".join(power + e + "\n" for e in events) + start)
+                self.log.write_text(text + choices())
+                requests, rows = review(self.log, 1, code(), deck_context=context)
+                self.assertEqual(requests, before[:1])
+                self.assertEqual([r["skip"] for r in rows[1:]], ["重来后局面和历史未核实"] * 2)
+                self.assertEqual([r["turn"] for r in rows[1:]], [None, None])
+                self.assertEqual(review(self.log, 2, code(), deck_context=context)[0], before)
+            self.log.write_text(choices().replace(start, power + turn + "5\n" + start))
+            self.assertEqual(review(self.log, 1, code(), deck_context=context)[0], before)
+
     def test_single_discover_send_is_separate_from_the_model_request(self):
         send = "GameState.SendChoices() - id=43"
         text = choices()

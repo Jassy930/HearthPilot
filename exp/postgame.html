@@ -55,7 +55,7 @@ const votes=[]
 data.rows.forEach((row,index)=>{
  const box=add(byId("items"),"article"),head=add(box,"header")
  box.id="step-"+(index+1)
- add(head,"h2",(index+1)+"　"+(row.kind==="mulligan"?"起手换牌":"第 "+row.turn+" 回合"))
+ add(head,"h2",(index+1)+"　"+(row.kind==="mulligan"?"起手换牌":row.turn===null?"回合未核实":"第 "+row.turn+" 回合"))
  add(head,"small","日志行 "+row.line)
  if(row.skip){add(box,"p","跳过 · "+row.skip,"note");return}
  const s=row.state,labels=new Map()

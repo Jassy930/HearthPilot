@@ -118,6 +118,9 @@ def save_latest(logs_root, folder):
 
 
 def snapshot(tracker, deck, choice_id):
+    # 重来会回滚实体与牌库，后续回合号重新追平也不代表已恢复历史。
+    if tracker.history_reset_seen:
+        return None, "重来后局面和历史未核实"
     local = tracker.local_player_id
     if local not in (1, 2) or set(tracker.players) != {1, 2}:
         return None, "不能确定座位"
@@ -366,7 +369,8 @@ def review(path, number, code="", answers=(), *, deck_context=False):
             sent.add(key)
             if send and (not options or tracker.options_id is None or incomplete):
                 req, reason = None, "缺少本次合法选项"
-            row = dict(line=i, turn=tracker.event_turn, kind="option" if send else "choice")
+            row = dict(line=i, turn=None if tracker.history_reset_seen else tracker.event_turn,
+                       kind="option" if send else "choice")
             if req:
                 if deck_context:
                     # 顾问在累计公开事件后再截窗。换牌估值与自博弈相同，起点为空历史。

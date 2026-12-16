@@ -243,6 +243,7 @@ class PowerLogTracker:
         self.history_events = []
         self.own_cards_played_this_turn = 0
         self.event_turn = 0
+        self.history_reset_seen = False
         self.event_turn_step = 0
         self.start_of_game_seen = set()
         self.start_of_game_order = 0
@@ -389,6 +390,8 @@ class PowerLogTracker:
         entity.was_burned = True
 
     def _event_turn_advance(self, turn):
+        if turn < self.event_turn:
+            self.history_reset_seen = True
         if turn <= self.event_turn:
             return
         current = [pid for pid, eid in self.players.items() if self._get_entity(eid).itag("CURRENT_PLAYER") == 1]
@@ -494,6 +497,8 @@ class PowerLogTracker:
     def _event_block_start(self, body):
         fields = dict(RE_BLOCK_FIELD.findall(body))
         block = fields.get("BlockType")
+        if block == "GAME_RESET":
+            self.history_reset_seen = True
         src_ref, dst_ref = fields.get("Entity", ""), fields.get("Target", "")
         src_id, dst_id = self._resolve_entity_ref(src_ref), self._resolve_entity_ref(dst_ref)
         src = self.entities.get(src_id, EntityState(src_id))
@@ -842,6 +847,10 @@ class PowerLogTracker:
             return ("game_start", None)
 
         if not self.in_game:
+            return None
+
+        if body == "RESET_GAME" or body.startswith("RESET_GAME "):
+            self.history_reset_seen = True
             return None
 
         # Capture official Chinese card names straight from Power.log!
