@@ -2070,7 +2070,7 @@ internal static partial class TurnValueExperiment
                     return false;
                 }
                 if (!reused && lane.ReplyLog != null && (!pass || truncCrnReply)) lane.ReplyLog.After(gameAfter, replyEvent);
-                if (pass || next.IsTerminal || next.CurrentPlayerId != actor) completed.Add(lane);
+                if (pass || next.IsTerminal || !next.OwnsDecision) completed.Add(lane);
                 else nextRunning.Add(lane);
                 return false;
             }

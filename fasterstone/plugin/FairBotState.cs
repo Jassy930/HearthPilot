@@ -2731,11 +2731,39 @@ public sealed class FairBotState
     }
     internal bool HasOwnSecrets => Bot.SecretZone.Any(c => c.IsSecret);
     internal bool HasPendingChoice => Bot.Choice != null;
+    // 强制攻击可让非回合方作答。只交接决策权，回合、观察座与私有信息归属不变。
+    internal bool OwnsDecision
+    {
+        get
+        {
+#if ENGINE_SOURCE
+            if (game.CurrentPlayer.Choice == null && game.CurrentOpponent.Choice?.ChoiceType is ChoiceType.GENERAL or ChoiceType.TARGET)
+                return game.CurrentOpponent.PlayerId == owner;
+#endif
+            return game.CurrentPlayer.PlayerId == owner;
+        }
+    }
+
+    internal bool TryGetDecisionTasks(out List<PlayerTask> tasks)
+    {
+        tasks = CanExpand ? DecisionTasks(Bot) : null;
+        return tasks != null;
+    }
+
+    private static List<PlayerTask> DecisionTasks(EngineController player)
+    {
+#if ENGINE_SOURCE
+        if (player != player.Game.CurrentPlayer)
+            return player.Choice.Choices.Select(id => (PlayerTask)ChooseTask.Pick(player, id)).ToList();
+#endif
+        return player.Options();
+    }
+
     internal bool IsTerminal => game.State == EngineState.COMPLETE;
     // Only inspect the already-redacted game. Unknown mechanisms/evaluators take the projection path.
     internal bool NeedsEndpointProjection(DeckPlanEvaluator evaluator, bool legacy = false)
     {
-        if (HasPendingChoice || IsTerminal || game.CurrentPlayer.PlayerId != owner) return false;
+        if (HasPendingChoice || IsTerminal || !OwnsDecision) return false;
 #if ENGINE_SOURCE
         if (!legacy && (evaluator == null || evaluator.BoundaryChangesValue(Facts))) return true;
         if (!game.TaskQueue.IsEmpty || game.Resolution.HasSuspendedEffect || game.OneTurnEffects.Count != 0 || game.OneTurnEffectEnchantments.Count != 0
@@ -2815,7 +2843,7 @@ public sealed class FairBotState
 #endif
     internal FairBotState ForReplyEndTurn()
     {
-        if (game.State == EngineState.COMPLETE || game.CurrentPlayer.PlayerId != owner) return this;
+        if (IsTerminal || game.CurrentPlayer.PlayerId != owner || !OwnsDecision) return this;
         // Unknown draws prohibit expansion, but ending the turn requires no private card identity.
         if (Bot.Choice != null) throw new InvalidOperationException("Cannot end a pending choice.");
         return Apply(BotAction.From(EndTurnTask.Any(Bot)));
@@ -3114,7 +3142,7 @@ public sealed class FairBotState
 #endif
     }
     // shortcut: stop on an unknown draw/choice; replan when revealed. Only the eight curated decks are supported.
-    public bool CanExpand => game.State != EngineState.COMPLETE && game.CurrentPlayer.PlayerId == owner
+    public bool CanExpand => !IsTerminal && OwnsDecision
         && !Bot.HandZone.Any(c => c is EngineUnknown)
 #if ENGINE_SOURCE
         && !(Bot.Choice?.Choices.Any(id => game.IdEntityDic[id] is EngineUnknown hidden && hidden.Zone != Bot.DeckZone) ?? false)
@@ -3131,9 +3159,11 @@ public sealed class FairBotState
 #endif
         return new[] { RewindKeep };
     }
-    public BotAction[] Actions => RewindKeep != null ? RewindActions() : CanExpand ? Bot.Options().Select(BotAction.From).ToArray() : Array.Empty<BotAction>();
-    public BotAction[] OrderedActions => RewindKeep != null ? RewindActions() : CanExpand ? Bot.Options().OrderByDescending(LocalBot.Score)
-        .ThenBy(t => BotAction.From(t).ToString(), StringComparer.Ordinal).Select(BotAction.From).ToArray() : new BotAction[0];
+    public BotAction[] Actions => RewindKeep != null ? RewindActions() : TryGetDecisionTasks(out var tasks)
+        ? tasks.Select(BotAction.From).ToArray() : Array.Empty<BotAction>();
+    public BotAction[] OrderedActions => RewindKeep != null ? RewindActions() : TryGetDecisionTasks(out var tasks)
+        ? tasks.OrderByDescending(LocalBot.Score).ThenBy(t => BotAction.From(t).ToString(), StringComparer.Ordinal)
+            .Select(BotAction.From).ToArray() : Array.Empty<BotAction>();
     public FairBotState Apply(BotAction action) => ApplyCore(action, legal: false, consume: false);
     internal FairBotState ApplyLegal(BotAction action) => ApplyCore(action, legal: true, consume: false);
     internal FairBotState ApplyConsumable(BotAction action, bool legal = false, bool allowEndTurn = false) =>
@@ -3208,6 +3238,7 @@ public sealed class FairBotState
                     start.game.HistoryFacts.RecordCount, null, 0, remaining);
             return start.WithDeckKnowledge(branch, remaining);
         }
+        if (!OwnsDecision) throw new InvalidOperationException("Waiting for the other player's decision.");
         int dbf = deckRoots != null && action.Type == PlayerTaskType.PLAY_CARD &&
             game.IdEntityDic.TryGetValue(action.Source, out var played) ? played.Card.AssetId : 0;
         int nab = dbf == 125571 ? action.Source : 0;
@@ -3235,7 +3266,7 @@ public sealed class FairBotState
                     task = action.Resolve(player.OptionsForAction(action.Type, action.Source));
                     break;
                 default:
-                    task = action.Resolve(player.Options());
+                    task = action.Resolve(DecisionTasks(player));
                     break;
             }
         }

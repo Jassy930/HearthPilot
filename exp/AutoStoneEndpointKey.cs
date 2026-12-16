@@ -169,9 +169,8 @@ internal static partial class TurnValueExperiment
                     choices = comma < 0 ? default : choices[(comma + 1)..];
                 }
             }
-            else if (state.CanExpand)
+            else if (state.TryGetDecisionTasks(out var tasks))
             {
-                var tasks = state.FingerprintGame.CurrentPlayer.Options();
                 tasks.Sort(CompareActions);
                 Int(tasks.Count);
                 foreach (var action in tasks)

@@ -198,7 +198,7 @@ internal static partial class TurnValueExperiment
                         continue;
                     }
                     lane.Diverged = true;
-                    tasks = node.Filtered ??= AutoFilterActions([.. tasks], state.Facts, state.FingerprintGame.CurrentPlayer.Choice != null);
+                    tasks = node.Filtered ??= AutoFilterActions([.. tasks], state.Facts, state.HasPendingChoice);
                     if (tasks.Length == 1) Schedule(lane, tasks[0], BotAction.From(tasks[0]));
                     else pending.Add((lane, tasks));
                 }
@@ -278,7 +278,7 @@ internal static partial class TurnValueExperiment
         }
 
         private bool BeamActive(BeamPosition position) =>
-            !position.EndedTurn && !position.State.IsTerminal && position.State.CurrentPlayerId == actor;
+            !position.EndedTurn && !position.State.IsTerminal && position.State.OwnsDecision;
 
         public AutoSearchResult ChooseBeamEvSearch(Game game, PlayerTask[] legal, float rootValue, float[] rootLogits,
             bool lethalPlausible, bool recordPolicy, Action<AutoTurnCandidate> collect = null,
@@ -498,7 +498,7 @@ internal static partial class TurnValueExperiment
     {
         var game = state.FingerprintGame;
         var player = game.CurrentPlayer;
-        if (player.Choice != null || game.Step != Step.MAIN_ACTION) return null;
+        if (!state.OwnsDecision || state.HasPendingChoice || game.Step != Step.MAIN_ACTION) return null;
         if (move.Type == PlayerTaskType.END_TURN)
         {
             var pass = EndTurnTask.Any(player);

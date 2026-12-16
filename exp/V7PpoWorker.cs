@@ -185,7 +185,7 @@ internal static partial class TurnValueExperiment
         private double V7ReplyScore(V7BeamNode endpoint, int turnSeed)
         {
             if (endpoint.State.IsTerminal) return V7TerminalScore(endpoint.State, 100);
-            if (endpoint.State.HasPendingChoice) return endpoint.Value;
+            if (endpoint.State.HasPendingChoice || !endpoint.State.OwnsDecision) return endpoint.Value;
 
             int replySeat = endpoint.State.Facts.Opponent.PlayerId;
             double total = 0;
@@ -251,8 +251,7 @@ internal static partial class TurnValueExperiment
         private float V7Value(MetaSample sample) => model.EvaluateStep(sample, []).ValueLogit;
     }
 
-    private static PlayerTask[] V7SearchTasks(FairBotState state) => state.CanExpand
-        ? state.FingerprintGame.CurrentPlayer.Options().ToArray() : [];
+    private static PlayerTask[] V7SearchTasks(FairBotState state) => state.TryGetDecisionTasks(out var tasks) ? tasks.ToArray() : [];
 
     // Same endpoint key as IsMctsPlanner.EotEvaluator; its evaluator is private to the V6 search.
     private static string V7EotKey(FairBotState state)
