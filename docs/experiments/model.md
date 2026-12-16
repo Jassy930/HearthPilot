@@ -2821,3 +2821,29 @@ python exp/distill_probe.py --device cuda --all --mask-hand-age --collector "$r1
 第二条仅用于与 R12a 同词表的模型。无教师 V4-S 的遗忘用首轮自采验证及其原始采集器。跨词表的普通验证复用 `decision_probe_transfer.py`，保留对各自合法动作的还原检查。每次探针只恢复一个采集器的目标。严格输入下用冻结模型重算策略和根值，配合记录的 Q 和访问次数。原生 BF16 根 logits 未完整保存，FP32 不能逐位还原。比较每份报告内部配对差，不跨目标相减或用 KL 推定晋级。
 
 两个阶段分别记 GNU time 的墙钟，整轮取和，另列复制、采集与 FP32 费用。固定时间上限须在看分数前确定，选上限内最后一个完整可用的检查点，同时列实际耗时、剩余时间和步数。没有合格检查点则缺测，不插值。相同时限实战另按 `duel_report.py` 的 scheduled 和 posthoc 分开。仅完成 C 线与 `e68ccd4` 文本合成副本的四项标准库合成检查。模型及实战由主控另验。
+
+### 2026-12-16 · 蒸馏后的 V4-S 接续 ExIt
+
+沿用上文[已蒸馏的 V4-S 自采两轮](#已蒸馏的-v4-s-自采两轮)的原生采集方式，保留实际导出所用的训练权重 `collector.pt`。mixed-flat 用 `flat/public_counts`，lexquery 用 `query/recent/lexical`。两者沿用 `deck_v2`。有蒸馏史，不能计入无教师组。直接从成品初始化学生和新优化器，不再给 `--flat-lr-scale` 或重建词向量。
+
+以下用同版普通训练池、相同词表和不同种子的两份已审计目录。设 `r` 为本学生自采，`old` 为旧策略采集，每份都按真实来源归档权重、排表和分片。单源索引已在采集后生成。示例采用种子 42 的一次更新轮次，并额外打开权重 0.1 的初始价值约束。两臂均默认用冻结初始学生作策略参考。如要单测旧策略锚，另开输出目录加 `--anchor "$old/collector.pt"`，只替换 BC KL 的参考。
+
+```bash
+set -euo pipefail
+out=$(mktemp -d "${runs:?}/v4-exit.XXXXXX")
+echo "$out"
+p0=$r/collector.pt
+opt=(exit --init "$p0" --device cuda --bf16 --mask-hand-age --no-omniscient-critic
+     --seed 42 --lr 3e-6 --batch-games 4 --value-anchor-weight .1
+     --update-epochs 1 --save-every 50 --skip-epoch-copies)
+python exp/train_autostone.py "${opt[@]}" --out "$out/self" --offline-dirs "$r" --data-index "$r/data.pt"
+python exp/distill_data.py --mask-hand-age --offline-dirs "$old" "$r" --data-index "$out/mixed.pt"
+python exp/train_autostone.py "${opt[@]}" --out "$out/mixed" --data-index "$out/mixed.pt" \
+    --offline-pairs "$old=$old/collector.pt" "$r=$p0"
+```
+
+单源按 `--init` 恢复搜索，混合逐目录绑定原采集器，按局洗牌。两者只复用索引偏移和切分，继承学生的统计和固定语义。两个目录各 460 训、52 验时，完整单轮分别为 115 和 230 步。等步对照在混合命令加 `--max-updates 115`，暂停后复制其 `resume.pt` 为 `step-115.pt`，原混合命令改用 `--resume` 完成剩余更新。等步仍有采集来源、决策数和耗时差异。旧目录若只有 R12a 轨迹，须从原采集记录确认权重并显式传 `"$old=$r12a"`。混合目标不能通过单源 `--trained-on` 核验。用两份独立的 `distill_probe.py` 报告，分别以自采原策略和旧批原策略重建普通验证，比较同份报告内更新前后的配对差。
+
+**合成回归。** 基于 `92c3b8a` 和 `a0e8b54`，dt 的 Ryzen 9 9950X3D 核 25，nice 19，PyTorch 2.11.0，禁 CUDA。最初 `OMP_THREAD_LIMIT=1` 时训练入口请求两个线程，CPU BF16 逐局和整批的价值 logit 最多相差 0.09473。独立 24×16 到 48 维线性层复现尾行漏算。遵守硬上限后，用 `OMP_THREAD_LIMIT=1 OMP_NUM_THREADS=1 python -m pytest -q exp/test_exit_v4.py` 两项通过，2.84 秒，峰值 RSS 982,316 KiB，新增交换 0。
+
+两组均为 16 维缩宽模型、合成牌表和压缩双座样本。先用合成 V3 教师蒸馏一步，再单源 4 训 2 验或混合 6 训 4 验。BF16 训练中逐局核对本人起始牌表、公开前缀和采集输出，首批独立重算策略、TD 与 BC KL。每局四个多动作根中的两个显式零访问根仅保留价值等非策略监督。混合暂停恢复与连续更新的权重、优化器、随机态及逐步指标逐位相同，换锚恢复被拒绝。CPU BF16 导出在 1 和 8 行验证普通与预处理接口。另在临时夹具恢复旧根值、旧 TD 或错用历史口径，三个反例均被首批损失检查识别。未运行全尺寸训练、CUDA、原生实战或独立测试集。
