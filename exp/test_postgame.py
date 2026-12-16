@@ -486,6 +486,12 @@ class PostgameTest(unittest.TestCase):
             answers = [dict(ok=False), dict(ok=False), dict(ok=True, type="choose", options=subset)]
             _, rows = review(self.log, 1, code(), [answers])
             self.assertEqual(rows[-1]["models"][0]["status"] == "选择单列", valid)
+        answers = [dict(ok=False), dict(ok=False), dict(ok=True, type="choose", options=offered)]
+        immediate = [*answers[:2], dict(answers[2], postgameChoiceImmediateOnly=True)]
+        _, rows = review(self.log, 1, code(), [immediate, answers])
+        self.assertTrue(rows[-1]["models"][0]["immediateOnly"])
+        self.assertNotIn("immediateOnly", rows[-1]["models"][1])
+        self.assertEqual(review_summary(rows)["checked"], [])
 
     def test_discover_never_recovers_hidden_card_from_entity_cache(self):
         src = "GameState.DebugPrintEntityChoices() - Source="
@@ -607,6 +613,12 @@ class PostgameTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "顾问配置"):
             load_answers(result, requests)
         runs["lexquery100"]["ready"]["postgameDeckContext"] = True
+        self.assertEqual(set(load_answers(result, requests)), set(pair))
+        pick = runs["lexquery100"]["answers"][2]
+        pick.update(ok=True, type="choose", model="lexquery100")
+        with self.assertRaisesRegex(ValueError, "发现估值"):
+            load_answers(result, requests)
+        pick["postgameChoiceImmediateOnly"] = True
         self.assertEqual(set(load_answers(result, requests)), set(pair))
         with self.assertRaisesRegex(ValueError, "deck-context"):
             load_answers(dict(result, requests=old), old)

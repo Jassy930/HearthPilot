@@ -283,7 +283,10 @@ def compare(tracker, req, played, reply):
         options = sorted((x["entityId"], x["cardId"]) for x in reply["options"])
         if len(picks) != 1 or options != sorted((x["entityId"], x["cardId"]) for x in req["choiceOptions"]):
             return dict(status="选择选项不符")
-        return dict(status="选择单列", card=picks[0]["cardId"], entity=picks[0]["entityId"])
+        pick = dict(status="选择单列", card=picks[0]["cardId"], entity=picks[0]["entityId"])
+        if reply.get("postgameChoiceImmediateOnly"):
+            pick["immediateOnly"] = True
+        return pick
     if not reply.get("line"):
         return dict(status="缺少首步")
     step = reply["line"][0]
@@ -436,6 +439,9 @@ def load_answers(data, requests):
             if reply.get("ok") and (reply.get("type") != kind or
                                    (kind != "mulligan" and reply.get("model") != model)):
                 raise ValueError("返回类型或模型不符")
+            if (kind == "choose" and reply.get("ok")
+                    and reply.get("postgameChoiceImmediateOnly", False) is not (model == "lexquery100")):
+                raise ValueError("发现估值方式与赛后模型不符")
     return {model: run["answers"] for model, run in data["runs"].items()}
 
 

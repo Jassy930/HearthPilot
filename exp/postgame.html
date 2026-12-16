@@ -137,6 +137,9 @@ sides.forEach(({status,ms},i)=>{
     " 步。可比步骤耗时 P50 / P95 为 "+ms.join(" / ")+" ms。")
 })
 data.rows.forEach((r,i)=>{
+ r.models?.forEach((m,j)=>{
+   if(m.immediateOnly)add(byId("key"),"p","第 "+(i+1)+" 步　"+(j?"乙":"甲")+" 只评估选定候选后的局面，未继续试算打出该牌。","note")
+ })
  if(r.models?.length===2&&r.models.every(m=>m.ms!=null)){
    const costs=r.models.map(m=>m.ms+" ms · "+m.visits+" 次访问")
    add(byId("key"),"p","第 "+(i+1)+" 步　甲 "+costs[0]+"　乙 "+costs[1],"note")
