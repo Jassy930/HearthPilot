@@ -1,4 +1,4 @@
-"""从 sample.sh --duel 的两个实战轮次导出成本 CSV，不结算胜负。"""
+"""从 sample.sh --duel 两轮实战导出成本 CSV，有报告时复核首次超时判负和搜索回退。"""
 import argparse
 from collections import Counter, defaultdict
 import csv
@@ -42,18 +42,70 @@ def resources(path, games, engine_seconds):
                 max_process_rss_kib=rss)
 
 
-def check_report(folder, row):
+def audit_decisions(game, candidate, budget, observed):
+    samples = game["DecisionTimes"]
+    for index in game.get("GumbelFallbacks", ()):
+        action = samples[index]
+        side = observed["candidate" if action["Seat"] == candidate else "baseline"]
+        side["gumbel_fallbacks"] += 1
+        side["gumbel_fallbacks_with_stop"] += action.get("StoppedForTime", False)
+    if budget is None:
+        return
+
+    # 含两座换牌。重来可能返回同号回合，只看该座上次行动的回合号。
+    previous, spent = [None] * 3, [0.0] * 3
+    winner = game["Winner"]
+    for action in samples:
+        seat, turn = action["Seat"], action["Turn"]
+        if previous[seat] != turn:
+            previous[seat], spent[seat] = turn, 0.0
+        spent[seat] += action["Ms"]
+        if spent[seat] > budget:
+            side = observed["candidate" if seat == candidate else "baseline"]
+            side["first_timeouts"] += 1
+            side[seat] += 1
+            winner = 3 - seat
+            break
+    outcome = "draws" if not winner else "wins" if winner == candidate else "losses"
+    observed["total"][outcome] += 1
+
+
+def check_report(folder, row, report, observed, has_fallbacks):
     from duel_report import check_native_result
 
     path = folder / "report.json"
-    row["report_checked"] = path.is_file()
+    row["report_checked"] = report is not None
     if not row["report_checked"]:
         return
-    report = json.loads(path.read_text())
+
+    def check_count(value, expected, label):
+        if type(value) is not int or value != expected:
+            raise ValueError(f"{label} 与已有报告不符 {path}")
+
     check_native_result(folder, report)
     clock = report.get("turn_budget")
+    if clock:
+        total = clock.get("total", {})
+        check_count(total.get("games"), row["games"], "首次超时判负局数")
+        for key in ("wins", "losses", "draws"):
+            check_count(total.get(key), observed["total"][key], f"首次超时判负 {key}")
     for role in ROLES:
         side = (clock or report["timing"])[role]
+        actual = observed[role]
+        if clock:
+            check_count(side.get("first_timeouts"), actual["first_timeouts"], f"{role} 首次超时")
+            detail = side.get("search_stop_timing")
+            if detail is not None:
+                check_count(detail.get("first_timeouts"), actual["first_timeouts"], f"{role} 首次超时明细")
+                for seat in (1, 2):
+                    seat_data = detail.get("by_seat", {}).get(str(seat), {})
+                    check_count(seat_data.get("first_timeouts"), actual[seat], f"{role} 座位 {seat} 首次超时")
+        timing = report.get("timing", {}).get(role, {})
+        for key in ("gumbel_fallbacks", "gumbel_fallbacks_with_stop"):
+            if (key in timing) != has_fallbacks:
+                raise ValueError(f"{role} 回退字段与对战记录不匹配，请重新生成报告 {path}")
+            if has_fallbacks:
+                check_count(timing[key], actual[key], f"{role} {key}")
         avg = row[f"{role}_avg_decision_ms"]
         if (report["errors"] or side["decisions"] != row[f"{role}_decisions"]
                 or (avg is None) != (side["avg_decision_ms"] is None)
@@ -80,6 +132,17 @@ def summarize(folder):
     budget = int(launch.get("duel_turn_ms", 0))
     if not 1 <= shards <= len(plan) or workers < 1 or budget < 0:
         raise ValueError("无效的并发或时限")
+    path = folder / "report.json"
+    report = limit = None
+    # 固定搜索也可能有事后判负的报告，时限只用于复核，不改变 CSV 的调度口径。
+    if path.is_file():
+        report = json.loads(path.read_text())
+        if "turn_budget" in report:
+            limit = report["turn_budget"].get("ms")
+            if type(limit) not in (int, float) or not math.isfinite(limit) or limit <= 0:
+                raise ValueError(f"报告时限无效 {path}")
+    observed = defaultdict(Counter)
+    has_fallbacks = None
     logs = audit(folder)
     first_seed = min(plan)
     row = dict(run=folder.name, first_seed=first_seed, seeds=len(plan), games=games,
@@ -128,6 +191,12 @@ def summarize(folder):
                 candidate = 3 - seat if swap else seat
                 by_turn = defaultdict(list)
                 timed_result(game, candidate, budget or math.inf, by_turn, counts)
+                if has_fallbacks is None:
+                    has_fallbacks = "GumbelFallbacks" in game
+                elif has_fallbacks != ("GumbelFallbacks" in game):
+                    raise ValueError(f"混用有无回退记录的对战 {part} {key}")
+                if report is not None:
+                    audit_decisions(game, candidate, limit, observed)
                 for index, sample in enumerate(game["DecisionTimes"]):
                     if sample["Turn"]:
                         role = "candidate" if sample["Seat"] == candidate else "baseline"
@@ -156,7 +225,7 @@ def summarize(folder):
             row[f"{role}_{name}s"] = len(samples[role])
             row.update({f"{role}_{name}_{k}": v for k, v in percentiles(samples[role]).items()})
 
-    check_report(folder, row)
+    check_report(folder, row, report, observed, has_fallbacks)
     seconds = row["primary_max_seconds"] + row["opponent_max_seconds"]
     steps = sum(map(len, decisions.values()))
     # 每轮并行分片并非同时启动，最慢片之和只能近似两轮引擎耗时。
