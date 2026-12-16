@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from bench_recent_duel import client_counts, driver, fields, games, profile, service_counts, snapshot
+from bench_recent_duel import client_counts, driver, early_delta, fields, games, profile, service_counts, snapshot
 
 
 class RecentDuel(unittest.TestCase):
@@ -23,6 +23,11 @@ class RecentDuel(unittest.TestCase):
         script = driver(original)
         subprocess.run(["bash", "-n"], input=script, text=True, check=True)
         self.assertNotIn("HEARTHPILOT_COMPACT_DECK_CACHE", script)
+        self.assertNotIn("HEARTHPILOT_EARLY_POLICY", script)
+        early = driver(original, early=True)
+        subprocess.run(["bash", "-n"], input=early, text=True, check=True)
+        self.assertIn('"HEARTHPILOT_EARLY_POLICY=$HEARTHPILOT_EARLY_POLICY"', early)
+        self.assertNotIn("HEARTHPILOT_COMPACT_DECK_CACHE", early)
         self.assertIn('"HEARTHPILOT_COMPACT_DECK_CACHE=$HEARTHPILOT_COMPACT_DECK_CACHE"', driver(original, True))
         self.assertIn('policy_server="$BASELINE_SERVER" start_server "$baseline"', script)
         self.assertEqual(script.count('if [[ $run == "$MEASURE" ]]'), 2)
@@ -108,6 +113,27 @@ class RecentDuel(unittest.TestCase):
         with self.assertRaises(ValueError):
             games(self.run_dir, records)
         self.assertTrue(games(self.run_dir, records, 500)["primary", 3, 1, 2]["DecisionTimes"][0]["StoppedForTime"])
+
+    def test_early(self):
+        log = self.run_dir / "server.log"
+        warm, first, last = "1 1 1 0 1 1 0 0", "1 2 2 1 2 2 1 0", "1 3 2 2 3 3 1 0"
+        log.write_text("READY 11\n" + "".join(f"Deck prepared rows={n}\nDeck early {s}\n"
+                                             for n, s in ((2, warm), (10, first), (19, last))))
+        stats = [dict(candidate=dict(rows=n, batches=b, ties=0, graphs=0, fallback=n))
+                 for n, b in [(2, 2), (10, 4), (19, 7)]]
+        rounds = service_counts(self.run_dir, "candidate", "B", stats, early=True)
+        self.assertEqual(rounds["primary"]["early"], dict(mixed=1, roots=1, branches=1, values=1,
+                                                         sent=1, deferred=1, failed=0))
+        self.assertEqual(rounds["opponent"]["early"]["deferred"], 0)
+        self.assertEqual(early_delta("0 0 0 0 0 0 0 0", "0 1 2 1 1 0 0 0", False, 2, 4)["roots"], 2)
+        for bad in (warm, first + " 0", "1 2 2 1 2 3 1 0", "1 2 2 1 2 2 1 1",
+                    "1 2 2 1 1 2 1 0", "1 2 2 1 2 1 2 0", "1 3 2 1 3 2 1 0"):
+            with self.assertRaises(ValueError):
+                early_delta(warm, bad, True, 2, 8)
+        with self.assertRaises(ValueError):
+            service_counts(self.run_dir, "candidate", "A", stats, early=True)
+        with self.assertRaises(ValueError):
+            service_counts(self.run_dir, "candidate", "A", stats)
 
     def test_profile(self):
         # 一轮有两个策略请求、一个估值请求。策略缺一副牌表，按原批量重算。

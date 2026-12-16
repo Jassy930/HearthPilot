@@ -1,0 +1,82 @@
+diff --git a/native/Makefile b/native/Makefile
+--- a/native/Makefile
++++ b/native/Makefile
+@@ -15,3 +15,3 @@ build/check_matchups build/check_matchups_zstd: check_matchups.cpp rollout_zstd.
+
+-build/policy_server: policy_server.cpp inference.h deck_inputs.h wire.h
++build/policy_server: policy_server.cpp inference.h deck_inputs.h wire.h early_policy.h
+ build/policy_bench: policy_bench.cpp
+diff --git a/native/policy_server.cpp b/native/policy_server.cpp
+--- a/native/policy_server.cpp
++++ b/native/policy_server.cpp
+@@ -1,3 +1,5 @@
+ #include "inference.h"
++#include "early_policy.h"
++#include <optional>
+ #include <arpa/inet.h>
+ #include <netinet/tcp.h>
+@@ -128,23 +130,16 @@ struct ExactWorker {
+
+ static void send_frame(int fd, string payload) {
+-    uint32_t header = htonl(payload.size());
+-    payload.insert(0, reinterpret_cast<const char*>(&header), 4);
+-    size_t pos = 0;
+-    while (pos < payload.size()) {
+-        auto n = send(fd, payload.data() + pos, payload.size() - pos, MSG_NOSIGNAL);
+-        if (n < 0 && errno == EINTR) continue;
+-        if (n <= 0) {
+-            shutdown(fd, SHUT_RDWR);
+-            return;
+-        }
+-        pos += n;
+-    }
++    auto bytes = early_policy::frame(std::move(payload));
++    string_view rest = bytes;
++    early_policy::send_bytes(fd, rest);
+ }
+
+-static string control(string command, const string& vocab, const Engine& engine) {
++static string control(string command, const string& vocab, const Engine& engine,
++                      const optional<early_policy::Replies>& early) {
+     erase_if(command, [](unsigned char c) { return isspace(c); });
+     if (command == R"({"op":"vocab","slot":0})" || command == R"({"op":"vocab"})")
+         return vocab;
+     if (command == R"({"op":"stats"})") {
++        if (early) early->report(cerr);
+         if (engine.prepared != deck_inputs::Mode::off)
+             cerr << "Deck prepared rows=" << engine.prepared_rows << '\n';
+@@ -185,4 +180,10 @@ int main(int argc, char** argv) try {
+     }
+
++    optional<early_policy::Replies> early;
++    if (masks.history && masks.deck_context && engine.prepared == deck_inputs::Mode::recent) {
++        const char* flag = getenv("HEARTHPILOT_EARLY_POLICY");
++        if (flag && (string_view(flag) == "0" || string_view(flag) == "1"))
++            early = early_policy::Replies{*flag == '1'};
++    }
+     int listener = checked(socket(AF_INET, SOCK_STREAM, 0));
+     sockaddr_in addr{};
+@@ -231,5 +232,5 @@ int main(int argc, char** argv) try {
+                 if (!c.receive(fd)) continue;
+                 if (c.frame[0] == 0) {
+-                    send_frame(fd, char(0) + control(c.frame.substr(1), meta.at("vocab.json"), engine));
++                    send_frame(fd, char(0) + control(c.frame.substr(1), meta.at("vocab.json"), engine, early));
+                     continue;
+                 }
+@@ -255,5 +256,10 @@ int main(int argc, char** argv) try {
+         // 无历史模型复用混合批次。带历史时，策略和估值的补齐宽度与重算规则不同。
+         ExactWorker::Job job;
++        auto before = early ? engine.prepared_rows.load() : 0;
+         engine.predict(batch, true, job.batches);
++        // deck_v2 同步完成所有原尺寸分块。若有任一块回退，整轮仍按原顺序发。
++        if (early && !batch.empty() && !values.empty() && job.batches.empty() &&
++                engine.prepared_rows.load() - before == int64_t(batch.size()))
++            early->release(pending, clients);
+         engine.predict(values, false, job.batches);
+         engine.predict_groups(groups[0], 4);
+@@ -267,4 +273,5 @@ int main(int argc, char** argv) try {
+             } else send_frame(fd, request.response());
+         }
++        if (early) early->finish();
+         if (!job.batches.empty()) exact.submit(std::move(job), engine);
+     }
