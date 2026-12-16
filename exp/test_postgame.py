@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from postgame import MODELS, POOL, SEARCH, closed_game, load_answers, main, read_code, render, review, save_latest
+from postgame import MODELS, POOL, SEARCH, check_setup, closed_game, load_answers, main, read_code, render, review, save_latest
 
 
 def fixture():
@@ -83,6 +83,19 @@ class PostgameTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.log = Path(tmp.name) / "Power.log"
         self.log.write_text(fixture(), encoding="utf-8")
+
+    def test_preflight_reads_only_config_and_deck(self):
+        cfg, deck = self.log.with_name("log.config"), self.log.with_name("own.txt")
+        deck.write_text("# demo\n" + code())
+        good = "[Power]\nFilePrinting=true\nVerbose=true\nLogLevel=1\n[Other]\nkeep=true\n"
+        cfg.write_text(good, encoding="utf-8-sig")
+        self.assertEqual(check_setup(cfg, deck).hero_class, "WARRIOR")
+        for key in ("Power", "FilePrinting", "Verbose", "LogLevel"):
+            bad = good.replace(key, "missing")
+            cfg.write_text(bad)
+            with self.assertRaisesRegex(ValueError, "Power"):
+                check_setup(cfg, deck)
+            self.assertEqual(cfg.read_text(), bad)
 
     def test_rejects_partial_and_does_not_stitch_across_game_boundaries(self):
         self.log.write_text(fixture().split("SHOW_ENTITY")[0] + "\n" + fixture(), encoding="utf-8")

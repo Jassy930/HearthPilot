@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter
+import configparser
 import json
 from pathlib import Path
 import re
@@ -65,6 +66,17 @@ def read_code(path):
     if deck.format != 2:
         raise ValueError("这轮只接受标准模式套牌")
     return codes[0]
+
+
+def check_setup(config, source):
+    cfg = configparser.ConfigParser(interpolation=None)
+    with config.open(encoding="utf-8-sig") as f:
+        cfg.read_file(f)
+    if not (cfg.getboolean("Power", "FilePrinting", fallback=False)
+            and cfg.getboolean("Power", "Verbose", fallback=False)
+            and cfg.getint("Power", "LogLevel", fallback=None) == 1):
+        raise ValueError("Power 日志未按首测要求配置。未修改任何设置。")
+    return decode_deck(read_code(source))
 
 
 def save_latest(logs_root, folder):
