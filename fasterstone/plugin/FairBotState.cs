@@ -1692,6 +1692,7 @@ public sealed class FairBotState
                     }
 #if ENGINE_SOURCE
                 SabberStoneCore.Actions.TurnQueueRules.RedactOpening(player);
+                player.NativeTags.Remove(SabberStoneCore.Actions.CthunRules.LiveStartingDeck);
                 player.NativeTags.Remove(PayloadRules.CoinReplacement);
 #endif
                 foreach (var card in player.HandZone.ToArray()) if (!offered.Contains(card.Id)) MaskInBatch(player, card);
@@ -1702,6 +1703,14 @@ public sealed class FairBotState
                         || c[SabberStoneCore.Actions.Generic.PrivateDecisionOfferTag] == player.PlayerId)).ToArray()) MaskInBatch(player, card);
 #endif
             }
+#if ENGINE_SOURCE
+            // 本人知道提交的构筑。未洗牌的对局中列表顺序等于初始牌序，副本只保留多重集。
+            if (!exact && player.PlayerId == owner)
+            {
+                player.DeckCards.Sort(static (a, b) => a.AssetId.CompareTo(b.AssetId));
+                continue;
+            }
+#endif
             int count = player.DeckCards.Count;
             player.DeckCards.Clear();
             player.DeckCards.AddRange(Enumerable.Repeat(EngineUnknown.UnknownCard, count));

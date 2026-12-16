@@ -17,7 +17,7 @@ namespace SabberStoneCore.Actions
         private const GameTag Ledger = (GameTag)31160;
         private const GameTag Discount = (GameTag)31161;
         internal const GameTag PendingAttackSource = (GameTag)31162;
-        private const GameTag LiveStartingDeck = (GameTag)31163;
+        internal const GameTag LiveStartingDeck = (GameTag)31163;
         internal const string AttackRecipeKey = "engine/cthun/after-attack/v1";
         private static readonly SelectorSpec GlareSelector = new SelectorSpec(SelectorSource.Board, SelectorSide.Enemy,
             cardType: CardType.MINION);
