@@ -1,0 +1,361 @@
+run,search,scoring,group,label,seeds,games,wins,draws,losses,winrate,ci95_low,ci95_high
+aprime,fixed,full,candidate_class,DEATHKNIGHT,99,202,114,0,88,0.56435644,0.49581803,0.63289484
+aprime,fixed,full,candidate_class,DEMONHUNTER,67,136,66,0,70,0.48529412,0.39809927,0.57248896
+aprime,fixed,full,candidate_class,DRUID,488,1264,694,0,570,0.54905063,0.52397234,0.57412892
+aprime,fixed,full,candidate_class,HUNTER,43,88,56,0,32,0.63636364,0.52520295,0.74752432
+aprime,fixed,full,candidate_class,MAGE,58,126,64,0,62,0.50793651,0.42647115,0.58940187
+aprime,fixed,full,candidate_class,PALADIN,136,282,132,0,150,0.46808511,0.40478516,0.53138505
+aprime,fixed,full,candidate_class,PRIEST,141,288,165,0,123,0.57291667,0.51574879,0.63008454
+aprime,fixed,full,candidate_class,ROGUE,135,278,102,0,176,0.36690647,0.30532967,0.42848328
+aprime,fixed,full,candidate_class,SHAMAN,326,704,428,0,276,0.60795455,0.57221532,0.64369377
+aprime,fixed,full,candidate_class,WARLOCK,135,276,97,0,179,0.35144928,0.29498483,0.40791372
+aprime,fixed,full,candidate_class,WARRIOR,208,452,267,0,185,0.59070796,0.54294471,0.63847122
+aprime,fixed,full,candidate_archetype,AYAYA Rogue,38,78,18,0,60,0.23076923,0.11875455,0.34278391
+aprime,fixed,full,candidate_archetype,BFU Vyranoth DK,52,106,53,0,53,0.5,0.39438301,0.60561699
+aprime,fixed,full,candidate_archetype,Blood DK,48,96,61,0,35,0.63541667,0.55424166,0.71659167
+aprime,fixed,full,candidate_archetype,Burn Mage,58,126,64,0,62,0.50793651,0.42647115,0.58940187
+aprime,fixed,full,candidate_archetype,C'Thun Druid,386,934,495,0,439,0.52997859,0.49857123,0.56138594
+aprime,fixed,full,candidate_archetype,C'Thun Warrior,38,76,40,0,36,0.52631579,0.40974371,0.64288787
+aprime,fixed,full,candidate_archetype,Chef Druid,157,330,199,0,131,0.6030303,0.55287824,0.65318236
+aprime,fixed,full,candidate_archetype,Harold Shaman,45,92,53,0,39,0.57608696,0.47978173,0.67239218
+aprime,fixed,full,candidate_archetype,Holy Paladin,48,98,60,0,38,0.6122449,0.50794336,0.71654644
+aprime,fixed,full,candidate_archetype,Infinity Paladin,48,96,16,0,80,0.16666667,0.09323562,0.24009771
+aprime,fixed,full,candidate_archetype,Lo'Gosh Warrior,61,122,82,0,40,0.67213115,0.58082721,0.76343509
+aprime,fixed,full,candidate_archetype,Mill Rogue,41,82,38,0,44,0.46341463,0.34791578,0.57891349
+aprime,fixed,full,candidate_archetype,Mug Shaman,52,108,59,0,49,0.5462963,0.45443972,0.63815287
+aprime,fixed,full,candidate_archetype,N'Zoth Mech Hunter,43,88,56,0,32,0.63636364,0.52520295,0.74752432
+aprime,fixed,full,candidate_archetype,N'Zoth Rogue,59,118,46,0,72,0.38983051,0.29786648,0.48179453
+aprime,fixed,full,candidate_archetype,Pure Paladin,44,88,56,0,32,0.63636364,0.53379169,0.73893559
+aprime,fixed,full,candidate_archetype,Quest Priest,92,186,116,0,70,0.62365591,0.5558637,0.69144812
+aprime,fixed,full,candidate_archetype,Quest Warrior,56,114,60,0,54,0.52631579,0.42100793,0.63162365
+aprime,fixed,full,candidate_archetype,Thief Priest,51,102,49,0,53,0.48039216,0.38158722,0.57919709
+aprime,fixed,full,candidate_archetype,Void C'Thun DH,67,136,66,0,70,0.48529412,0.39809927,0.57248896
+aprime,fixed,full,candidate_archetype,XL Rafaamlock,87,176,67,0,109,0.38068182,0.30800433,0.45335931
+aprime,fixed,full,candidate_archetype,Yogg Warrior,69,140,85,0,55,0.60714286,0.52035058,0.69393514
+aprime,fixed,full,candidate_archetype,Zee C'Thun Shaman,95,194,139,0,55,0.71649485,0.65112109,0.7818686
+aprime,fixed,full,candidate_archetype,Zee Shaman,148,310,177,0,133,0.57096774,0.51421738,0.62771811
+aprime,fixed,full,candidate_archetype,Zoolock,49,100,30,0,70,0.3,0.20813573,0.39186427
+aprime,fixed,posthoc,candidate_class,DEATHKNIGHT,99,202,111,0,91,0.54950495,0.48390601,0.61510389
+aprime,fixed,posthoc,candidate_class,DEMONHUNTER,67,136,71,0,65,0.52205882,0.42943014,0.61468751
+aprime,fixed,posthoc,candidate_class,DRUID,488,1264,616,0,648,0.48734177,0.4598853,0.51479824
+aprime,fixed,posthoc,candidate_class,HUNTER,43,88,42,0,46,0.47727273,0.35801513,0.59653033
+aprime,fixed,posthoc,candidate_class,MAGE,58,126,70,0,56,0.55555556,0.47535647,0.63575464
+aprime,fixed,posthoc,candidate_class,PALADIN,136,282,170,0,112,0.60283688,0.53955902,0.66611474
+aprime,fixed,posthoc,candidate_class,PRIEST,141,288,185,0,103,0.64236111,0.58829259,0.69642963
+aprime,fixed,posthoc,candidate_class,ROGUE,135,278,61,0,217,0.21942446,0.16611575,0.27273317
+aprime,fixed,posthoc,candidate_class,SHAMAN,326,704,438,0,266,0.62215909,0.58526094,0.65905724
+aprime,fixed,posthoc,candidate_class,WARLOCK,135,276,108,0,168,0.39130435,0.33548568,0.44712302
+aprime,fixed,posthoc,candidate_class,WARRIOR,208,452,278,0,174,0.61504425,0.56653252,0.66355597
+aprime,fixed,posthoc,candidate_archetype,AYAYA Rogue,38,78,17,0,61,0.21794872,0.10666338,0.32923405
+aprime,fixed,posthoc,candidate_archetype,BFU Vyranoth DK,52,106,51,0,55,0.48113208,0.38246463,0.57979952
+aprime,fixed,posthoc,candidate_archetype,Blood DK,48,96,60,0,36,0.625,0.54509128,0.70490872
+aprime,fixed,posthoc,candidate_archetype,Burn Mage,58,126,70,0,56,0.55555556,0.47535647,0.63575464
+aprime,fixed,posthoc,candidate_archetype,C'Thun Druid,386,934,465,0,469,0.49785867,0.46529774,0.5304196
+aprime,fixed,posthoc,candidate_archetype,C'Thun Warrior,38,76,47,0,29,0.61842105,0.49903043,0.73781168
+aprime,fixed,posthoc,candidate_archetype,Chef Druid,157,330,151,0,179,0.45757576,0.40769706,0.50745445
+aprime,fixed,posthoc,candidate_archetype,Harold Shaman,45,92,52,0,40,0.56521739,0.46589798,0.6645368
+aprime,fixed,posthoc,candidate_archetype,Holy Paladin,48,98,64,0,34,0.65306122,0.55282556,0.75329689
+aprime,fixed,posthoc,candidate_archetype,Infinity Paladin,48,96,40,0,56,0.41666667,0.30240993,0.53092341
+aprime,fixed,posthoc,candidate_archetype,Lo'Gosh Warrior,61,122,82,0,40,0.67213115,0.58374778,0.76051452
+aprime,fixed,posthoc,candidate_archetype,Mill Rogue,41,82,21,0,61,0.25609756,0.15273696,0.35945817
+aprime,fixed,posthoc,candidate_archetype,Mug Shaman,52,108,50,0,58,0.46296296,0.37082474,0.55510118
+aprime,fixed,posthoc,candidate_archetype,N'Zoth Mech Hunter,43,88,42,0,46,0.47727273,0.35801513,0.59653033
+aprime,fixed,posthoc,candidate_archetype,N'Zoth Rogue,59,118,23,0,95,0.19491525,0.13215752,0.25767299
+aprime,fixed,posthoc,candidate_archetype,Pure Paladin,44,88,66,0,22,0.75,0.65710721,0.84289279
+aprime,fixed,posthoc,candidate_archetype,Quest Priest,92,186,127,0,59,0.6827957,0.62183332,0.74375807
+aprime,fixed,posthoc,candidate_archetype,Quest Warrior,56,114,55,0,59,0.48245614,0.38453123,0.58038105
+aprime,fixed,posthoc,candidate_archetype,Thief Priest,51,102,58,0,44,0.56862745,0.46586583,0.67138907
+aprime,fixed,posthoc,candidate_archetype,Void C'Thun DH,67,136,71,0,65,0.52205882,0.42943014,0.61468751
+aprime,fixed,posthoc,candidate_archetype,XL Rafaamlock,87,176,77,0,99,0.4375,0.36696549,0.50803451
+aprime,fixed,posthoc,candidate_archetype,Yogg Warrior,69,140,94,0,46,0.67142857,0.5891908,0.75366634
+aprime,fixed,posthoc,candidate_archetype,Zee C'Thun Shaman,95,194,141,0,53,0.72680412,0.66590145,0.78770679
+aprime,fixed,posthoc,candidate_archetype,Zee Shaman,148,310,195,0,115,0.62903226,0.57121491,0.68684961
+aprime,fixed,posthoc,candidate_archetype,Zoolock,49,100,31,0,69,0.31,0.21858762,0.40141238
+exflat,fixed,full,candidate_class,DEATHKNIGHT,99,202,116,0,86,0.57425743,0.50692338,0.64159147
+exflat,fixed,full,candidate_class,DEMONHUNTER,67,136,73,0,63,0.53676471,0.45417891,0.6193505
+exflat,fixed,full,candidate_class,DRUID,488,1264,699,0,565,0.55300633,0.5272767,0.57873596
+exflat,fixed,full,candidate_class,HUNTER,43,88,60,0,28,0.68181818,0.57679262,0.78684374
+exflat,fixed,full,candidate_class,MAGE,58,126,66,0,60,0.52380952,0.4394855,0.60813355
+exflat,fixed,full,candidate_class,PALADIN,136,282,143,0,139,0.5070922,0.44391085,0.57027355
+exflat,fixed,full,candidate_class,PRIEST,141,288,172,0,116,0.59722222,0.53613383,0.65831062
+exflat,fixed,full,candidate_class,ROGUE,135,278,105,0,173,0.37769784,0.31474473,0.44065096
+exflat,fixed,full,candidate_class,SHAMAN,326,704,435,0,269,0.61789773,0.58206672,0.65372874
+exflat,fixed,full,candidate_class,WARLOCK,135,276,89,0,187,0.32246377,0.26591689,0.37901065
+exflat,fixed,full,candidate_class,WARRIOR,208,452,260,0,192,0.57522124,0.52806448,0.62237799
+exflat,fixed,full,candidate_archetype,AYAYA Rogue,38,78,25,0,53,0.32051282,0.2088374,0.43218824
+exflat,fixed,full,candidate_archetype,BFU Vyranoth DK,52,106,53,0,53,0.5,0.39438301,0.60561699
+exflat,fixed,full,candidate_archetype,Blood DK,48,96,63,0,33,0.65625,0.58385282,0.72864718
+exflat,fixed,full,candidate_archetype,Burn Mage,58,126,66,0,60,0.52380952,0.4394855,0.60813355
+exflat,fixed,full,candidate_archetype,C'Thun Druid,386,934,498,0,436,0.53319058,0.50214297,0.56423819
+exflat,fixed,full,candidate_archetype,C'Thun Warrior,38,76,35,0,41,0.46052632,0.35352149,0.56753114
+exflat,fixed,full,candidate_archetype,Chef Druid,157,330,201,0,129,0.60909091,0.55876417,0.65941765
+exflat,fixed,full,candidate_archetype,Harold Shaman,45,92,56,0,36,0.60869565,0.51359148,0.70379982
+exflat,fixed,full,candidate_archetype,Holy Paladin,48,98,65,0,33,0.66326531,0.55826631,0.7682643
+exflat,fixed,full,candidate_archetype,Infinity Paladin,48,96,24,0,72,0.25,0.16246438,0.33753562
+exflat,fixed,full,candidate_archetype,Lo'Gosh Warrior,61,122,80,0,42,0.6557377,0.56256832,0.74890709
+exflat,fixed,full,candidate_archetype,Mill Rogue,41,82,38,0,44,0.46341463,0.34295235,0.58387692
+exflat,fixed,full,candidate_archetype,Mug Shaman,52,108,60,0,48,0.55555556,0.46363757,0.64747354
+exflat,fixed,full,candidate_archetype,N'Zoth Mech Hunter,43,88,60,0,28,0.68181818,0.57679262,0.78684374
+exflat,fixed,full,candidate_archetype,N'Zoth Rogue,59,118,42,0,76,0.3559322,0.26101562,0.45084878
+exflat,fixed,full,candidate_archetype,Pure Paladin,44,88,54,0,34,0.61363636,0.51356932,0.7137034
+exflat,fixed,full,candidate_archetype,Quest Priest,92,186,126,0,60,0.67741935,0.60807759,0.74676112
+exflat,fixed,full,candidate_archetype,Quest Warrior,56,114,57,0,57,0.5,0.39884313,0.60115687
+exflat,fixed,full,candidate_archetype,Thief Priest,51,102,46,0,56,0.45098039,0.34378707,0.55817371
+exflat,fixed,full,candidate_archetype,Void C'Thun DH,67,136,73,0,63,0.53676471,0.45417891,0.6193505
+exflat,fixed,full,candidate_archetype,XL Rafaamlock,87,176,57,0,119,0.32386364,0.25273446,0.39499281
+exflat,fixed,full,candidate_archetype,Yogg Warrior,69,140,88,0,52,0.62857143,0.54454289,0.71259996
+exflat,fixed,full,candidate_archetype,Zee C'Thun Shaman,95,194,133,0,61,0.68556701,0.61673288,0.75440114
+exflat,fixed,full,candidate_archetype,Zee Shaman,148,310,186,0,124,0.6,0.54334332,0.65665668
+exflat,fixed,full,candidate_archetype,Zoolock,49,100,32,0,68,0.32,0.2249072,0.4150928
+exflat,fixed,posthoc,candidate_class,DEATHKNIGHT,99,202,110,0,92,0.54455446,0.47707864,0.61203028
+exflat,fixed,posthoc,candidate_class,DEMONHUNTER,67,136,70,0,66,0.51470588,0.42533357,0.6040782
+exflat,fixed,posthoc,candidate_class,DRUID,488,1264,620,0,644,0.49050633,0.46324067,0.51777198
+exflat,fixed,posthoc,candidate_class,HUNTER,43,88,44,0,44,0.5,0.38959706,0.61040294
+exflat,fixed,posthoc,candidate_class,MAGE,58,126,70,0,56,0.55555556,0.47201496,0.63909615
+exflat,fixed,posthoc,candidate_class,PALADIN,136,282,180,0,102,0.63829787,0.57587051,0.70072523
+exflat,fixed,posthoc,candidate_class,PRIEST,141,288,175,0,113,0.60763889,0.55042665,0.66485113
+exflat,fixed,posthoc,candidate_class,ROGUE,135,278,55,0,223,0.19784173,0.1479328,0.24775065
+exflat,fixed,posthoc,candidate_class,SHAMAN,326,704,439,0,265,0.62357955,0.5869896,0.66016949
+exflat,fixed,posthoc,candidate_class,WARLOCK,135,276,111,0,165,0.40217391,0.34642928,0.45791855
+exflat,fixed,posthoc,candidate_class,WARRIOR,208,452,268,0,184,0.59292035,0.54311425,0.64272646
+exflat,fixed,posthoc,candidate_archetype,AYAYA Rogue,38,78,19,0,59,0.24358974,0.14756837,0.33961112
+exflat,fixed,posthoc,candidate_archetype,BFU Vyranoth DK,52,106,49,0,57,0.46226415,0.36371501,0.5608133
+exflat,fixed,posthoc,candidate_archetype,Blood DK,48,96,61,0,35,0.63541667,0.54915677,0.72167656
+exflat,fixed,posthoc,candidate_archetype,Burn Mage,58,126,70,0,56,0.55555556,0.47201496,0.63909615
+exflat,fixed,posthoc,candidate_archetype,C'Thun Druid,386,934,464,0,470,0.49678801,0.46429921,0.52927681
+exflat,fixed,posthoc,candidate_archetype,C'Thun Warrior,38,76,45,0,31,0.59210526,0.46484406,0.71936647
+exflat,fixed,posthoc,candidate_archetype,Chef Druid,157,330,156,0,174,0.47272727,0.41943096,0.52602359
+exflat,fixed,posthoc,candidate_archetype,Harold Shaman,45,92,55,0,37,0.59782609,0.49927384,0.69637834
+exflat,fixed,posthoc,candidate_archetype,Holy Paladin,48,98,66,0,32,0.67346939,0.56778399,0.77915479
+exflat,fixed,posthoc,candidate_archetype,Infinity Paladin,48,96,47,0,49,0.48958333,0.37851468,0.60065198
+exflat,fixed,posthoc,candidate_archetype,Lo'Gosh Warrior,61,122,83,0,39,0.68032787,0.59150756,0.76914818
+exflat,fixed,posthoc,candidate_archetype,Mill Rogue,41,82,12,0,70,0.14634146,0.06797352,0.22470941
+exflat,fixed,posthoc,candidate_archetype,Mug Shaman,52,108,54,0,54,0.5,0.4030339,0.5969661
+exflat,fixed,posthoc,candidate_archetype,N'Zoth Mech Hunter,43,88,44,0,44,0.5,0.38959706,0.61040294
+exflat,fixed,posthoc,candidate_archetype,N'Zoth Rogue,59,118,24,0,94,0.20338983,0.1243913,0.28238836
+exflat,fixed,posthoc,candidate_archetype,Pure Paladin,44,88,67,0,21,0.76136364,0.66853296,0.85419431
+exflat,fixed,posthoc,candidate_archetype,Quest Priest,92,186,119,0,67,0.63978495,0.57250066,0.70706923
+exflat,fixed,posthoc,candidate_archetype,Quest Warrior,56,114,47,0,67,0.4122807,0.30876316,0.51579824
+exflat,fixed,posthoc,candidate_archetype,Thief Priest,51,102,56,0,46,0.54901961,0.44539924,0.65263997
+exflat,fixed,posthoc,candidate_archetype,Void C'Thun DH,67,136,70,0,66,0.51470588,0.42533357,0.6040782
+exflat,fixed,posthoc,candidate_archetype,XL Rafaamlock,87,176,74,0,102,0.42045455,0.34977159,0.4911375
+exflat,fixed,posthoc,candidate_archetype,Yogg Warrior,69,140,93,0,47,0.66428571,0.58007384,0.74849759
+exflat,fixed,posthoc,candidate_archetype,Zee C'Thun Shaman,95,194,143,0,51,0.7371134,0.6682035,0.8060233
+exflat,fixed,posthoc,candidate_archetype,Zee Shaman,148,310,187,0,123,0.60322581,0.54734971,0.65910191
+exflat,fixed,posthoc,candidate_archetype,Zoolock,49,100,37,0,63,0.37,0.27874563,0.46125437
+base,fixed,full,candidate_class,DEATHKNIGHT,99,202,118,0,84,0.58415842,0.51525859,0.65305824
+base,fixed,full,candidate_class,DEMONHUNTER,67,136,79,0,57,0.58088235,0.49631506,0.66544965
+base,fixed,full,candidate_class,DRUID,488,1264,716,0,548,0.5664557,0.54052191,0.59238949
+base,fixed,full,candidate_class,HUNTER,43,88,53,0,35,0.60227273,0.50447189,0.70007356
+base,fixed,full,candidate_class,MAGE,58,126,70,0,56,0.55555556,0.47333527,0.63777584
+base,fixed,full,candidate_class,PALADIN,136,282,148,0,134,0.5248227,0.46461983,0.58502556
+base,fixed,full,candidate_class,PRIEST,141,288,178,0,110,0.61805556,0.56141482,0.67469629
+base,fixed,full,candidate_class,ROGUE,135,278,120,0,158,0.43165468,0.36803483,0.49527452
+base,fixed,full,candidate_class,SHAMAN,326,704,458,0,246,0.65056818,0.61637447,0.68476189
+base,fixed,full,candidate_class,WARLOCK,135,276,93,0,183,0.33695652,0.2789136,0.39499944
+base,fixed,full,candidate_class,WARRIOR,208,452,278,0,174,0.61504425,0.57159037,0.65849813
+base,fixed,full,candidate_archetype,AYAYA Rogue,38,78,29,0,49,0.37179487,0.2507541,0.49283564
+base,fixed,full,candidate_archetype,BFU Vyranoth DK,52,106,56,0,50,0.52830189,0.43525436,0.62134942
+base,fixed,full,candidate_archetype,Blood DK,48,96,62,0,34,0.64583333,0.54493154,0.74673512
+base,fixed,full,candidate_archetype,Burn Mage,58,126,70,0,56,0.55555556,0.47333527,0.63777584
+base,fixed,full,candidate_archetype,C'Thun Druid,386,934,507,0,427,0.54282655,0.51197878,0.57367432
+base,fixed,full,candidate_archetype,C'Thun Warrior,38,76,43,0,33,0.56578947,0.45385857,0.67772038
+base,fixed,full,candidate_archetype,Chef Druid,157,330,209,0,121,0.63333333,0.58247064,0.68419603
+base,fixed,full,candidate_archetype,Harold Shaman,45,92,58,0,34,0.63043478,0.53169129,0.72917827
+base,fixed,full,candidate_archetype,Holy Paladin,48,98,55,0,43,0.56122449,0.45228891,0.67016007
+base,fixed,full,candidate_archetype,Infinity Paladin,48,96,31,0,65,0.32291667,0.23789948,0.40793385
+base,fixed,full,candidate_archetype,Lo'Gosh Warrior,61,122,86,0,36,0.70491803,0.62764866,0.7821874
+base,fixed,full,candidate_archetype,Mill Rogue,41,82,43,0,39,0.52439024,0.40123115,0.64754934
+base,fixed,full,candidate_archetype,Mug Shaman,52,108,62,0,46,0.57407407,0.47455265,0.6735955
+base,fixed,full,candidate_archetype,N'Zoth Mech Hunter,43,88,53,0,35,0.60227273,0.50447189,0.70007356
+base,fixed,full,candidate_archetype,N'Zoth Rogue,59,118,48,0,70,0.40677966,0.31061839,0.50294094
+base,fixed,full,candidate_archetype,Pure Paladin,44,88,62,0,26,0.70454545,0.61265154,0.79643936
+base,fixed,full,candidate_archetype,Quest Priest,92,186,126,0,60,0.67741935,0.61079416,0.74404455
+base,fixed,full,candidate_archetype,Quest Warrior,56,114,57,0,57,0.5,0.40820164,0.59179836
+base,fixed,full,candidate_archetype,Thief Priest,51,102,52,0,50,0.50980392,0.4128093,0.60679854
+base,fixed,full,candidate_archetype,Void C'Thun DH,67,136,79,0,57,0.58088235,0.49631506,0.66544965
+base,fixed,full,candidate_archetype,XL Rafaamlock,87,176,66,0,110,0.375,0.30360916,0.44639084
+base,fixed,full,candidate_archetype,Yogg Warrior,69,140,92,0,48,0.65714286,0.57337555,0.74091016
+base,fixed,full,candidate_archetype,Zee C'Thun Shaman,95,194,143,0,51,0.7371134,0.67695368,0.79727312
+base,fixed,full,candidate_archetype,Zee Shaman,148,310,195,0,115,0.62903226,0.57786169,0.68020283
+base,fixed,full,candidate_archetype,Zoolock,49,100,27,0,73,0.27,0.17502274,0.36497726
+base,fixed,posthoc,candidate_class,DEATHKNIGHT,99,202,115,0,87,0.56930693,0.5008299,0.63778396
+base,fixed,posthoc,candidate_class,DEMONHUNTER,67,136,80,0,56,0.58823529,0.50877793,0.66769266
+base,fixed,posthoc,candidate_class,DRUID,488,1264,640,0,624,0.50632911,0.47947174,0.53318649
+base,fixed,posthoc,candidate_class,HUNTER,43,88,43,0,45,0.48863636,0.38519382,0.5920789
+base,fixed,posthoc,candidate_class,MAGE,58,126,73,0,53,0.57936508,0.49429253,0.66443763
+base,fixed,posthoc,candidate_class,PALADIN,136,282,171,0,111,0.60638298,0.54525181,0.66751415
+base,fixed,posthoc,candidate_class,PRIEST,141,288,194,0,94,0.67361111,0.61810259,0.72911963
+base,fixed,posthoc,candidate_class,ROGUE,135,278,72,0,206,0.25899281,0.20765256,0.31033305
+base,fixed,posthoc,candidate_class,SHAMAN,326,704,459,0,245,0.65198864,0.61774249,0.68623478
+base,fixed,posthoc,candidate_class,WARLOCK,135,276,113,0,163,0.40942029,0.35138013,0.46746045
+base,fixed,posthoc,candidate_class,WARRIOR,208,452,273,0,179,0.6039823,0.55732929,0.65063531
+base,fixed,posthoc,candidate_archetype,AYAYA Rogue,38,78,26,0,52,0.33333333,0.22663645,0.44003021
+base,fixed,posthoc,candidate_archetype,BFU Vyranoth DK,52,106,54,0,52,0.50943396,0.40905202,0.60981591
+base,fixed,posthoc,candidate_archetype,Blood DK,48,96,61,0,35,0.63541667,0.54435539,0.72647794
+base,fixed,posthoc,candidate_archetype,Burn Mage,58,126,73,0,53,0.57936508,0.49429253,0.66443763
+base,fixed,posthoc,candidate_archetype,C'Thun Druid,386,934,482,0,452,0.51605996,0.48410146,0.54801846
+base,fixed,posthoc,candidate_archetype,C'Thun Warrior,38,76,49,0,27,0.64473684,0.52839629,0.7610774
+base,fixed,posthoc,candidate_archetype,Chef Druid,157,330,158,0,172,0.47878788,0.42662408,0.53095168
+base,fixed,posthoc,candidate_archetype,Harold Shaman,45,92,51,0,41,0.55434783,0.44775027,0.66094538
+base,fixed,posthoc,candidate_archetype,Holy Paladin,48,98,62,0,36,0.63265306,0.52731919,0.73798693
+base,fixed,posthoc,candidate_archetype,Infinity Paladin,48,96,43,0,53,0.44791667,0.34583521,0.54999812
+base,fixed,posthoc,candidate_archetype,Lo'Gosh Warrior,61,122,84,0,38,0.68852459,0.60540844,0.77164074
+base,fixed,posthoc,candidate_archetype,Mill Rogue,41,82,19,0,63,0.23170732,0.14053442,0.32288021
+base,fixed,posthoc,candidate_archetype,Mug Shaman,52,108,57,0,51,0.52777778,0.43643665,0.6191189
+base,fixed,posthoc,candidate_archetype,N'Zoth Mech Hunter,43,88,43,0,45,0.48863636,0.38519382,0.5920789
+base,fixed,posthoc,candidate_archetype,N'Zoth Rogue,59,118,27,0,91,0.22881356,0.1526976,0.30492952
+base,fixed,posthoc,candidate_archetype,Pure Paladin,44,88,66,0,22,0.75,0.65710721,0.84289279
+base,fixed,posthoc,candidate_archetype,Quest Priest,92,186,132,0,54,0.70967742,0.64523217,0.77412267
+base,fixed,posthoc,candidate_archetype,Quest Warrior,56,114,45,0,69,0.39473684,0.29423317,0.49524052
+base,fixed,posthoc,candidate_archetype,Thief Priest,51,102,62,0,40,0.60784314,0.50770193,0.70798434
+base,fixed,posthoc,candidate_archetype,Void C'Thun DH,67,136,80,0,56,0.58823529,0.50877793,0.66769266
+base,fixed,posthoc,candidate_archetype,XL Rafaamlock,87,176,81,0,95,0.46022727,0.39259883,0.52785571
+base,fixed,posthoc,candidate_archetype,Yogg Warrior,69,140,95,0,45,0.67857143,0.59839076,0.7587521
+base,fixed,posthoc,candidate_archetype,Zee C'Thun Shaman,95,194,148,0,46,0.7628866,0.70428496,0.82148823
+base,fixed,posthoc,candidate_archetype,Zee Shaman,148,310,203,0,107,0.65483871,0.60330009,0.70637733
+base,fixed,posthoc,candidate_archetype,Zoolock,49,100,32,0,68,0.32,0.21836886,0.42163114
+mixed-flat,fixed,full,candidate_class,DEATHKNIGHT,99,202,125,0,77,0.61881188,0.55709702,0.68052674
+mixed-flat,fixed,full,candidate_class,DEMONHUNTER,67,136,78,0,58,0.57352941,0.4857176,0.66134122
+mixed-flat,fixed,full,candidate_class,DRUID,488,1264,727,0,537,0.57515823,0.54821083,0.60210562
+mixed-flat,fixed,full,candidate_class,HUNTER,43,88,51,0,37,0.57954545,0.46855717,0.69053373
+mixed-flat,fixed,full,candidate_class,MAGE,58,126,67,0,59,0.53174603,0.44122794,0.62226412
+mixed-flat,fixed,full,candidate_class,PALADIN,136,282,149,0,133,0.52836879,0.46396405,0.59277353
+mixed-flat,fixed,full,candidate_class,PRIEST,141,288,156,0,132,0.54166667,0.48336373,0.5999696
+mixed-flat,fixed,full,candidate_class,ROGUE,135,278,112,0,166,0.4028777,0.34519423,0.46056116
+mixed-flat,fixed,full,candidate_class,SHAMAN,326,704,451,0,253,0.640625,0.60596455,0.67528545
+mixed-flat,fixed,full,candidate_class,WARLOCK,135,276,111,0,165,0.40217391,0.34698683,0.457361
+mixed-flat,fixed,full,candidate_class,WARRIOR,208,452,274,0,178,0.60619469,0.5599881,0.65240128
+mixed-flat,fixed,full,candidate_archetype,AYAYA Rogue,38,78,25,0,53,0.32051282,0.21480349,0.42622215
+mixed-flat,fixed,full,candidate_archetype,BFU Vyranoth DK,52,106,60,0,46,0.56603774,0.47877138,0.65330409
+mixed-flat,fixed,full,candidate_archetype,Blood DK,48,96,65,0,31,0.67708333,0.59206615,0.76210052
+mixed-flat,fixed,full,candidate_archetype,Burn Mage,58,126,67,0,59,0.53174603,0.44122794,0.62226412
+mixed-flat,fixed,full,candidate_archetype,C'Thun Druid,386,934,518,0,416,0.55460385,0.5226841,0.58652361
+mixed-flat,fixed,full,candidate_archetype,C'Thun Warrior,38,76,46,0,30,0.60526316,0.49341257,0.71711374
+mixed-flat,fixed,full,candidate_archetype,Chef Druid,157,330,209,0,121,0.63333333,0.58095758,0.68570908
+mixed-flat,fixed,full,candidate_archetype,Harold Shaman,45,92,59,0,33,0.64130435,0.54620018,0.73640852
+mixed-flat,fixed,full,candidate_archetype,Holy Paladin,48,98,58,0,40,0.59183673,0.48994623,0.69372724
+mixed-flat,fixed,full,candidate_archetype,Infinity Paladin,48,96,27,0,69,0.28125,0.18488901,0.37761099
+mixed-flat,fixed,full,candidate_archetype,Lo'Gosh Warrior,61,122,84,0,38,0.68852459,0.60862775,0.76842143
+mixed-flat,fixed,full,candidate_archetype,Mill Rogue,41,82,45,0,37,0.54878049,0.4416206,0.65594038
+mixed-flat,fixed,full,candidate_archetype,Mug Shaman,52,108,66,0,42,0.61111111,0.5130397,0.70918252
+mixed-flat,fixed,full,candidate_archetype,N'Zoth Mech Hunter,43,88,51,0,37,0.57954545,0.46855717,0.69053373
+mixed-flat,fixed,full,candidate_archetype,N'Zoth Rogue,59,118,42,0,76,0.3559322,0.27034429,0.44152012
+mixed-flat,fixed,full,candidate_archetype,Pure Paladin,44,88,64,0,24,0.72727273,0.62425188,0.83029357
+mixed-flat,fixed,full,candidate_archetype,Quest Priest,92,186,106,0,80,0.56989247,0.49864284,0.64114211
+mixed-flat,fixed,full,candidate_archetype,Quest Warrior,56,114,57,0,57,0.5,0.39884313,0.60115687
+mixed-flat,fixed,full,candidate_archetype,Thief Priest,51,102,50,0,52,0.49019608,0.38939339,0.59099877
+mixed-flat,fixed,full,candidate_archetype,Void C'Thun DH,67,136,78,0,58,0.57352941,0.4857176,0.66134122
+mixed-flat,fixed,full,candidate_archetype,XL Rafaamlock,87,176,77,0,99,0.4375,0.36349364,0.51150636
+mixed-flat,fixed,full,candidate_archetype,Yogg Warrior,69,140,87,0,53,0.62142857,0.53060807,0.71224907
+mixed-flat,fixed,full,candidate_archetype,Zee C'Thun Shaman,95,194,132,0,62,0.68041237,0.61236235,0.7484624
+mixed-flat,fixed,full,candidate_archetype,Zee Shaman,148,310,194,0,116,0.62580645,0.57346977,0.67814314
+mixed-flat,fixed,full,candidate_archetype,Zoolock,49,100,34,0,66,0.34,0.25814778,0.42185222
+mixed-flat,fixed,posthoc,candidate_class,DEATHKNIGHT,99,202,26,0,176,0.12871287,0.08341826,0.17400748
+mixed-flat,fixed,posthoc,candidate_class,DEMONHUNTER,67,136,20,0,116,0.14705882,0.0869895,0.20712815
+mixed-flat,fixed,posthoc,candidate_class,DRUID,488,1264,104,0,1160,0.08227848,0.06561555,0.09894141
+mixed-flat,fixed,posthoc,candidate_class,HUNTER,43,88,13,0,75,0.14772727,0.06543672,0.23001783
+mixed-flat,fixed,posthoc,candidate_class,MAGE,58,126,35,0,91,0.27777778,0.1884351,0.36712046
+mixed-flat,fixed,posthoc,candidate_class,PALADIN,136,282,117,0,165,0.41489362,0.35413331,0.47565393
+mixed-flat,fixed,posthoc,candidate_class,PRIEST,141,288,42,0,246,0.14583333,0.10358827,0.1880784
+mixed-flat,fixed,posthoc,candidate_class,ROGUE,135,278,9,0,269,0.0323741,0.01180256,0.05294564
+mixed-flat,fixed,posthoc,candidate_class,SHAMAN,326,704,144,0,560,0.20454545,0.17383102,0.23525989
+mixed-flat,fixed,posthoc,candidate_class,WARLOCK,135,276,39,0,237,0.14130435,0.10250455,0.18010414
+mixed-flat,fixed,posthoc,candidate_class,WARRIOR,208,452,99,0,353,0.21902655,0.18026269,0.2577904
+mixed-flat,fixed,posthoc,candidate_archetype,AYAYA Rogue,38,78,4,0,74,0.05128205,0.00289323,0.09967088
+mixed-flat,fixed,posthoc,candidate_archetype,BFU Vyranoth DK,52,106,8,0,98,0.0754717,0.02664875,0.12429465
+mixed-flat,fixed,posthoc,candidate_archetype,Blood DK,48,96,18,0,78,0.1875,0.11239714,0.26260286
+mixed-flat,fixed,posthoc,candidate_archetype,Burn Mage,58,126,35,0,91,0.27777778,0.1884351,0.36712046
+mixed-flat,fixed,posthoc,candidate_archetype,C'Thun Druid,386,934,84,0,850,0.08993576,0.06944101,0.11043051
+mixed-flat,fixed,posthoc,candidate_archetype,C'Thun Warrior,38,76,17,0,59,0.22368421,0.13546207,0.31190635
+mixed-flat,fixed,posthoc,candidate_archetype,Chef Druid,157,330,20,0,310,0.06060606,0.03309063,0.08812149
+mixed-flat,fixed,posthoc,candidate_archetype,Harold Shaman,45,92,12,0,80,0.13043478,0.06578036,0.1950892
+mixed-flat,fixed,posthoc,candidate_archetype,Holy Paladin,48,98,50,0,48,0.51020408,0.41331547,0.60709269
+mixed-flat,fixed,posthoc,candidate_archetype,Infinity Paladin,48,96,18,0,78,0.1875,0.10692813,0.26807187
+mixed-flat,fixed,posthoc,candidate_archetype,Lo'Gosh Warrior,61,122,40,0,82,0.32786885,0.24889258,0.40684513
+mixed-flat,fixed,posthoc,candidate_archetype,Mill Rogue,41,82,1,0,81,0.01219512,0.0,0.03609712
+mixed-flat,fixed,posthoc,candidate_archetype,Mug Shaman,52,108,11,0,97,0.10185185,0.04837012,0.15533358
+mixed-flat,fixed,posthoc,candidate_archetype,N'Zoth Mech Hunter,43,88,13,0,75,0.14772727,0.06543672,0.23001783
+mixed-flat,fixed,posthoc,candidate_archetype,N'Zoth Rogue,59,118,4,0,114,0.03389831,0.00154911,0.0662475
+mixed-flat,fixed,posthoc,candidate_archetype,Pure Paladin,44,88,49,0,39,0.55681818,0.44545659,0.66817977
+mixed-flat,fixed,posthoc,candidate_archetype,Quest Priest,92,186,27,0,159,0.14516129,0.09183703,0.19848555
+mixed-flat,fixed,posthoc,candidate_archetype,Quest Warrior,56,114,10,0,104,0.0877193,0.03202309,0.14341551
+mixed-flat,fixed,posthoc,candidate_archetype,Thief Priest,51,102,15,0,87,0.14705882,0.07820462,0.21591302
+mixed-flat,fixed,posthoc,candidate_archetype,Void C'Thun DH,67,136,20,0,116,0.14705882,0.0869895,0.20712815
+mixed-flat,fixed,posthoc,candidate_archetype,XL Rafaamlock,87,176,19,0,157,0.10795455,0.06237555,0.15353354
+mixed-flat,fixed,posthoc,candidate_archetype,Yogg Warrior,69,140,32,0,108,0.22857143,0.15695533,0.30018753
+mixed-flat,fixed,posthoc,candidate_archetype,Zee C'Thun Shaman,95,194,52,0,142,0.26804124,0.20134082,0.33474165
+mixed-flat,fixed,posthoc,candidate_archetype,Zee Shaman,148,310,69,0,241,0.22258065,0.17532071,0.26984058
+mixed-flat,fixed,posthoc,candidate_archetype,Zoolock,49,100,20,0,80,0.2,0.12937328,0.27062672
+lexquery,fixed,full,candidate_class,DEATHKNIGHT,99,202,142,0,60,0.7029703,0.64269296,0.76324763
+lexquery,fixed,full,candidate_class,DEMONHUNTER,67,136,81,0,55,0.59558824,0.51528209,0.67589438
+lexquery,fixed,full,candidate_class,DRUID,488,1264,724,0,540,0.57278481,0.54674059,0.59882903
+lexquery,fixed,full,candidate_class,HUNTER,43,88,58,0,30,0.65909091,0.56057118,0.75761063
+lexquery,fixed,full,candidate_class,MAGE,58,126,68,0,58,0.53968254,0.43757115,0.64179393
+lexquery,fixed,full,candidate_class,PALADIN,136,282,137,0,145,0.4858156,0.42116324,0.55046797
+lexquery,fixed,full,candidate_class,PRIEST,141,288,168,0,120,0.58333333,0.52295072,0.64371595
+lexquery,fixed,full,candidate_class,ROGUE,135,278,112,0,166,0.4028777,0.34695744,0.45879796
+lexquery,fixed,full,candidate_class,SHAMAN,326,704,455,0,249,0.64630682,0.61100506,0.68160858
+lexquery,fixed,full,candidate_class,WARLOCK,135,276,113,0,163,0.40942029,0.35465684,0.46418374
+lexquery,fixed,full,candidate_class,WARRIOR,208,452,287,0,165,0.63495575,0.58927254,0.68063896
+lexquery,fixed,full,candidate_archetype,AYAYA Rogue,38,78,27,0,51,0.34615385,0.24272362,0.44958407
+lexquery,fixed,full,candidate_archetype,BFU Vyranoth DK,52,106,67,0,39,0.63207547,0.54178832,0.72236262
+lexquery,fixed,full,candidate_archetype,Blood DK,48,96,75,0,21,0.78125,0.71033805,0.85216195
+lexquery,fixed,full,candidate_archetype,Burn Mage,58,126,68,0,58,0.53968254,0.43757115,0.64179393
+lexquery,fixed,full,candidate_archetype,C'Thun Druid,386,934,520,0,414,0.55674518,0.52591038,0.58757999
+lexquery,fixed,full,candidate_archetype,C'Thun Warrior,38,76,44,0,32,0.57894737,0.4710226,0.68687214
+lexquery,fixed,full,candidate_archetype,Chef Druid,157,330,204,0,126,0.61818182,0.56842733,0.66793631
+lexquery,fixed,full,candidate_archetype,Harold Shaman,45,92,52,0,40,0.56521739,0.46132951,0.66910528
+lexquery,fixed,full,candidate_archetype,Holy Paladin,48,98,55,0,43,0.56122449,0.46418849,0.65826049
+lexquery,fixed,full,candidate_archetype,Infinity Paladin,48,96,21,0,75,0.21875,0.12238901,0.31511099
+lexquery,fixed,full,candidate_archetype,Lo'Gosh Warrior,61,122,89,0,33,0.7295082,0.65501656,0.80399983
+lexquery,fixed,full,candidate_archetype,Mill Rogue,41,82,35,0,47,0.42682927,0.32669729,0.52696125
+lexquery,fixed,full,candidate_archetype,Mug Shaman,52,108,67,0,41,0.62037037,0.53820995,0.70253079
+lexquery,fixed,full,candidate_archetype,N'Zoth Mech Hunter,43,88,58,0,30,0.65909091,0.56057118,0.75761063
+lexquery,fixed,full,candidate_archetype,N'Zoth Rogue,59,118,50,0,68,0.42372881,0.33254394,0.51491369
+lexquery,fixed,full,candidate_archetype,Pure Paladin,44,88,61,0,27,0.69318182,0.58647559,0.79988805
+lexquery,fixed,full,candidate_archetype,Quest Priest,92,186,114,0,72,0.61290323,0.53922287,0.68658358
+lexquery,fixed,full,candidate_archetype,Quest Warrior,56,114,62,0,52,0.54385965,0.43042772,0.65729157
+lexquery,fixed,full,candidate_archetype,Thief Priest,51,102,54,0,48,0.52941176,0.42522283,0.6336007
+lexquery,fixed,full,candidate_archetype,Void C'Thun DH,67,136,81,0,55,0.59558824,0.51528209,0.67589438
+lexquery,fixed,full,candidate_archetype,XL Rafaamlock,87,176,79,0,97,0.44886364,0.37954123,0.51818604
+lexquery,fixed,full,candidate_archetype,Yogg Warrior,69,140,92,0,48,0.65714286,0.57826662,0.73601909
+lexquery,fixed,full,candidate_archetype,Zee C'Thun Shaman,95,194,150,0,44,0.77319588,0.71290745,0.8334843
+lexquery,fixed,full,candidate_archetype,Zee Shaman,148,310,186,0,124,0.6,0.54207881,0.65792119
+lexquery,fixed,full,candidate_archetype,Zoolock,49,100,34,0,66,0.34,0.24906936,0.43093064
+lexquery,fixed,posthoc,candidate_class,DEATHKNIGHT,99,202,28,0,174,0.13861386,0.09230897,0.18491875
+lexquery,fixed,posthoc,candidate_class,DEMONHUNTER,67,136,21,0,115,0.15441176,0.0916119,0.21721163
+lexquery,fixed,posthoc,candidate_class,DRUID,488,1264,92,0,1172,0.07278481,0.05863811,0.08693151
+lexquery,fixed,posthoc,candidate_class,HUNTER,43,88,16,0,72,0.18181818,0.09093263,0.27270374
+lexquery,fixed,posthoc,candidate_class,MAGE,58,126,30,0,96,0.23809524,0.16094924,0.31524124
+lexquery,fixed,posthoc,candidate_class,PALADIN,136,282,89,0,193,0.31560284,0.25777939,0.37342628
+lexquery,fixed,posthoc,candidate_class,PRIEST,141,288,46,0,242,0.15972222,0.11691855,0.20252589
+lexquery,fixed,posthoc,candidate_class,ROGUE,135,278,5,0,273,0.01798561,0.00243263,0.03353859
+lexquery,fixed,posthoc,candidate_class,SHAMAN,326,704,144,0,560,0.20454545,0.1730359,0.23605501
+lexquery,fixed,posthoc,candidate_class,WARLOCK,135,276,44,0,232,0.15942029,0.1150475,0.20379308
+lexquery,fixed,posthoc,candidate_class,WARRIOR,208,452,98,0,354,0.21681416,0.17631672,0.2573116
+lexquery,fixed,posthoc,candidate_archetype,AYAYA Rogue,38,78,0,0,78,0.0,0.0,0.0
+lexquery,fixed,posthoc,candidate_archetype,BFU Vyranoth DK,52,106,12,0,94,0.11320755,0.05600853,0.17040657
+lexquery,fixed,posthoc,candidate_archetype,Blood DK,48,96,16,0,80,0.16666667,0.09323562,0.24009771
+lexquery,fixed,posthoc,candidate_archetype,Burn Mage,58,126,30,0,96,0.23809524,0.16094924,0.31524124
+lexquery,fixed,posthoc,candidate_archetype,C'Thun Druid,386,934,67,0,867,0.07173448,0.05544099,0.08802796
+lexquery,fixed,posthoc,candidate_archetype,C'Thun Warrior,38,76,15,0,61,0.19736842,0.10285101,0.29188584
+lexquery,fixed,posthoc,candidate_archetype,Chef Druid,157,330,25,0,305,0.07575758,0.0461632,0.10535196
+lexquery,fixed,posthoc,candidate_archetype,Harold Shaman,45,92,12,0,80,0.13043478,0.06243341,0.19843615
+lexquery,fixed,posthoc,candidate_archetype,Holy Paladin,48,98,43,0,55,0.43877551,0.34071397,0.53683705
+lexquery,fixed,posthoc,candidate_archetype,Infinity Paladin,48,96,10,0,86,0.10416667,0.03919389,0.16913944
+lexquery,fixed,posthoc,candidate_archetype,Lo'Gosh Warrior,61,122,37,0,85,0.30327869,0.22300586,0.38355151
+lexquery,fixed,posthoc,candidate_archetype,Mill Rogue,41,82,0,0,82,0.0,0.0,0.0
+lexquery,fixed,posthoc,candidate_archetype,Mug Shaman,52,108,10,0,98,0.09259259,0.03984585,0.14533933
+lexquery,fixed,posthoc,candidate_archetype,N'Zoth Mech Hunter,43,88,16,0,72,0.18181818,0.09093263,0.27270374
+lexquery,fixed,posthoc,candidate_archetype,N'Zoth Rogue,59,118,5,0,113,0.04237288,0.00653569,0.07821007
+lexquery,fixed,posthoc,candidate_archetype,Pure Paladin,44,88,36,0,52,0.40909091,0.29747064,0.52071118
+lexquery,fixed,posthoc,candidate_archetype,Quest Priest,92,186,28,0,158,0.15053763,0.09956057,0.2015147
+lexquery,fixed,posthoc,candidate_archetype,Quest Warrior,56,114,10,0,104,0.0877193,0.03202309,0.14341551
+lexquery,fixed,posthoc,candidate_archetype,Thief Priest,51,102,18,0,84,0.17647059,0.09970539,0.25323578
+lexquery,fixed,posthoc,candidate_archetype,Void C'Thun DH,67,136,21,0,115,0.15441176,0.0916119,0.21721163
+lexquery,fixed,posthoc,candidate_archetype,XL Rafaamlock,87,176,21,0,155,0.11931818,0.0654289,0.17320747
+lexquery,fixed,posthoc,candidate_archetype,Yogg Warrior,69,140,36,0,104,0.25714286,0.17988243,0.33440328
+lexquery,fixed,posthoc,candidate_archetype,Zee C'Thun Shaman,95,194,55,0,139,0.28350515,0.21616025,0.35085006
+lexquery,fixed,posthoc,candidate_archetype,Zee Shaman,148,310,67,0,243,0.21612903,0.16628233,0.26597573
+lexquery,fixed,posthoc,candidate_archetype,Zoolock,49,100,23,0,77,0.23,0.1532961,0.3067039
