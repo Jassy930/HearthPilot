@@ -1,0 +1,7 @@
+candidate,end_options,screen,on_full,off_full,same_before_coin,coin_reuse,off_not_same_coin,same_through_coin,coin_confirmed,coin_policy_top,end_reuse,end_changed,end_reuse_changed,off_k64,off_policy_end,off_search_end_despite_policy,off_search_changes_policy_end
+p2,one,186,181,170,170,135,0,170,170,170,170,0,0,,,,
+p2,multiple,79,78,58,68,33,0,68,68,67,67,10,10,0,0,58,0
+p3,one,65,59,54,54,40,0,54,54,54,54,0,0,,,,
+p3,multiple,61,57,45,50,12,1,49,49,47,49,5,5,1,0,44,0
+p4,one,60,58,58,58,39,0,58,58,58,58,0,0,,,,
+p4,multiple,131,123,109,114,22,0,114,114,114,114,6,6,3,0,108,0
