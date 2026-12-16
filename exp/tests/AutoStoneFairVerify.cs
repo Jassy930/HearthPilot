@@ -43,6 +43,7 @@ internal static partial class TurnValueExperiment
         VerifyAutonomousBurn();
         VerifyAnonymousBurn();
         FairDeckChanges();
+        VerifyRetainedDeck();
         FairGeneratedDeckEntries();
         FairCopySpells();
         FairNabSource();

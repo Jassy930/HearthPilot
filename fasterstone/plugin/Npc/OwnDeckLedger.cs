@@ -360,7 +360,8 @@ internal sealed class OwnDeckLedger
                 : appearance != null && (destination == null || appearance.Sequence < destination.Sequence) ? DiscoverRealRules.VisibleBase(Cards.FromAssetId(appearance.DbfId))?.Id : null;
             bool departed = departure != null && Original(move.EntityId);
             bool known = (observed || moveDefinitions.ContainsKey(move.Sequence)) && departure != null;
-            bool retained = game.IdEntityDic.TryGetValue(move.EntityId, out var actor)
+            // 暂存只对应最后一次离库，不能靠当前实体反推它曾被换回或洗回。
+            bool retained = destination == null && game.IdEntityDic.TryGetValue(move.EntityId, out var actor)
                 && actor.Zone == player.SetasideZone && SabberStoneCore.Actions.PayloadRules.IsStored(actor);
             prepared.Add(new DeckOperation(DeckOperationKind.Remove, new Slot(known ? departure : null, departed), retained));
         }
