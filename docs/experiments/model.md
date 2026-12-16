@@ -2847,3 +2847,24 @@ python exp/train_autostone.py "${opt[@]}" --out "$out/mixed" --data-index "$out/
 **合成回归。** 基于 `92c3b8a` 和 `a0e8b54`，dt 的 Ryzen 9 9950X3D 核 25，nice 19，PyTorch 2.11.0，禁 CUDA。最初 `OMP_THREAD_LIMIT=1` 时训练入口请求两个线程，CPU BF16 逐局和整批的价值 logit 最多相差 0.09473。独立 24×16 到 48 维线性层复现尾行漏算。遵守硬上限后，用 `OMP_THREAD_LIMIT=1 OMP_NUM_THREADS=1 python -m pytest -q exp/test_exit_v4.py` 两项通过，2.84 秒，峰值 RSS 982,316 KiB，新增交换 0。
 
 两组均为 16 维缩宽模型、合成牌表和压缩双座样本。先用合成 V3 教师蒸馏一步，再单源 4 训 2 验或混合 6 训 4 验。BF16 训练中逐局核对本人起始牌表、公开前缀和采集输出，首批独立重算策略、TD 与 BC KL。每局四个多动作根中的两个显式零访问根仅保留价值等非策略监督。混合暂停恢复与连续更新的权重、优化器、随机态及逐步指标逐位相同，换锚恢复被拒绝。CPU BF16 导出在 1 和 8 行验证普通与预处理接口。另在临时夹具恢复旧根值、旧 TD 或错用历史口径，三个反例均被首批损失检查识别。未运行全尺寸训练、CUDA、原生实战或独立测试集。
+
+### 2026-12-16 · 从 A′ 接入起始牌表摘要和公开计数
+
+[第十三批开发对照](leaderboard.md)（`6ca4b81`）中，8,192 局的 A′、exflat、t-flat 和 readquery 对 R12a 的胜率分别为 51.71%、50.95%、50.39% 和 50.07%，回合 P95 分别为 331、381、397 和 1,129 毫秒。A′ 扩至 5 万局仅多 15 胜，配对差 +0.37 个百分点，95% 区间 [−1.16,+1.89]。这些数据只用于选实验。原多牌组迁移可选择 v3 动作头和 public_counts，仍要逐层读取整副牌。t-flat 与 exflat 没有牌表分支，还会平分同描述动作的概率。
+
+[离线 ExIt](../../exp/train_autostone.py) 的 `--deck-summary-lr-scale 10` 从严格 A′ 建立一个学生。起始主牌、同伴和备牌沿用原有本人视角。卡牌、归属、角色和份数特征先相加取 tanh，再按份数加权平均，静态投影后每副牌缓存一行。与公开事件前缀的 log1p 计数投影相加得到 h，写入 V3 的历史槽。原动作末层激活与 h 做内积，除以维度平方根后加回各动作分数。原有动态余牌、合法掩码、重复动作和价值头保持不变。两个投影无偏置且从零开始，初始 h 为零。屏蔽两路后可复原同权重主干。按 256 维计，公开前向增加 75,264 个参数，跳过牌表自注意力和三层局面到牌表的交叉注意力。
+
+复用已审计的同版 A′ 自采目录 `r`、原始采集权重和普通索引。256 个种子、512 局中 460 训 52 验，种子 42，115 步。对照只去掉新增选项，若已有等配方结果直接复用。恢复原训练保留倍率，下一轮用新成品自采时去掉倍率。冻结采集器恢复搜索目标、根值和 TD，原 A′ 同时提供正则参照。初次迁移不保留旧特权和 delta 头，限普通神经估值。
+
+```bash
+python exp/train_autostone.py exit --init "$r/collector.pt" --offline-dirs "$r" --data-index "$r/data.pt" \
+    --mask-hand-age --no-omniscient-critic --lr 3e-6 --batch-games 4 --seed 42 --device cuda --bf16 \
+    --update-epochs 1 --save-every 50 --skip-epoch-copies --deck-summary-lr-scale 10 --out "$out/lite"
+python exp/export_native_policy.py "$out/lite/final.pt" "$r/example/sample.jsonl" "$out/package" \
+    --mask-hand-age --expect-student multideck --expect-action-head v3 --expect-deck-summary \
+    --expect-resource-encoder mean --expect-public-history public_counts --prepared
+```
+
+**回归边界。** 基于 `11d7162`，dt Ryzen 9 9950X3D，核 25、nice 19、禁 CUDA、3,000 MiB、禁交换。16 维合成模型，词表 4 项，初值种子 41，训练种子 42。最初只填历史槽时，BF16 更新一步后替换单张主牌，三个动作的 FP32 分数同移约 3.87×10⁻⁷，概率不变。加入逐动作读出后，两个投影首步均有策略和价值梯度。单独反复更新八步的夹具用 3e−5，换牌或清空计数均改变 FP32 策略与价值。微小变化仍可能被 BF16 舍入。正式入口的合成对照用 3e−6 和分支十倍，首批损失相同，含尾批的恢复与连续训练逐位一致。另用双座压缩夹具跑通 `--trained-on`，两组均 6 训 2 验、2 步、12 个训练目标。CPU BF16 导出核对 1、8、32 行与四类请求。13:39 北京时间完成 51 项定向检查，墙钟 6.78 秒，峰值 RSS 1,140,464 KiB。
+
+沿用 `deck_v2` 和可选 `flat_v1 public_counts` 预处理，V3 动作头忽略重复数。初始等价只覆盖同形状、同预处理的前向。A′ 可分桶录图，公开历史包按实际形状执行。服务耗时、BF16 跨批差异、固定搜索与 500 毫秒真实调度均需另测，事后超时判负单列。未运行真实权重或对战。

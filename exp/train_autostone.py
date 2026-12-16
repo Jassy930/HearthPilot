@@ -102,8 +102,15 @@ class AutoConfig:
     match_c_init: bool = False
     combat_bias: bool = False
     bound_attacks: bool = False
+    deck_summary: bool = False
 
     def __post_init__(self):
+        if self.deck_summary and (not self.use_deck_context or not self.mask_hand_age or self.eot_mask_version != 3
+                                  or self.action_head != "v3" or self.resource_encoder != "mean"
+                                  or self.public_history != "public_counts" or self.aux_task):
+            raise ValueError("Deck summary requires strict V3 actions, mean OwnDeck and public_counts without auxiliaries")
+        if self.deck_summary and self.policy_hidden != self.d_model:
+            raise ValueError("Deck summary requires matching action and state widths")
         if self.combat_bias and self.action_head != "flat":
             raise ValueError("Combat bias requires the flat action head")
         if self.match_c_init and (self.use_deck_context or self.arch_version != 3 or self.history_mode != "none"):
@@ -169,6 +176,8 @@ class AutoConfig:
             fields["combat_bias"] = True
         if self.bound_attacks:
             fields["bound_attacks"] = True
+        if self.deck_summary:
+            fields["deck_summary"] = True
         if self.resource_encoder != "mean":
             fields["resource_encoder"] = self.resource_encoder
         if self.public_history != "counts":
@@ -423,7 +432,7 @@ class AutoStoneNet(nn.Module):
         if c.arch_version >= 2:
             self.ev_src_proj = nn.Linear(e, e)
             self.ev_tgt_proj = nn.Linear(e, e)
-        self.hist_proj = nn.Linear(e, d)
+        self.hist_proj = nn.Linear(e, d, bias=not c.deck_summary)
         self.hist_bos = nn.Parameter(torch.empty(1, 1, d))
         self.history_blocks = nn.ModuleList(PreLNBlock(c) for _ in range(c.history_layers))
         self.history_norm = nn.LayerNorm(d)
@@ -467,7 +476,7 @@ class AutoStoneNet(nn.Module):
         if c.use_deck_context:
             self.deck_role = nn.Embedding(4, e, padding_idx=0)
             self.deck_count = nn.Linear(1, e)
-            self.event_counts = nn.Linear(2 * c.ev_type_vocab, d)
+            self.event_counts = nn.Linear(2 * c.ev_type_vocab, d, bias=not c.deck_summary)
         if c.action_head != "v3":
             # 隔离新增模块的 CPU 随机流，保留 C 随后生成的随机语义表和训练随机状态。
             with torch.random.fork_rng(devices=[]):
@@ -593,6 +602,12 @@ class AutoStoneNet(nn.Module):
         ids, owners = self._map_unknown_card_ids(ids), self._map_unknown_card_ids(owners)
         features = (self.embed_card(ids) + self.deck_role(roles) + self.deck_count(counts.float().unsqueeze(-1))
                     + self.comp_proj(self.embed_card(owners)) * owners.ne(0).unsqueeze(-1))
+        if self.config.deck_summary:
+            # 先非线性结合父卡和子卡，再按份数汇总。每副牌只缓存一行。
+            weights = counts * ids.ne(0)
+            total = weights.sum(1, keepdim=True)
+            pooled = (features.tanh() * weights.unsqueeze(-1)).sum(1) / total.clamp_min(1)
+            return self.hist_proj(pooled).float().unsqueeze(1), total > 0
         x = self.hist_proj(features)
         x = torch.cat((self.hist_bos.to(x.dtype).expand(x.size(0), -1, -1), x), dim=1)
         mask = F.pad(ids.ne(0), (1, 0), value=True)
@@ -632,6 +647,9 @@ class AutoStoneNet(nn.Module):
             if self.config.public_history != "counts":
                 counts = counts.masked_fill(~self.public_mask, 0)
             hist_last = memory[:, 0] + self.event_counts(counts)
+            if self.config.deck_summary:
+                # 填充 V3 的零历史槽，跳过局面各层的牌表交叉注意力。
+                memory = hist_mask = None
             if self.config.public_history not in ("counts", "public_counts"):
                 if prepared:
                     history = batch["public_summary"]
@@ -715,9 +733,12 @@ class AutoStoneNet(nn.Module):
             context = summary.unsqueeze(1).expand(-1, action.shape[1], -1)
             action_context = self.pol_head1(torch.cat((context, action.relu()), dim=-1)).relu()
             logits = self.pol_head2(action_context).squeeze(-1)
+            if self.config.deck_summary:
+                # 逐动作读摘要，避免只给同一局面的所有动作加相同偏移。
+                logits = logits + (action_context * hist_last[:, None]).sum(-1) / math.sqrt(self.config.d_model)
             if self.config.combat_bias:
                 logits = logits.float() + (combat_features(batch) * self.combat_bias).sum(-1)
-            if prepared == "policy":
+            if prepared == "policy" and self.config.action_head != "v3":
                 logits = logits.float() - batch["duplicate_counts"].log()
             elif self.config.action_head != "v3":
                 hierarchical = self.config.action_head == "hierarchical"
@@ -904,6 +925,8 @@ def save_checkpoint(path, model, vocab, **extra):
         del config["combat_bias"]
     if not model.config.bound_attacks:
         del config["bound_attacks"]
+    if not model.config.deck_summary:
+        del config["deck_summary"]
     if model.config.resource_encoder == "mean":
         del config["resource_encoder"]
     if model.config.public_history == "counts":
@@ -3447,11 +3470,13 @@ def train_exit_offline(args):
     pairs = args.offline_pairs or [(directory, None) for directory in args.offline_dirs]
     for directory, prior in pairs:
         check_collector(directory, prior or args.init)
-    flat_scale = getattr(args, "flat_lr_scale", None)
-    history_override = None if flat_scale is not None else getattr(args, "history_mode", None)
+    summary = hasattr(args, "deck_summary_lr_scale")
+    scale_key = "deck_summary_lr_scale" if summary else "flat_lr_scale"
+    scale = getattr(args, scale_key, None)
+    history_override = None if scale is not None else getattr(args, "history_mode", None)
     eot_mask_version = getattr(args, "eot_mask_version", None)
     mask_override = True if eot_mask_version in (2, 3) or getattr(args, "mask_eot_dead_features", False) else None
-    load_device = "cpu" if flat_scale is not None else args.device
+    load_device = "cpu" if scale is not None else args.device
     model, vocab = load_checkpoint(args.init, load_device, delta_arch=args.delta_arch,
                                    mask_hand_age=getattr(args, "mask_hand_age", False),
                                    mask_eot_dead_features=mask_override, history_mode=history_override,
@@ -3470,12 +3495,16 @@ def train_exit_offline(args):
         if not train_index and not val_index:
             raise ValueError("No usable games in offline rollout shards")
     base_vocab = vocab
-    if flat_scale is not None:
+    if scale is not None:
         from transfer_v4 import public_student, scale_branches
-        # 仅学生平分重复动作。原 V3 继续提供正则参照和未另指定的采集先验。
+        # 仅学生接入新分支。原 V3 继续提供正则参照和未另指定的采集先验。
         init_policy = model.eval().requires_grad_(False)
         with torch.random.fork_rng(devices=[]):
-            model = public_student(init_policy, False, action_head="flat")
+            if summary:
+                model = public_student(init_policy, True, action_head="v3", public_history="public_counts",
+                                       deck_summary=True)
+            else:
+                model = public_student(init_policy, False, action_head="flat")
         init_policy.to(args.device)
         model.to(args.device)
     elif history_override is None:
@@ -3539,9 +3568,9 @@ def train_exit_offline(args):
     expert = load_online_expert(args, excluded=(row.seed for row in holdout), training_shards=shards if holdout else None)
     optimizer = online_optimizer(model, args.lr)
     extra = {}
-    if flat_scale is not None:
-        scale_branches(model, optimizer, flat_scale)
-        extra["flat_lr_scale"] = flat_scale
+    if scale is not None:
+        scale_branches(model, optimizer, scale)
+        extra[scale_key] = scale
     rng = random.Random(args.seed)
     ids = list(range(len(train_index)))
     epoch_args = SimpleNamespace(**vars(args))
@@ -3969,8 +3998,11 @@ def main():
             add_delta_teacher_options(online, 0.12)
             online.add_argument("--delta-max-groups-per-step", type=int, default=24)
             online.add_argument("--exit-vf-weight", type=float, default=1.0)
-            online.add_argument("--flat-lr-scale", type=float, default=argparse.SUPPRESS,
-                                help="离线 ExIt 从严格 V3 增加零初始化扁平动作交互，仅该投影使用指定学习率倍数")
+            transfer = online.add_mutually_exclusive_group()
+            transfer.add_argument("--flat-lr-scale", type=float, default=argparse.SUPPRESS,
+                                  help="离线 ExIt 从严格 V3 增加零初始化扁平动作交互，仅该投影使用指定学习率倍数")
+            transfer.add_argument("--deck-summary-lr-scale", type=float, default=argparse.SUPPRESS,
+                                  help="离线 ExIt 从严格 V3 接入本人牌表摘要和公开计数，指定新增分支的学习率倍数")
             online.add_argument("--eot-hist-consist-coef", type=float, default=0.0)
             online.add_argument("--value-anchor-weight", type=float, default=0.0)
             online.add_argument("--v-mono-weight", type=float, default=0.0)
@@ -4064,14 +4096,18 @@ def main():
         if args.rollout_procs < 1:
             parser.error("--rollout-procs must be positive")
         if args.mode == "exit":
-            if hasattr(args, "flat_lr_scale"):
-                if not math.isfinite(args.flat_lr_scale) or args.flat_lr_scale <= 0:
-                    parser.error("--flat-lr-scale must be finite and positive")
+            for key in ("flat_lr_scale", "deck_summary_lr_scale"):
+                if not hasattr(args, key):
+                    continue
+                option = "--" + key.replace("_", "-")
+                scale = getattr(args, key)
+                if not math.isfinite(scale) or scale <= 0:
+                    parser.error(f"{option} must be finite and positive")
                 if args.delta_arch is not None:
-                    parser.error("--flat-lr-scale builds a public student without --delta-arch")
+                    parser.error(f"{option} builds a public student without --delta-arch")
                 if (args.dry_run_target_kl or not (args.offline_dirs or args.offline_pairs)
                         or args.history_mode not in (None, "none")):
-                    parser.error("--flat-lr-scale requires offline ExIt training from a no-history V3 checkpoint")
+                    parser.error(f"{option} requires offline ExIt training from a no-history V3 checkpoint")
             if args.validation_workers < 0 or (args.validation_workers and
                     (args.dry_run_target_kl or not (args.offline_dirs or args.offline_pairs))):
                 parser.error("--validation-workers requires offline ExIt training and a nonnegative count")
