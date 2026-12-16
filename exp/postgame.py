@@ -55,17 +55,32 @@ def closed_game(path, number):
     return lines
 
 
+def submitted_deck(code):
+    try:
+        deck = decode_deck(code)
+    except ValueError as exc:
+        raise ValueError(f"本项目无法解析这副牌，请核对牌码与游戏版本（{exc}）") from exc
+    if deck.format != 2:
+        raise ValueError("这轮只接受标准模式套牌")
+    # 当前标准池的构筑张数和备牌槽，分别对应 FabledRules 和 DeckbuildingRules。
+    sizes = {n for card, n in (("JAIL_430", 20), ("TIME_005", 40)) if card in deck.main}
+    if len(sizes) > 1:
+        raise ValueError("主牌中有冲突的套牌张数限制")
+    size = next(iter(sizes), 30)
+    if sum(deck.main.values()) != size:
+        raise ValueError(f"含组件应有 {size} 张主牌，请重新复制完整套牌")
+    slots = {card: n for card, n in (("JAIL_397", 1), ("JAIL_831", 3)) if card in deck.main}
+    if Counter(owner for owner, _ in deck.sideboards.elements()) != slots:
+        raise ValueError("备牌数量或所属卡不符，请连同备牌重新复制整副套牌")
+    return deck
+
+
 def read_code(path):
     codes = [s.strip() for s in path.read_text(encoding="utf-8-sig").splitlines()
              if s.strip() and not s.lstrip().startswith("#")]
     if len(codes) != 1:
         raise ValueError("请只保存一副牌。支持一行套牌代码或带 # 注释的游戏导出文本")
-    try:
-        deck = decode_deck(codes[0])
-    except ValueError as exc:
-        raise ValueError(f"本项目无法解析这副牌，请核对牌码与游戏版本（{exc}）") from exc
-    if deck.format != 2:
-        raise ValueError("这轮只接受标准模式套牌")
+    submitted_deck(codes[0])
     return codes[0]
 
 
@@ -315,9 +330,7 @@ def compare(tracker, req, played, reply):
 
 def review(path, number, code="", answers=()):
     lines = closed_game(path, number)
-    deck = decode_deck(code) if code else None
-    if deck and deck.format != 2:
-        raise ValueError("这轮只接受标准模式套牌")
+    deck = submitted_deck(code) if code else None
     tracker = PowerLogTracker("own", deck.main.elements() if deck else [], code)
     options = {}
     incomplete = False

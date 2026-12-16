@@ -1,3 +1,5 @@
+import base64
+import csv
 import json
 from pathlib import Path
 import tempfile
@@ -6,6 +8,7 @@ from unittest.mock import patch
 
 from postgame import (MODELS, POOL, SEARCH, check_setup, closed_game, load_answers, main, read_code, render,
                       review, review_summary, save_latest)
+from test_deck_pool import encode
 
 
 def fixture():
@@ -97,6 +100,26 @@ class PostgameTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Power"):
                 check_setup(cfg, deck)
             self.assertEqual(cfg.read_text(), bad)
+
+    def test_preflight_checks_complete_main_and_sideboard_before_the_game(self):
+        deck = self.log.with_name("own.txt")
+        with (POOL.parents[1] / "native/hsguru-37.2.2-20261214.tsv").open() as f:
+            pool = {r["id"]: r["code"] for r in csv.DictReader(f, delimiter="\t")}
+        for valid in [*pool.values(), *json.loads(POOL.read_text()).values()]:
+            deck.write_text(valid)
+            self.assertEqual(read_code(deck), valid)
+
+        # 去掉唯一备牌，保留合法的牌码结构和 30 张主牌。
+        raw = base64.b64decode(pool["40753372"])
+        suffix = base64.b64decode(encode(1, 1, 126618, 126621, 0, 0))
+        self.assertTrue(raw.endswith(suffix))
+        no_side = base64.b64encode(raw[:-len(suffix)] + b"\0").decode()
+        for text, reason in [(encode(0, 1, 2, 1, 7, 1, 9, 0, 0), "主牌"), (no_side, "备牌")]:
+            deck.write_text(text)
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                read_code(deck)
+            with self.subTest(review=reason), self.assertRaisesRegex(ValueError, reason):
+                review(self.log, 1, text)
 
     def test_rejects_partial_and_does_not_stitch_across_game_boundaries(self):
         self.log.write_text(fixture().split("SHOW_ENTITY")[0] + "\n" + fixture(), encoding="utf-8")
