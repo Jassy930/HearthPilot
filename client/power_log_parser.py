@@ -337,7 +337,7 @@ class PowerLogTracker:
                 src, dst, side = "", "", 0
             elif not is_own and secret:
                 src, dst, side = "UNKNOWN_SECRET", "", 0
-            elif not is_own and side == 5:
+            elif side == 5 and (not is_own or target_pid != own):
                 dst = ""
             self.history_events.append(dict(turn=turn, turnStep=step, eventType=kind, isOwn=is_own,
                                             sourceCardId=src, targetCardId=dst, targetSide=side, delta6=delta))
@@ -501,7 +501,10 @@ class PowerLogTracker:
         src_fields = dict(RE_BLOCK_REF_FIELD.findall(src_ref))
         source_hero_owner = self._event_hero_owner(src_id)
         source_player = src.itag("CONTROLLER") or _to_int(src_fields.get("player")) or source_hero_owner
-        progress_card = src_fields.get("cardId") or src.card_id
+        # 对手手牌重新隐藏后，缓存中的旧牌号不能代替这次出牌的亮牌事件。
+        source_zone = src_fields.get("zone") or src.tag("ZONE")
+        hidden = source_player != self.local_player_id and source_zone in ("HAND", "DECK", "SECRET")
+        progress_card = src_fields.get("cardId") or ("" if hidden else src.card_id)
         if block == "ATTACK" and progress_card in CTHUN_ATTACK_SOURCES and source_player in (1, 2):
             self._cthun_attack = (self.block_depth, source_player)
         if block in ("PLAY", "POWER", "TRIGGER", "ACTION") and progress_card in CTHUN_ABILITIES:
@@ -516,7 +519,6 @@ class PowerLogTracker:
         if self._active_action_block is not None or not src_id:
             return
         dst_fields = dict(RE_BLOCK_REF_FIELD.findall(dst_ref))
-        source_zone = src.tag("ZONE") or src_fields.get("zone", "")
         effect = fields.get("EffectCardId", "")
         if not re.fullmatch(r"[A-Za-z0-9_]+", effect):
             effect = ""
@@ -563,10 +565,10 @@ class PowerLogTracker:
             source_player=source_player,
             target_player=dst.itag("CONTROLLER") or _to_int(dst_fields.get("player")) or target_hero_owner,
             source_zone=source_zone, target_type="HERO" if target_hero_owner else dst.tag("CARDTYPE"),
-            target_zone=dst.tag("ZONE") or dst_fields.get("zone", ""),
+            target_zone=dst_fields.get("zone") or dst.tag("ZONE"),
             before=self._event_stats() if kind != 12 else None,
-            from_hand=kind == 1 and self.block_depth == 1 and (src_fields.get("zone") or source_zone) == "HAND",
-            played_card=normalize_card_id(src_fields.get("cardId") or src.card_id),
+            from_hand=kind == 1 and self.block_depth == 1 and source_zone == "HAND",
+            played_card=normalize_card_id(progress_card),
         )
 
     def _event_source_tag_change(self, entity, tag, value):
@@ -578,6 +580,8 @@ class PowerLogTracker:
         if tag == "ZONE":
             if action.source_zone == "PLAY" and value != "PLAY":
                 action.board_play_invalidated = True
+            if value == "PLAY" and action.from_hand and not action.played_card and not action.board_play_invalidated:
+                action.played_card = entity.card_id
             if value == "DECK" and action.source_zone in ("HAND", ""):
                 action.moved_to_deck = True
             action.source_zone = value
@@ -674,8 +678,9 @@ class PowerLogTracker:
             if not action.board_play_invalidated and source_type == "MINION" and src.tag("ZONE") == "PLAY":
                 src.hand_play = (pid, action.turn)
                 self.dirty = True
+        target = "" if target_zone in ("DECK", "SECRET") else dst.card_id or action.target_card
         self._record_event(action.turn, action.step, kind, pid, card,
-                           _event_card_id(dst.card_id or action.target_card, target_type), target_pid, target_kind,
+                           _event_card_id(target, target_type), target_pid, target_kind,
                            secret, action.before, self._event_stats())
 
     def feed_line(self, line):
@@ -939,6 +944,9 @@ class PowerLogTracker:
         if m:
             eid = int(m.group(1) or m.group(2))
             e = self._get_entity(eid)
+            if (m.group(3) == "ZONE" and m.group(4) in ("HAND", "DECK", "SECRET")
+                    and e.itag("CONTROLLER") != self.local_player_id):
+                e.card_id = ""
             e.tags[m.group(3)] = m.group(4)
             self._event_source_tag_change(e, m.group(3), m.group(4))
             self._observe_progress_entity(e, m.group(3))
@@ -1627,6 +1635,8 @@ class PowerLogTracker:
         defaults = OLD_GOD_DEFAULT_ABILITIES.get(entity.card_id)
         parents, creators = [], []
         for child in self.entities.values():
+            if child.tag("ZONE") in ("HAND", "DECK", "SECRET"):
+                continue
             if not child.card_id.startswith(entity.card_id + "t") or child.tag("CARDTYPE") not in ("", "SPELL"):
                 continue
             if defaults is not None and child.card_id not in defaults:
@@ -1649,7 +1659,7 @@ class PowerLogTracker:
             return []
         used = set()
         for child in self.entities.values():
-            if not child.card_id:
+            if not child.card_id or child.tag("ZONE") in ("HAND", "DECK", "SECRET"):
                 continue
             if child.itag("PARENT_CARD") == entity.id or child.itag("CREATOR") == entity.id:
                 if child.itag("LITERALLY_UNPLAYABLE") == 1:

@@ -65,6 +65,34 @@ class LiveHistoryTests(unittest.TestCase):
             effect()
         self.power("BLOCK_END")
 
+    def test_revealed_play_does_not_inherit_hidden_hand_identity(self):
+        self.entity(19, "CS2_182", 1, "HAND", "MINION")
+        self.begin_turn(4, 2)
+        self.entity(99, "CS2_024", 2, "PLAY", "SPELL")
+        self.power("HIDE_ENTITY - Entity=99 tag=ZONE value=HAND")
+        self.hidden_opponent_play(99, "CS2_029", "SPELL")
+        self.entity(98, "BE_013t1", 2, "HAND", "SPELL")
+        self.start("PLAY", 98)
+        self.power("SHOW_ENTITY - Updating Entity=98 CardID=CS2_024", "tag=ZONE value=GRAVEYARD", "BLOCK_END")
+        self.begin_turn(5, 1)
+        req = self.tracker.build_advise_request()
+        self.assertEqual(req["enemyCthunUsedAbilities"], [])
+        self.assertEqual([e["sourceCardId"] for e in self.history if e["eventType"] == 1], ["CS2_029", "CS2_024"])
+        self.assertEqual(req["oppPlayed"], ["CS2_024", "CS2_029"])
+        self.assertEqual(req["opponentLastTurnOtherPlayedCards"], ["CS2_029", "CS2_024"])
+
+    def test_our_action_does_not_reveal_opponent_hand_target_or_old_god_child(self):
+        self.entity(19, "CS2_024", 1, "HAND", "SPELL")
+        self.begin_turn(3, 1)
+        self.entity(98, "BE_013", 2, "PLAY", "MINION")
+        self.entity(99, "BE_013t2", 2, "HAND", "SPELL", CREATOR=98, LITERALLY_UNPLAYABLE=1)
+        self.start("PLAY", 19, 99)
+        self.power("BLOCK_END")
+        self.assertEqual(self.history[-1]["targetCardId"], "")
+        req = self.tracker.build_advise_request()
+        self.assertEqual(req["enemyCthunUsedAbilities"], [])
+        self.assertEqual(len(req["enemyBoard"][0]["oldGodAbilities"]), 4)
+
     def test_chrono_lord_tracks_only_live_incarnations_from_last_opponent_turn(self):
         self.entity(19, "TIME_714", 1, "HAND", "MINION")
         self.begin_turn(2, 2)
