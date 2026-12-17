@@ -6,7 +6,7 @@ from contextlib import contextmanager, ExitStack
 from copy import deepcopy
 from dataclasses import dataclass, asdict, replace
 import filecmp
-from itertools import islice, zip_longest
+from itertools import islice, pairwise, zip_longest
 import json
 import math
 import os
@@ -1518,10 +1518,12 @@ def apply_dense_moments(model, moments):
     model.dense_std.copy_(torch.from_numpy(np.where(std < 0.05, 1, std)))
 
 
-def encode_trajectory(game, vocab, args, offsets=None, privileged=False, config=AutoConfig()):
+def encode_trajectory(game, vocab, args, offsets=None, privileged=False, config=AutoConfig(), *, samples=None):
+    if samples is None:
+        samples = game
     if config.public_history != "counts" or getattr(args, "public_collector", False):
         from multideck import check_public_turns
-        check_public_turns(game)
+        check_public_turns(game, public_history=config.public_history, samples=samples)
     seat_events = [game[f"EventsSeat{seat}"] for seat in (1, 2)]
     histories = [encode_events(events, vocab) for events in seat_events]
     for history in histories:
@@ -1531,12 +1533,16 @@ def encode_trajectory(game, vocab, args, offsets=None, privileged=False, config=
     rows = []
     fields = state_fields(config, privileged)
     global_strip_ids, eot_strip_ids = eot_mask_tag_ids(vocab, config)
-    in_turn = args.in_turn_vf_weight / math.sqrt(max(1, len(game["Steps"])))
+    in_turn = args.in_turn_vf_weight / math.sqrt(max(1, len(samples["Steps"])))
     eot_weight = getattr(args, "eot_vf_weight", 1.0)
     check_final_turn = getattr(args, "single_win_odds", 1) != 1
+    if check_final_turn or getattr(args, "training_aux", None) in ("horizon", "damage", "board-clear"):
+        # 同一个回合号可先被撤销、随后再次出现，不能拿首次出现的状态或终局回合号构造这些标签。
+        if any(a["Turn"] > b["Turn"] for a, b in pairwise(game["Steps"])):
+            raise ValueError(f"Turn-based labels do not support rewinds in seed {game['Seed']}")
     for kind, key, weight in ((0, "Steps", in_turn), (1, "EotSamples", eot_weight),
                               (2, "Turn0Samples", args.turn0_weight)):
-        for step_index, sample in enumerate(game.get(key, ()) or ()):
+        for step_index, sample in enumerate(samples.get(key, ()) or ()):
             seat = sample["Seat"]
             cursor = sample.get("EventCursor", 0)
             if not 0 <= cursor <= len(histories[seat - 1]["ev_src"]):

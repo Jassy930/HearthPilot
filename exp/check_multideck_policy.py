@@ -28,7 +28,7 @@ def sample_games(games, key, single):
         indices = np.linspace(0, len(samples) - 1, 1 if single else min(8, len(samples)), dtype=int)
         subset = dict(game, Steps=[], Turn0Samples=[], EotSamples=[])
         subset[key] = [samples[i] for i in indices]
-        yield subset
+        yield game, subset
         if single:
             return
 
@@ -166,9 +166,12 @@ def check(checkpoint, policy, rollout, out, device, port, mask_hand_age=False):
     args = SimpleNamespace(in_turn_vf_weight=.25, turn0_weight=1.5, decks=load_decks([rollout.parent], vocab))
     out.mkdir(parents=True, exist_ok=True)
     for op, key in ((1, "Steps"), (2, "Turn0Samples"), (2, "EotSamples"), (3, "Steps")):
-        subset = list(sample_games(games, key, op == 1))
-        assert subset, f"Missing {key}"
-        inputs, _ = auto.trajectory_batch(subset, vocab, device, args, config=cfg)
+        selected = list(sample_games(games, key, op == 1))
+        assert selected, f"Missing {key}"
+        # 只编码抽中的行，保留完整双座日志供跨回合重来校验。
+        subset = [part for _, part in selected]
+        encoded = (auto.encode_trajectory(g, vocab, args, config=cfg, samples=part) for g, part in selected)
+        inputs, _ = auto.pack_trajectories(encoded, device, config=cfg)
         batch = inputs[0]
         histories = [] if public else None
         payload = request(op, key, subset, vocab, cfg, args.decks, batch, histories=histories)

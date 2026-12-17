@@ -155,7 +155,7 @@ def export(checkpoint, rollout, out, *, device="cuda", expect_student=None, mask
     for line in read_shard(rollout):
         game = json.loads(line)
         if cfg.public_history != "counts":
-            check_public_turns(game)
+            check_public_turns(game, public_history=cfg.public_history)
         if cfg.history_mode != "none" or cfg.use_deck_context:
             events = {seat: encode_events(game[f"EventsSeat{seat}"], vocab) for seat in (1, 2)}
         if cfg.use_deck_context:
