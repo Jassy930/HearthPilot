@@ -15,7 +15,7 @@ from check_matchups import offline_rollout_shards, read_shard
 from deck_pool import read_holdout, read_plan
 from distill_data import data_files
 from eval_opponent import paired_gain
-from multideck import add_context, deck_tokens, public_kind
+from multideck import add_context, deck_tokens, public_kind, require_public_rewind
 import train_autostone as auto
 
 
@@ -161,6 +161,7 @@ def public_batch(game, samples, config, vocab, decks):
         raise ValueError("Expected a V3 checkpoint with history_mode=none")
     strip, _ = auto.eot_mask_tag_ids(vocab, config)
     rows, histories = [], []
+    verified = None
     for sample in samples:
         row = auto.encode_state(sample, vocab, actions="Actions" in sample, privileged=False, config=config)
         row = auto.strip_global_dead_tags_row(row, strip, version=config.eot_mask_version)
@@ -174,7 +175,10 @@ def public_batch(game, samples, config, vocab, decks):
             prefix = events[:cursor]
             if config.public_history != "counts" and any(
                     public_kind(e["EventType"]) and e["Turn"] > sample["State"]["Turn"] for e in prefix):
-                raise ValueError("Future public event before cursor")
+                if verified is None:
+                    verified = require_public_rewind(game, config.public_history)
+                if id(sample) not in verified:
+                    raise ValueError("Future public event before cursor of unverified sample")
             meta = [(e["EventType"], int(e["IsOwn"]), 0, 0, max(0, min(63, e["Turn"]))) for e in prefix]
             histories.append(torch.tensor(meta, dtype=torch.long).reshape(-1, 5))
         rows.append(row)

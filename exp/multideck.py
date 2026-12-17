@@ -7,6 +7,7 @@ import torch
 from torch.nn import functional as F
 
 from deck_pool import decode_deck
+from decision_probe_causality import check_cursors
 
 
 def deck_tokens(deck, vocab):
@@ -41,16 +42,32 @@ def public_kind(kind):
     return ((kind >= 1) & (kind <= 4)) | (kind == 6) | (kind == 7) | (kind == 9) | (kind == 13)
 
 
-def check_public_turns(game):
+def require_public_rewind(game, public_history):
+    # recent 只按追加顺序取公开前缀。允许保留被撤销回合中已见的爆牌，但不能只凭一侧日志推断重来。
+    try:
+        if public_history == "recent" and check_cursors(game):
+            return {id(row) for key in ("Steps", "EotSamples") for row in game[key]}
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"Unverified future EventCursor in seed {game['Seed']}") from exc
+    raise ValueError(f"Invalid or future EventCursor in seed {game['Seed']}")
+
+
+def check_public_turns(game, *, public_history=None, samples=None):
     # 原始游标必须同时满足回合边界。不能只检查最后一行，导入的事件序列可能乱序。
     last = {seat: list(accumulate((e["Turn"] if public_kind(e["EventType"]) else 0
                                    for e in game[f"EventsSeat{seat}"]), max, initial=0)) for seat in (1, 2)}
+    verified = None
     for key in ("Steps", "EotSamples", "Turn0Samples"):
-        for sample in game.get(key, ()) or ():
+        for sample in (game if samples is None else samples).get(key, ()) or ():
             turns = last[sample["Seat"]]
             cursor = sample.get("EventCursor", 0)
-            if not 0 <= cursor < len(turns) or turns[cursor] > sample["State"]["Turn"]:
-                raise ValueError(f"Invalid or future EventCursor in seed {game['Seed']}, seat {sample['Seat']}")
+            if type(cursor) is not int or not 0 <= cursor < len(turns):
+                raise ValueError(f"Invalid EventCursor in seed {game['Seed']}, seat {sample['Seat']}")
+            if turns[cursor] > sample["State"]["Turn"]:
+                if verified is None:
+                    verified = require_public_rewind(game, public_history)
+                if id(sample) not in verified:
+                    raise ValueError(f"Unverified future EventCursor in seed {game['Seed']}")
 
 
 def public_prefix(meta, visible, rows, cursors):

@@ -40,15 +40,11 @@ def _training_history(game, stats):
     for seat in (1, 2):
         history = game[f"EventsSeat{seat}"]
         stats["events"] += len(history)
-        previous = 0
         for i, event in enumerate(history):
             if WATFIN_ANSWER in (event["SourceCardId"], event["TargetCardId"]):
                 raise ValueError("Watfin answer in model input")
-            turn, kind = event["Turn"], event["EventType"]
+            kind = event["EventType"]
             where = (game["Seed"], game["Seat"], seat, i)
-            if not previous <= turn <= game["Turns"] or not 1 <= kind <= 13:
-                raise ValueError(f"Invalid history order or type at {where}")
-            previous = turn
             if not event["IsOwn"]:
                 if kind in (5, 8, 10) and (event["SourceCardId"] or event["TargetCardId"] or event["TargetSide"]):
                     raise ValueError(f"Private opponent action at {where}")
@@ -76,10 +72,6 @@ def _training_history(game, stats):
                 continue
             if dense[33] != initiative[seat]:
                 raise ValueError(f"Inconsistent seat initiative in {field} for seed {game['Seed']}")
-            history = game[f"EventsSeat{seat}"]
-            i = sample["EventCursor"]
-            if not 0 <= i <= len(history) or (i and history[i-1]["Turn"] > sample["Turn"]):
-                raise ValueError(f"Invalid or future history prefix for seed {game['Seed']}")
             if field == "Steps":
                 if any(WATFIN_ANSWER in (a["SourceCardId"], a["TargetCardId"]) for a in sample["Actions"]):
                     raise ValueError("Watfin answer in model input")
@@ -88,7 +80,10 @@ def _training_history(game, stats):
                 stats["privileged_both"] += 1
         if field == "Turn0Samples" and (len(game[field]) != 2 or set(initiative.values()) != {0, 1}):
             raise ValueError(f"Invalid opening initiative for seed {game['Seed']}")
-    check_cursors(game)
+    # 原始事件顺序和游标统一按双座行动校验，重来后上一条事件可能属于被撤销的回合。
+    rewinds = check_cursors(game)
+    if rewinds:
+        stats["off_turn_rewinds"] += rewinds
 
 
 def check(plan, lines, groups, *, audit=None, inspect=None, unvisited=None, unusual_visits=None):
