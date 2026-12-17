@@ -266,6 +266,7 @@ class PowerLogTracker:
         self._last_begun_turn = {}
         self._previous_begun_turn = {}
         self.played_cards_by_turn: dict[tuple[int, int], list[tuple[int, str]]] = {}
+        self.anonymous_secret_plays: dict[tuple[int, int], set[int]] = {}
         self.cthun_used_abilities: dict[int, set[str]] = {1: set(), 2: set()}
         self.cthun_discount: dict[int, int] = {1: 0, 2: 0}
         self._cthun_attack_discounts = Counter()
@@ -696,6 +697,10 @@ class PowerLogTracker:
             if (played_card and played_card not in ("UNKNOWN", "UNKNOWN_SECRET", "INVALID")
                     and (not secret or pid == self.local_player_id or src.revealed_secret())):
                 self.played_cards_by_turn.setdefault((pid, action.turn), []).append((src.id, played_card))
+                self.dirty = True
+            elif secret:
+                # 同一 PLAY 内已揭晓的奥秘已进入明牌表。其余只保留公开步号，避免被事件窗口截断。
+                self.anonymous_secret_plays.setdefault((pid, action.turn), set()).add(action.step)
                 self.dirty = True
             if not action.board_play_invalidated and source_type == "MINION" and src.tag("ZONE") == "PLAY":
                 src.hand_play = (pid, action.turn)
@@ -1997,6 +2002,7 @@ class PowerLogTracker:
                                       if pid == own_pid for _, cid in plays if cid}),
             "ownLastTurnPlayedCards": [cid for _, cid in self.played_cards_by_turn.get((own_pid, own_prev_turn), ()) if cid],
             "opponentLastTurnOtherPlayedCards": list(reversed(opponent_other_plays)),
+            "opponentLastTurnAnonymousSecretPlays": len(self.anonymous_secret_plays.get((opp_pid, self.event_turn - 1), ())),
             "historyEvents": self.history_events[-256:],
             "pendingChoice": self.pending_choice is not None,
             "weWentFirst": own_pe.itag("FIRST_PLAYER") == 1,
@@ -2063,6 +2069,7 @@ class PowerLogTracker:
             tuple(req["ownPlayedCards"]),
             tuple(req["ownLastTurnPlayedCards"]),
             tuple(req["opponentLastTurnOtherPlayedCards"]),
+            req["opponentLastTurnAnonymousSecretPlays"],
              tuple((e["cardId"], e.get("scriptData1", 0), e.get("scriptData2", 0))
                    for e in req["ownActiveEnchantments"]),
             tuple((c["cardId"], c["cost"], c.get("scriptData1", 0), c.get("poweredUp", False), c.get("darkGiftCardId", ""),

@@ -438,12 +438,28 @@ internal static partial class TurnValueExperiment
     private static void SeedAdvisorHistory(AutoMatchTrace trace, int ownPlayerId, AdvisorRequest req,
         int? currentTurn = null)
     {
-        if (req.HistoryEvents == null) return;
         int turn = currentTurn ?? Math.Max(1, req.Turn);
-        var ownLog = trace.Log(ownPlayerId);
-        ownLog.SeedHistory(AdvisorEvents(req), turn);
-        var otherLog = trace.Log(3 - ownPlayerId);
-        otherLog.SeedHistory(ownLog.FromOtherSeat(), turn);
+        int previous = req.Turn - 1, opponent = 3 - ownPlayerId;
+        int? extra = req.OpponentLastTurnAnonymousSecretPlays;
+        if (req.HistoryEvents != null)
+        {
+            var ownLog = trace.Log(ownPlayerId);
+            ownLog.SeedHistory(AdvisorEvents(req), turn);
+            var other = ownLog.FromOtherSeat();
+            trace.Log(opponent).SeedHistory(other, turn);
+            if (extra == null && previous > 0)
+            {
+                // 旧请求中当场揭晓的奥秘同时出现在牌表和匿名事件里。窗口可能截断，只补能确认的下界。
+                int observed = other.Where(e => e.IsOwn && e.Turn == previous &&
+                    e.EventType == AutoPlay + 1 && e.SourceCardId == "UNKNOWN_SECRET")
+                    .Select(e => e.TurnStep).Distinct().Count();
+                int restored = req.OpponentLastTurnOtherPlayedCards?.Count(id =>
+                    TryCard(id) is { IsSecret: true, Implemented: true }) ?? 0;
+                extra = Math.Max(0, observed - restored);
+            }
+        }
+        if (previous > 0 && extra is > 0)
+            trace.AdvisorSecretPlays = (opponent, previous, extra.Value);
     }
 
     private static CountAtom[] AutoAdvisorDeck(AdvisorRequest req) => req?.OwnDeckRemaining == null ? null :

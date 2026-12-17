@@ -75,6 +75,7 @@ internal static partial class TurnValueExperiment
         VerifyEliseLiveCompositeLocation();
         VerifyHandManaLiveProgress();
         VerifyBranchHandCondition();
+        VerifyAdvisorPublicHistory();
         VerifyGlobalLiveProgress();
         VerifyTargetChoiceSimulation();
 
@@ -378,6 +379,127 @@ internal static partial class TurnValueExperiment
                 "the branch must check its own turn without changing the parent's hand condition");
         }
 
+        void VerifyAdvisorPublicHistory()
+        {
+            var failures = new List<string>();
+            void Check(string label, float actual, float expected)
+            {
+                if (actual != expected) failures.Add($"{label}={actual} (expected {expected})");
+            }
+
+            void Casts(string label, AutoState state, int side, float expected)
+            {
+                Check(label + " dense", state.Dense128[116 + side], expected);
+                Check(label + " hero", state.Tokens.Single(t => t.Zone == side + 1).Attrs[24], expected);
+            }
+
+            const string spell = "CS2_023";
+            var sim = FairFixture(own: Enumerable.Repeat(spell, 12).ToArray());
+            var player = sim.CurrentPlayer;
+            player.BaseMana = 10;
+            var simTrace = FairTrace(sim);
+            FairMove(sim, simTrace, t => t is PlayCardTask && t.Source.Card.Id == spell);
+            Casts("player cast", SrbEncode(sim, simTrace, 1).State, 0, 0.2f);
+            Casts("opposing cast", SrbEncode(sim, simTrace, 2).State, 1, 0.2f);
+            var repeat = (Spell)Entity.FromCard(player, Cards.FromId(spell));
+            new EffectContext(sim, player.Id, player.Hero.Id).CastSpell(repeat.Id, HistoryCastKind.Repeat);
+            Assert(player.NumSpellsPlayedThisGame == 1 && sim.HistoryFacts.Query.Plays().Count() == 1 &&
+                sim.HistoryFacts.Query.Casts().Count(c => c.CasterKind == HistoryCastKind.Repeat) == 2,
+                "repeat cast changed the hand-play counter or lost its cast facts");
+            Casts("player plus repeat", SrbEncode(sim, simTrace, 1).State, 0, 0.4f);
+
+            var request = Request("MAGE", [], [yeti, yeti]);
+            request.OwnHero.SpellsPlayedThisGame = 1;
+            request.OwnSpellSchools = [Cards.FromId(spell)[GameTag.SPELL_SCHOOL]];
+            var live = Build(request);
+            var view = Fair(live);
+            var projected = view.FingerprintGame;
+            var cache = new TurnEvalCache(view, projected.Player1, [], new BrainOptions());
+            Assert(cache.TryRead(projected, projected.Player1, [], out _, out _, out var progress),
+                "live cast regression did not exercise the projected history cache");
+            Casts("cached live cast", EncodeAutoState(projected, projected.Player1, view.Facts, [], [],
+                0, out _, historyProgress: progress, cache: cache), 0, 0.2f);
+            cache.ReleaseTokens();
+            var effect = (Spell)Entity.FromCard(live.Player1, Cards.FromId(spell));
+            new EffectContext(live, live.Player1.Id, live.Player1.Hero.Id).CastSpell(effect.Id, HistoryCastKind.Effect);
+            Assert(live.Player1[GameTag.RETAIL_NUM_SPELLS_PLAYED_THIS_GAME] == 1 &&
+                live.HistoryFacts.Query.Casts().Count() == 3 && !live.HistoryFacts.Query.Plays().Any(),
+                "live snapshot and effect cast must keep their original game facts");
+            Casts("live plus effect", Encode(Fair(live)), 0, 0.4f);
+            request.OwnHero.SpellsPlayedThisGame = 0;
+            request.OwnSpellSchools = [1, 4, 1];
+            live = Build(request);
+            Casts("distinct schools only", Encode(Fair(live)), 0, 0.4f);
+            Assert(live.Player1[GameTag.RETAIL_NUM_SPELLS_PLAYED_THIS_GAME] == 0,
+                "school evidence must never manufacture hand plays");
+
+            var hidden = new LiveHistoryEventDto { Turn = 5, TurnStep = 2, EventType = 1, SourceCardId = "UNKNOWN_SECRET" };
+            var visible = new LiveHistoryEventDto { Turn = 5, TurnStep = 1, EventType = 1, SourceCardId = yeti };
+            var enemy = Request("MAGE", []);
+            enemy.Turn = 6;
+            enemy.WeWentFirst = false;
+            enemy.EnemySecretCount = 1;
+            enemy.EnemyHero.SpellsPlayedThisGame = 1;
+            AutoState Root(LiveHistoryEventDto[] events, double[] temporal = null)
+            {
+                enemy.HistoryEvents = events;
+                var game = Build(enemy);
+                var trace = new AutoMatchTrace(37, null, null, new BrainOptions(), false, false);
+                SeedAdvisorHistory(trace, 1, enemy);
+                trace.BeforeDecision(game);
+                var facts = trace.Facts(game, game.Player1);
+                var policy = new AutoStoneSeatPolicy(new SrbMockEvaluator(), 37, 1, null, 0, 0, default, trace, 0, 1,
+                    liveOppPlayed: enemy.OppPlayed, liveTemporal: temporal);
+                policy.EvaluateRoot(game, game.Player1, facts, AutoFilterActions(Legal(game, 0), facts, false), out var state);
+                return state;
+            }
+
+            var secret = Root([hidden]);
+            Assert(secret.OppPlayed.Length == 0 && secret.Dense128[119] == 0 &&
+                secret.Tokens.Single(t => t.Zone == 2).Attrs[25] == 0, "anonymous spell exposed its identity or school");
+            Casts("enemy live cast", secret, 1, 0.2f);
+            Check("anonymous play", secret.Dense128[93], 0.2f);
+            Check("no history", Root(null).Dense128[93], 0);
+            Check("unrelated history", Root([
+                new() { Turn = 3, EventType = 1, SourceCardId = "UNKNOWN_SECRET" },
+                new() { Turn = 5, EventType = 8, SourceCardId = "UNKNOWN_SECRET" },
+                new() { Turn = 6, EventType = 1, IsOwn = true, SourceCardId = "EX1_287" }
+            ]).Dense128[93], 0);
+            Check("duplicate play", Root([hidden, hidden]).Dense128[93], 0.2f);
+            var supplied = new double[12];
+            supplied[9] = 0.8;
+            Check("supplied temporal", Root([hidden], supplied).Dense128[93], 0.8f);
+            enemy.OppPlayed = enemy.OpponentLastTurnOtherPlayedCards = [yeti];
+            Check("known play", Root([visible]).Dense128[93], 0.2f);
+            Check("empty prefix", Root([]).Dense128[93], 0.2f);
+            Check("truncated prefix", Root([hidden]).Dense128[93], 0.4f);
+            Check("both sources", Root([visible, hidden]).Dense128[93], 0.4f);
+            var first = new LiveHistoryEventDto { Turn = 5, TurnStep = 1, EventType = 1, SourceCardId = "UNKNOWN_SECRET" };
+            enemy.OppPlayed = [];
+            enemy.OpponentLastTurnOtherPlayedCards = ["EX1_287"];
+            Check("same-block reveal", Root([first]).Dense128[93], 0.2f);
+            Check("reveal and hidden", Root([first, hidden]).Dense128[93], 0.4f);
+            enemy.OpponentLastTurnAnonymousSecretPlays = 0;
+            Check("confirmed reveal", Root([first]).Dense128[93], 0.2f);
+            enemy.OpponentLastTurnAnonymousSecretPlays = 1;
+            Check("reveal outside window", Root([hidden]).Dense128[93], 0.4f);
+            Check("both outside window", Root([]).Dense128[93], 0.4f);
+            enemy.OpponentLastTurnOtherPlayedCards = [];
+            enemy.HistoryEvents = [hidden];
+            var branch = Build(enemy);
+            var replay = new AutoMatchTrace(37, null, null, new BrainOptions(), false, false);
+            SeedAdvisorHistory(replay, 1, enemy);
+            replay.BeforeDecision(branch);
+            replay = replay.ForkReplay();
+            Assert(branch.Process(EndTurnTask.Any(branch.Player1)), "pass to the previous secret owner failed");
+            Check("reply perspective", (float)replay.TemporalBase(branch, branch.Player2, [])[10], 0.2f);
+            Check("reply perspective opposite", (float)replay.TemporalBase(branch, branch.Player1, [])[9], 0.2f);
+            Assert(branch.Process(EndTurnTask.Any(branch.Player2)), "pass to the next turn failed");
+            Check("expired secret play", (float)replay.TemporalBase(branch, branch.Player1, [])[9], 0);
+            Assert(failures.Count == 0, string.Join("; ", failures));
+            Console.WriteLine("advisor-live-smoke: public casts and anonymous plays passed");
+        }
+
         void VerifyGlobalLiveProgress()
         {
             var request = Request("DRUID", []);
@@ -435,8 +557,8 @@ internal static partial class TurnValueExperiment
             Assert(game.FirstPlayer == game.Player2 && encodedLive.Dense128[33] == 0 && dense[33] == 0,
                 "A second-player snapshot must stay second in the projected and cached inputs.");
             Assert(dense.Length == 128 && dense[110] == 0.75f && dense[112] == 0.4f &&
-                dense[114] == 0.4f && dense[116] == 0.5f && dense[118] == 2f / 7 &&
-                dense[117] == 0.2f && dense[119] == 1f / 7 && dense[121] >= 1f / 15,
+                dense[114] == 0.4f && dense[116] == 1f && dense[118] == 2f / 7 &&
+                dense[117] == 0.4f && dense[119] == 1f / 7 && dense[121] >= 1f / 15,
                 "live global progress did not reach the expected dense features");
             var schools = encoded.Tokens.Single(token => token.CardId == "GLOBAL_SPELL_SCHOOLS" && token.Zone == 6);
             Assert(schools.Attrs.Length == 44 && schools.Attrs[15..22].SequenceEqual([1f, 0f, 0f, 1f, 0f, 0f, 0f]),

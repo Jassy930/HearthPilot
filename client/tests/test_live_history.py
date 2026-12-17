@@ -102,13 +102,42 @@ class LiveHistoryTests(unittest.TestCase):
         self.assertEqual(requests[0], requests[1])
         self.assertEqual(requests[0]["enemySpellSchools"], [])
         self.assertEqual(requests[0]["enemySecretCount"], 1)
+        self.assertEqual(requests[0]["opponentLastTurnAnonymousSecretPlays"], 1)
 
         self.start("TRIGGER", 30)
         self.power("SHOW_ENTITY - Updating Entity=30 CardID=EX1_289", "tag=SPELL_SCHOOL value=FROST")
         self.start("POWER", 30)
         self.power("TAG_CHANGE Entity=30 tag=ZONE value=GRAVEYARD", "BLOCK_END", "BLOCK_END")
         self.assertEqual(self.tracker.build_advise_request()["enemySpellSchools"], [3])
+        self.assertEqual(self.tracker.build_advise_request()["opponentLastTurnAnonymousSecretPlays"], 1)
         self.assertEqual(requests[1]["enemySpellSchools"], [])
+
+    def test_anonymous_hand_play_excludes_same_block_reveal_and_extra_cast(self):
+        self.entity(19, "CS2_024", 1, "HAND", "SPELL")
+        self.begin_turn(4, 2)
+        for eid, card, zone in ((30, "EX1_287", "GRAVEYARD"), (31, "EX1_289", "SECRET")):
+            self.entity(eid, "", 2, "HAND", "SPELL")
+            self.start("PLAY", eid)
+            self.power(f"SHOW_ENTITY - Updating Entity={eid} CardID={card}", "tag=SECRET value=1",
+                       f"TAG_CHANGE Entity={eid} tag=ZONE value={zone}", "BLOCK_END")
+        self.entity(32, "", 2, "SECRET", "SPELL", SECRET=1)
+        self.start("POWER", 32)
+        self.power("BLOCK_END")
+        self.assertEqual(self.tracker.build_winrate_request()["opponentLastTurnAnonymousSecretPlays"], 0)
+        self.begin_turn(5, 1)
+        req = self.tracker.build_advise_request()
+        self.assertEqual(req["opponentLastTurnOtherPlayedCards"], ["EX1_287"])
+        self.assertEqual(req["opponentLastTurnAnonymousSecretPlays"], 1)
+        self.assertEqual([e["sourceCardId"] for e in self.history if e["eventType"] == 1],
+                         ["UNKNOWN_SECRET", "UNKNOWN_SECRET"])
+        for step in range(256):
+            self.tracker._record_event(5, step, 2, 1, "CS2_182")
+        req = self.tracker.build_advise_request()
+        self.assertTrue(all(e["eventType"] == 2 for e in req["historyEvents"]))
+        self.assertEqual(req["opponentLastTurnAnonymousSecretPlays"], 1)
+        self.begin_turn(6, 2)
+        self.begin_turn(7, 1)
+        self.assertEqual(self.tracker.build_advise_request()["opponentLastTurnAnonymousSecretPlays"], 0)
 
     def test_secret_school_needs_a_known_owner_or_public_spell(self):
         self.entity(30, "", 1, "SECRET", "SPELL", SPELL_SCHOOL="FROST")
