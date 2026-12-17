@@ -261,6 +261,7 @@ internal static partial class TurnValueExperiment
                     try
                     {
                         var rolloutTrace = AutoMatchTrace.ForTruncatedRollout(branch, worldSeed, actor, ownLog, oppLog, trace.Brain);
+                        rolloutTrace.AdvisorSecretPlays = trace.AdvisorSecretPlays;
                         PlayTruncatedFairRollout(branch, rolloutTrace, worldSeed, rootTurn, search.TruncPlies,
                             model, innerSearch, search.TruncTemp, actor, deck, truncOpp);
                         leaves.Add(i * worlds + w, branch, rolloutTrace, actor);

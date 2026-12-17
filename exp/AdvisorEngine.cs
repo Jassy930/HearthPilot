@@ -231,6 +231,7 @@ internal static partial class TurnValueExperiment
         public string[] OwnPlayedCards { get; set; } = [];
         public string[] OwnLastTurnPlayedCards { get; set; } = [];
         public string[] OpponentLastTurnOtherPlayedCards { get; set; } = [];
+        public int? OpponentLastTurnAnonymousSecretPlays { get; set; }
         public int OwnSeteshTurns { get; set; }
         public string OwnCoinReplacement { get; set; }
         public int OwnJadeGolem { get; set; }
@@ -1525,6 +1526,7 @@ internal static partial class TurnValueExperiment
             OwnPlayedCards = req.OwnPlayedCards,
             OwnLastTurnPlayedCards = req.OwnLastTurnPlayedCards,
             OpponentLastTurnOtherPlayedCards = req.OpponentLastTurnOtherPlayedCards,
+            OpponentLastTurnAnonymousSecretPlays = req.OpponentLastTurnAnonymousSecretPlays,
             OwnSeteshTurns = req.OwnSeteshTurns,
             OwnCoinReplacement = req.OwnCoinReplacement, OwnJadeGolem = req.OwnJadeGolem,
             EnemyCoinReplacement = req.EnemyCoinReplacement, EnemyJadeGolem = req.EnemyJadeGolem,

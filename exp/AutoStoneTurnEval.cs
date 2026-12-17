@@ -36,7 +36,8 @@ internal static partial class TurnValueExperiment
             switch (fact)
             {
                 case SpellCastFact cast:
-                    progress.SpellsCast++;
+                    // 模拟轨迹每次施法有开始与结算两条事实，快照只导入一条。仅在编码时对齐。
+                    progress.SpellsCast += cast.CasterKind == HistoryCastKind.LiveSnapshot ? 2 : 1;
                     int school = cast.SpellSchool;
                     if (IsHidden(cast.EntityId))
                         school = HistoryFacts.IsPrivateDefinition(cast, owner, true)

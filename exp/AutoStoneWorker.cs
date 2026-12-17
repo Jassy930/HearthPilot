@@ -1397,6 +1397,7 @@ internal static partial class TurnValueExperiment
         public int TurnsSeat1 { get; private set; }
         public int TurnsSeat2 { get; private set; }
         public int FirstSeat { get; private set; }
+        public (int Seat, int Turn, int Count) AdvisorSecretPlays { get; set; }
         public int MissedFreeDamageSeat1 { get; private set; }
         public int MissedFreeDamageSeat2 { get; private set; }
         public void AddSiblingGroup(AutoSiblingGroup group) => (siblingGroups ??= []).Add(group);
@@ -1482,7 +1483,7 @@ internal static partial class TurnValueExperiment
             var copy = new AutoMatchTrace(seed, decks[1], decks[2], brain, false, false)
             {
                 opened = opened, capturedStartOfGame = capturedStartOfGame, startOfGameTriggers = startOfGameTriggers,
-                FirstSeat = FirstSeat
+                FirstSeat = FirstSeat, AdvisorSecretPlays = AdvisorSecretPlays
             };
             for (int seat = 1; seat <= 2; seat++) copy.logs[seat] = logs[seat].Clone();
             ledgers.CopyTo(copy.ledgers, 0);
@@ -1551,10 +1552,22 @@ internal static partial class TurnValueExperiment
                 ledgers[seat].Known(game, ctrl), hideOpponentHand: true);
         }
 
+        private void PublicPlays(Span<double> temporal, Game game, Controller ctrl, string[] played,
+            AutoTemporalHistory? history = null)
+        {
+            FillPublicPlays(temporal, game, ctrl, played, brain, history);
+            var (seat, turn, count) = AdvisorSecretPlays;
+            if (count > 0 && game.Turn - turn is 1 or 2)
+            {
+                int index = ctrl.PlayerId == seat ? 10 : 9;
+                temporal[index] = Math.Min(2, temporal[index] + count / 5.0);
+            }
+        }
+
         public double[] TemporalBase(Game game, Controller ctrl, string[] played)
         {
             var temporal = new double[12];
-            FillPublicPlays(temporal, game, ctrl, played, brain);
+            PublicPlays(temporal, game, ctrl, played);
             return temporal;
         }
 
@@ -1571,7 +1584,7 @@ internal static partial class TurnValueExperiment
         {
             var prior = seenTurn[ctrl.PlayerId] == 0 ? AutoStats.Read(ctrl) : previous[ctrl.PlayerId];
             temporal[..5].Clear();
-            if (liveBase == null) FillPublicPlays(temporal, game, ctrl, played, brain, history);
+            if (liveBase == null) PublicPlays(temporal, game, ctrl, played, history);
             else liveBase.AsSpan(9, 3).CopyTo(temporal[9..]);
             WithActionTemporal(temporal, facts, prior.OwnHp, prior.EnemyHp, prior.OwnAttack, prior.EnemyAttack);
             if (liveLog != null)
