@@ -1381,6 +1381,8 @@ internal static partial class TurnValueExperiment
         private readonly OwnDeckLedger[] ledgers = new OwnDeckLedger[3];
         private readonly AutoStats[] previous = new AutoStats[3], turnStart = new AutoStats[3];
         private readonly int[] seenTurn = new int[3];
+        private sealed record TurnCheckpoint(int Seat, int Turn, AutoStats Start, AutoStats Previous);
+        private TurnCheckpoint rewindStart;
         private readonly AutoEventLog.PendingEvent[] pending = new AutoEventLog.PendingEvent[3];
         private bool opened;
         private bool capturedStartOfGame;
@@ -1483,7 +1485,7 @@ internal static partial class TurnValueExperiment
             var copy = new AutoMatchTrace(seed, decks[1], decks[2], brain, false, false)
             {
                 opened = opened, capturedStartOfGame = capturedStartOfGame, startOfGameTriggers = startOfGameTriggers,
-                FirstSeat = FirstSeat, AdvisorSecretPlays = AdvisorSecretPlays
+                FirstSeat = FirstSeat, AdvisorSecretPlays = AdvisorSecretPlays, rewindStart = rewindStart
             };
             for (int seat = 1; seat <= 2; seat++) copy.logs[seat] = logs[seat].Clone();
             ledgers.CopyTo(copy.ledgers, 0);
@@ -1524,6 +1526,9 @@ internal static partial class TurnValueExperiment
             }
             if (seenTurn[actor] != game.Turn || !opened)
             {
+                // 自动换回合后可能先结算起始选择，再问是否重来。只备份这一座的时间特征，不保存手牌。
+                if (opened && game.Rewind is { KeepBoth: false })
+                    rewindStart = new TurnCheckpoint(actor, seenTurn[actor], turnStart[actor], previous[actor]);
                 var current = AutoStats.Read(Seat(game, actor));
                 previous[actor] = seenTurn[actor] == 0 ? current : turnStart[actor];
                 turnStart[actor] = current;
@@ -1583,6 +1588,9 @@ internal static partial class TurnValueExperiment
             double[] liveBase = null, AutoEventLog liveLog = null, AutoTemporalHistory? history = null)
         {
             var prior = seenTurn[ctrl.PlayerId] == 0 ? AutoStats.Read(ctrl) : previous[ctrl.PlayerId];
+            // 额外回合可能仍由同一方行动。搜索中的重来分支先于实局回到原回合。
+            if (rewindStart is { } saved && ctrl.PlayerId == saved.Seat && game.Turn == saved.Turn)
+                prior = saved.Previous;
             temporal[..5].Clear();
             if (liveBase == null) PublicPlays(temporal, game, ctrl, played, history);
             else liveBase.AsSpan(9, 3).CopyTo(temporal[9..]);
@@ -1642,6 +1650,16 @@ internal static partial class TurnValueExperiment
 
         public void AfterTask(Game game)
         {
+            if (rewindStart is { } saved)
+            {
+                if (game.ReplayedFromHistoryCount.HasValue)
+                {
+                    seenTurn[saved.Seat] = saved.Turn;
+                    turnStart[saved.Seat] = saved.Start;
+                    previous[saved.Seat] = saved.Previous;
+                }
+                if (game.ReplayedFromHistoryCount.HasValue || game.Rewind == null) rewindStart = null;
+            }
             for (int seat = 1; seat <= 2; seat++)
             {
                 logs[seat].After(game, pending[seat]);

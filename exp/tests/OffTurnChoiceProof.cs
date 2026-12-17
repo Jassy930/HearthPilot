@@ -97,6 +97,113 @@ internal static partial class TurnValueExperiment
         }
     }
 
+    private static void RewindTurnStart(int seat)
+    {
+        Run(false, true);
+        Run(true, false);
+        Require(Run(true, true) == Run(true, true, swap: true),
+            "A provisional turn-start draw changed a decision before it was confirmed.");
+        ExtraTurn();
+        Console.WriteLine($"PASS Rewind turn start seat {seat}: keep, retry, hidden draw, policy, EOT and extra turn");
+
+        void ExtraTurn()
+        {
+            var game = FairFixture(seed: 41);
+            var trace = FairTrace(game);
+            if (seat == 2) FairMove(game, trace, t => t is EndTurnTask);
+            var caster = game.CurrentPlayer;
+            // 三次回合起点分别有 0、1、3 甲，区分重来分支是否引用了错误的前一回合。
+            caster.Hero.Armor = 1;
+            FairMove(game, trace, t => t is EndTurnTask);
+            FairMove(game, trace, t => t is EndTurnTask);
+            int turn = game.Turn, draw = caster.DeckZone.TopCard.Id;
+            caster.BaseMana = 1;
+            caster.Hero.Armor = 3;
+            TurnQueueRules.Prepend(game, caster);
+            var sands = Add(caster, "TIME_EVENT_999", Zone.HAND);
+            FairMove(game, trace, t => t.Source == sands);
+            AutoPlayRules.RequestTurnEnd(caster);
+            FairMove(game, trace, t => t is ChooseTask);
+            Require(game.Turn == turn + 1 && game.CurrentPlayer.PlayerId == seat && trace.Ledger(seat).Observed(draw),
+                "Missing extra turn before Rewind.");
+            var answer = BotAction.From(ChooseTask.Pick(caster, game.Rewind.RewindEntityId));
+            var branch = GumbelTemplate(game, seat, trace).Instantiate(37).ApplyLegal(answer);
+            Require(trace.Temporal(branch.FingerprintGame, branch.FingerprintGame.CurrentPlayer, branch.Facts,
+                trace.Log(seat).OpponentPlays)[5] == 3d / 15,
+                "Projected retry used the cancelled extra turn as its previous turn.");
+            var fork = trace.ForkReplay();
+            FairMove(game, fork, answer.Matches);
+            Require(game.Turn == turn && !fork.Ledger(seat).Observed(draw) &&
+                SrbEncode(game, fork, seat).State.Dense128[89] == 3f / 15, "Extra turn leaked into a confirmed retry.");
+        }
+
+        string Run(bool cross, bool retry, bool swap = false)
+        {
+            var deck = Enumerable.Repeat("CS2_182", 30).ToArray();
+            deck[15] = "CS2_029";
+            var game = FairFixture(CardClass.MAGE, deck, seed: 41);
+            var trace = FairTrace(game);
+            void End() => FairMove(game, trace, t => t is EndTurnTask);
+            if (seat == 2) End();
+            int turn = game.Turn, other = 3 - seat;
+            var pile = game.CurrentOpponent.DeckZone;
+            if (swap)
+            {
+                var spell = pile.Single(c => c.Card.Id == "CS2_029");
+                pile.SetEntity(Array.IndexOf(pile.ToArray(), spell), pile.TopCard);
+                pile.SetEntity(pile.Count - 1, spell);
+            }
+            int draw = pile.TopCard.Id;
+            Require(pile.TopCard.Card.Id == (swap ? "CS2_029" : "CS2_182") && !trace.Ledger(other).Observed(draw),
+                "Expected two unseen top cards.");
+            game.CurrentPlayer.BaseMana = 5;
+            var sands = Add(game.CurrentPlayer, "TIME_EVENT_999", Zone.HAND);
+            FairMove(game, trace, t => t.Source == sands);
+            if (cross) AutoPlayRules.RequestTurnEnd(game.CurrentPlayer);
+            FairMove(game, trace, t => t is ChooseTask);
+            Require(game.Turn == turn + (cross ? 1 : 0) && game.CurrentPlayer.PlayerId == (cross ? other : seat) &&
+                game.Rewind != null && trace.Ledger(other).Observed(draw) == cross, "Missing provisional Rewind boundary.");
+            string offer = View(seat);
+            int answer = retry ? game.Rewind.RewindEntityId : game.Rewind.KeepEntityId;
+            FairMove(game, trace, t => t is ChooseTask pick && pick.Choices.Single() == answer);
+            var waiting = Seat(game, other);
+            Require(game.Turn == (retry ? turn : turn + 1) && trace.Ledger(other).Observed(draw) == !retry &&
+                waiting.HandZone.Any(c => c.Id == draw) == !retry &&
+                EncodeOwnDeck(trace.Facts(game, waiting).OwnDeckKnowledge).SequenceEqual(AutoCounts(waiting.DeckZone.Select(c => c.Card.Id))) &&
+                trace.Log(other).All()[^1] is { EventType: 5, IsOwn: false, SourceCardId: "", TargetCardId: "", TargetSide: 0 },
+                "Rewind failed to restore the deck or exposed a private answer.");
+            string beforeDraw = retry ? View(seat) + View(other) : "";
+            if (retry) FairMove(game, trace, t => t is ChooseTask);
+            // 重来时在 T 铺场，保留时等 T+2 再铺场。T+3 的敌方场攻变化分别是 0 和 4。
+            void Yeti() => FairMove(game, trace, t => t is PlayCardTask && t.Source.Card.Id == "CS2_182");
+            if (retry) { Yeti(); End(); }
+            Require(game.Turn == turn + 1 && game.CurrentPlayer.PlayerId == other && trace.Ledger(other).Observed(draw) &&
+                game.CurrentPlayer.HandZone.Any(c => c.Id == draw) && AutoStats.Read(game.CurrentPlayer).EnemyAttack == (retry ? 4 : 0),
+                "Missing confirmed turn-start draw or board.");
+            End();
+            if (!retry) Yeti();
+            End();
+            var actor = game.CurrentPlayer;
+            var facts = trace.Facts(game, actor);
+            var tasks = AutoFilterActions(Legal(game, trace.Steps.Count), facts, false);
+            Require(game.Turn == turn + 3 && actor.PlayerId == other && tasks.Length > 1 &&
+                AutoStats.Read(actor).EnemyAttack == 4, "Expected a searchable turn with the enemy Yeti.");
+            var policy = new AutoStoneSeatPolicy(new BeamVerifyEvaluator(), 37, other, null, 0, 0, default, trace, 0, 1);
+            policy.EvaluateRoot(game, actor, facts, tasks, out var root);
+            End();
+            float expected = retry ? 0 : 4f / 15;
+            Require(root.Dense128[92] == expected && trace.Steps[^1].State.Dense128[92] == expected &&
+                trace.EotSamples[^1].State.Dense128[92] == expected, "Incorrect previous turn in policy, step or EOT.");
+            return offer + beforeDraw;
+
+            string View(int viewer)
+            {
+                var (state, history) = SrbEncode(game, trace, viewer);
+                return JsonSerializer.Serialize(new { state, history }, AutoJson);
+            }
+        }
+    }
+
     private static void OffTurnChoice(int seat)
     {
         string[] cards = [.. Enumerable.Repeat("CS2_182", 28), "CS2_231", "CS2_200"];
