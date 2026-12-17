@@ -1,5 +1,6 @@
 import sys
 import unittest
+from copy import deepcopy
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -80,6 +81,64 @@ class LiveHistoryTests(unittest.TestCase):
         self.assertEqual([e["sourceCardId"] for e in self.history if e["eventType"] == 1], ["CS2_029", "CS2_024"])
         self.assertEqual(req["oppPlayed"], ["CS2_024", "CS2_029"])
         self.assertEqual(req["opponentLastTurnOtherPlayedCards"], ["CS2_029", "CS2_024"])
+
+    def test_enemy_secret_does_not_change_visible_spell_schools(self):
+        self.entity(19, "CS2_024", 1, "HAND", "SPELL")
+        self.begin_turn(4, 2)
+        self.entity(30, "", 2, "HAND", "SPELL")
+        base = self.tracker
+        requests = []
+        for card, school in (("EX1_287", "ARCANE"), ("EX1_289", "FROST")):
+            self.tracker = deepcopy(base)
+            self.start("PLAY", "[id=30 zone=HAND cardId= player=2]")
+            self.power(f"SHOW_ENTITY - Updating Entity=30 CardID={card}", f"tag=SPELL_SCHOOL value={school}")
+            self.start("POWER", 30)
+            self.power("BLOCK_END", "TAG_CHANGE Entity=30 tag=SECRET value=1",
+                       "HIDE_ENTITY - Entity=30 tag=ZONE value=SECRET", "BLOCK_END")
+            self.start("POWER", 30)
+            self.power("BLOCK_END")
+            self.begin_turn(5, 1)
+            requests.append(self.tracker.build_advise_request())
+        self.assertEqual(requests[0], requests[1])
+        self.assertEqual(requests[0]["enemySpellSchools"], [])
+        self.assertEqual(requests[0]["enemySecretCount"], 1)
+
+        self.start("TRIGGER", 30)
+        self.power("SHOW_ENTITY - Updating Entity=30 CardID=EX1_289", "tag=SPELL_SCHOOL value=FROST")
+        self.start("POWER", 30)
+        self.power("TAG_CHANGE Entity=30 tag=ZONE value=GRAVEYARD", "BLOCK_END", "BLOCK_END")
+        self.assertEqual(self.tracker.build_advise_request()["enemySpellSchools"], [3])
+        self.assertEqual(requests[1]["enemySpellSchools"], [])
+
+    def test_secret_school_needs_a_known_owner_or_public_spell(self):
+        self.entity(30, "", 1, "SECRET", "SPELL", SPELL_SCHOOL="FROST")
+        self.start("POWER", 30)
+        self.power("BLOCK_END")
+        self.assertIsNone(self.tracker.local_player_id)
+        self.entity(19, "EX1_287", 2, "HAND", "SPELL", SPELL_SCHOOL="ARCANE", SECRET=1)
+        self.begin_turn(4, 2)
+        self.start("PLAY", 19)
+        self.power("TAG_CHANGE Entity=19 tag=ZONE value=SECRET", "BLOCK_END")
+        self.entity(31, "QUEST", 1, "SECRET", "SPELL", QUEST=1, SPELL_SCHOOL="FIRE")
+        self.start("PLAY", 31)
+        self.power("BLOCK_END")
+        req = self.tracker.build_advise_request()
+        self.assertEqual(req["ownSpellSchools"], [1])
+        self.assertEqual(req["enemySpellSchools"], [2])
+
+    def test_secret_tag_before_zone_change_does_not_disclose_last_play(self):
+        self.entity(19, "CS2_024", 1, "HAND", "SPELL")
+        self.begin_turn(4, 2)
+        self.entity(30, "", 2, "HAND", "SPELL")
+        self.start("PLAY", 30)
+        self.power("SHOW_ENTITY - Updating Entity=30 CardID=EX1_287", "tag=SECRET value=1",
+                   "tag=SPELL_SCHOOL value=ARCANE", "BLOCK_END",
+                   "HIDE_ENTITY - Entity=30 tag=ZONE value=SECRET")
+        self.begin_turn(5, 1)
+        req = self.tracker.build_advise_request()
+        self.assertEqual(req["opponentLastTurnOtherPlayedCards"], [])
+        self.assertEqual(req["enemySpellSchools"], [])
+        self.assertEqual(req["oppPlayed"], [])
 
     def test_our_action_does_not_reveal_opponent_hand_target_or_old_god_child(self):
         self.entity(19, "CS2_024", 1, "HAND", "SPELL")
