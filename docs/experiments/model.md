@@ -531,6 +531,8 @@ uv run --active python -m pytest -q exp/test_v4.py exp/test_distill_init.py exp/
 
 [公开历史](../../exp/multideck.py)先按本座位原始 `[0,EventCursor)` 截断，检查公开事件没有超出当前回合，再压紧保留类型 1、2、3、4、6、7、9、13，最后取最近 256 条。先截 256 再过滤会让一次私有操作挤掉一个公开动作。训练、导出样本与 [0x81/82/83 请求](../../exp/check_multideck_policy.py)仅保留类型、己方标志和截到 0–63 的回合。源卡、目标、步号、目标侧、六项变化量全部为零。32 维计数只用上述白名单的完整前缀，不受窗口截断。`deck_v2` 的 `vocab.json` 标明 `history_mode=public` 及 `public_history`。对照 `counts` 仍为 `deck_v1`，保留原 C 对 11 和 12 的计数，重建教师先验时按教师口径单独计算。
 
+**跨回合重来（2026-12-17，`4754c67`）**　`EventCursor` 始终按原始追加顺序计数。[双座校验](../../exp/decision_probe_causality.py)仅在同座连续决策为 T → T+1 → T、可追溯到 T 的出牌或英雄技能、两项选择与 Zone 8 指针对齐、本人实际选中 `TIME_000tb` 且另一座只见匿名选择时认可回退。此时 `recent` 按原顺序保留 T+1 已公开的爆牌，私选事件 5 不进入公开历史，推理协议不变。单侧或截断记录不能证明超前的公开前缀。依赖回合号的 `single_win_odds != 1`、`horizon`、`damage`、`board-clear` 拒绝这类回退。dt 上用 5 万局 lexquery 配置编码种子 9900417 主座 1 的复放记录，确认一次 17 → 16，共 127 个决策、20 个回合末与 2 个开局。重来前的爆牌发生在第 16 回合，第 17 回合爆牌由[合成用例](../../exp/test_offturn_rewind.py)覆盖。
+
 | public_history | 新增结构 | 参数总数 | 验证 KL 初始 → 训练后 | 回合末 AUC | 开局 AUC | 墙钟秒 | 峰值 RSS KiB |
 | --- | --- | ---: | --- | ---: | ---: | ---: | ---: |
 | public_counts | 仅改计数口径，与 C 的全部参数逐位同初值 | 7969290 | 1.146429 → 0.947030 | 0.577011 | 0.5625 | 31.44 | 1751364 |
