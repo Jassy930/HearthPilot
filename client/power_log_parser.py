@@ -164,6 +164,10 @@ class EntityState:
         return (self.tag("ZONE") in ("PLAY", "GRAVEYARD") and
                 self.card_id not in ("", "UNKNOWN", "INVALID", "UNKNOWN_SECRET"))
 
+    def matches_new_discovery(self, card_id, local):
+        return (self.tag("ZONE") in ("", "SETASIDE") and self.itag("CONTROLLER") in (0, local)
+                and self.card_id in ("", "UNKNOWN", "INVALID", "UNKNOWN_SECRET", card_id))
+
 
 @dataclass
 class _ActionBlock:
@@ -1216,8 +1220,9 @@ class PowerLogTracker:
             # 选择人不一定是牌主。缺少当次亮牌时，只能从本人手牌或公开区补卡号。
             zone = fields.get("zone", entity.tag("ZONE"))
             # 赛后顾问只会把普通发现当新牌加入手中。保留候选出现时的来源，避免后续移区覆盖。
-            if zone != "SETASIDE" or entity.tag("ZONE") not in ("", "SETASIDE"):
-                choice["non_setaside_offer"] = True
+            if (zone != "SETASIDE" or owner not in (0, self.local_player_id)
+                    or not entity.matches_new_discovery(cid, self.local_player_id)):
+                choice["invalid_new_discovery"] = True
             own = owner == entity.itag("CONTROLLER", owner) == self.local_player_id
             visible = zone == entity.tag("ZONE") and (zone == "GRAVEYARD" or (zone == "HAND" and own))
             # 本次即使给出牌号，也不能拿对方暗区的旧费用和属性填充候选。

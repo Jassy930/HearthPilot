@@ -313,9 +313,9 @@ def snapshot(tracker, deck, choice_id, hogger=None):
                 len(req["choiceOptions"]) < 2 or any(not x["cardId"] for x in req["choiceOptions"])):
             return None, "特殊或不完整选择"
         if req["type"] == "choose" and (
-                tracker.pending_choice.get("non_setaside_offer")
+                tracker.pending_choice.get("invalid_new_discovery")
                 or req["choiceSource"] not in PLAIN_DISCOVERIES
-                or any(tracker.entities[x["entityId"]].tag("ZONE") not in ("", "SETASIDE")
+                or any(not tracker.entities[x["entityId"]].matches_new_discovery(x["cardId"], local)
                        for x in req["choiceOptions"])):
             return None, "无法按新牌入手还原该选择"
         if tracker.entities[tracker.game_entity_id].itag("TURN") <= 0:

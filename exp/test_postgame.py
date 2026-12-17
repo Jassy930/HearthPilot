@@ -811,6 +811,33 @@ class PostgameTest(unittest.TestCase):
             self.log.write_text(base.replace(line, "Entities[2]=[id=74 zone=GRAVEYARD cardId=CATA_581 player=2]"))
             self.assertEqual(len(review(self.log, 1, code())[0]), 2)
 
+    def test_discover_offer_matches_the_entity_at_offer_and_send(self):
+        text = choices()
+        offer = "Entities[2]=[id=74 cardId=CATA_581 player=1]"
+        send = "GameState.SendChoices() - id=43"
+        power = "GameState.DebugPrintPower() - "
+        other = text.replace(offer, offer.replace("CATA_581", "CS2_024"))
+        cases = {
+            "other card": other,
+            "changed after offer": text.replace(send, power + "CHANGE_ENTITY - Updating Entity=74 CardID=CS2_024\n" + send),
+            "other owner in offer": text.replace(offer, offer.replace("player=1", "player=2")),
+            "other owner at send": text.replace(send, power + "TAG_CHANGE Entity=74 tag=CONTROLLER value=2\n" + send),
+            "late matching id": other.replace(send, power + "SHOW_ENTITY - Updating Entity=74 CardID=CS2_024\n" + send),
+        }
+        for context in (False, True):
+            self.log.write_text(text)
+            baseline, _ = review(self.log, 1, code(), deck_context=context)
+            self.assertEqual(len(baseline), 3)
+            for name, log in cases.items():
+                with self.subTest(name=name, context=context):
+                    self.log.write_text(log)
+                    requests, rows = review(self.log, 1, code(), deck_context=context)
+                    self.assertEqual(len(requests), 2)
+                    self.assertEqual(requests, baseline[:2])
+                    self.assertIn("skip", rows[-1])
+            self.log.write_text(text.replace("ID=74 CardID=CATA_581", "ID=74 CardID="))
+            self.assertEqual(review(self.log, 1, code(), deck_context=context)[0], baseline)
+
     def test_only_new_discoveries_can_be_added_to_the_hand(self):
         line = "Entities[2]=[id=74 cardId=CATA_581 player=1]"
         cases = [choices().replace(line, "Entities[2]=[" + ref + "]") for ref in (
