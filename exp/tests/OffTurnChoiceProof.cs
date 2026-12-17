@@ -6,6 +6,97 @@ using SabberStoneCore.Tasks.PlayerTasks;
 
 internal static partial class TurnValueExperiment
 {
+    private static void OffTurnRewind(int seat)
+    {
+        var game = FairFixture(CardClass.MAGE, seed: 41);
+        var trace = FairTrace(game);
+        if (seat == 2) FairMove(game, trace, t => t is EndTurnTask);
+        var caster = game.CurrentPlayer;
+        int turn = game.Turn;
+        int hand = caster.Opponent.HandZone.Count, deck = caster.Opponent.DeckZone.Count;
+        caster.BaseMana = 1;
+        var sands = Add(caster, "TIME_EVENT_999", Zone.HAND);
+        FairMove(game, trace, t => t.Source == sands);
+        Require(game.Resolution.HasSuspendedEffect && game.Rewind != null, "Sands must suspend for Discover.");
+        // 原局 9900020 中起源之石自动施放 JAIL_500。直接提交同一结束回合请求，不依赖发现池的随机顺序。
+        AutoPlayRules.RequestTurnEnd(caster);
+        FairMove(game, trace, t => t is ChooseTask);
+        var legal = Legal(game, trace.Steps.Count);
+        int other = 3 - seat;
+        Require(game.CurrentPlayer.PlayerId == other && game.Turn == turn + 1 &&
+            caster.Choice?.ChoiceAction == ChoiceAction.REWIND && legal.Count == 2 &&
+            legal.All(t => t is ChooseTask && t.Controller == caster), "Turn changed without handing Rewind to its caster.");
+        Require(SrbEncode(game, trace, seat).State.Tokens.Where(t => t.Zone == 8).Select(t => t.CardId)
+            .SequenceEqual(["TIME_000tb", "TIME_000ta"]) && !SrbEncode(game, trace, other).State.Tokens.Any(t => t.Zone == 8),
+            "Rewind choices must only reach the responder's model input.");
+        var saved = game.SaveSnapshot();
+        var offered = legal.Select(BotAction.From).ToArray();
+        var pass = BotAction.From(EndTurnTask.Any(game.CurrentPlayer));
+        int attempts = 0;
+        string error = ProbeReplayRoot(game, trace, legal.ToArray(), 37, trace.Steps.Count, ref attempts);
+        Require(error == null && attempts == 4, error ?? "Both actions must apply in both Rewind worlds.");
+
+        foreach (var source in new[] { game.CloneExact(), Game.LoadSnapshot(saved) })
+        {
+            var waiting = GumbelTemplate(source, other, trace).Instantiate(37);
+            var root = GumbelTemplate(source, seat, trace).Instantiate(37);
+            Require(!waiting.OwnsDecision && !waiting.CanExpand && !waiting.HasPendingChoice &&
+                !waiting.ForkForSearch(null).CanExpand && waiting.Actions.Length == 0 &&
+                !waiting.FingerprintGame.IdEntityDic.Values.Any(c => c.Card.Id is "TIME_000tb" or "TIME_000ta") &&
+                AutoSearchTasks(waiting).Length == 0 && waiting.ForReplyEndTurn() == waiting &&
+                TryFindLegalReplayTask(waiting, pass) == null, "Active player could bypass the opposing Rewind.");
+            Reject(waiting, pass);
+            Reject(waiting, offered[0]);
+            Reject(root, pass);
+            var tasks = AutoSearchTasks(root);
+            var world = root.FingerprintGame;
+            Require(root.CanExpand && root.HasPendingChoice && world.Rewind == null && world.RewindDisabled &&
+                world.CurrentPlayer.PlayerId == other && tasks.All(t => t.Controller == world.CurrentOpponent) &&
+                root.Actions.SequenceEqual(offered) && tasks.Select(BotAction.From).SequenceEqual(offered) &&
+                V7SearchTasks(root).Select(BotAction.From).SequenceEqual(offered) &&
+                tasks.Cast<ChooseTask>().Select(t => world.IdEntityDic[t.Choices.Single()].Card.Id)
+                    .SequenceEqual(["TIME_000tb", "TIME_000ta"]) && TryFindLegalReplayTask(root, pass) == null,
+                "Only the caster may see and answer the two projected Rewind choices.");
+            var retry = root.ForkForSearch(null).ApplyLegal(offered[0]);
+            var keep = root.ApplyConsumable(offered[1]);
+            Require(retry.CurrentPlayerId == seat && retry.FingerprintGame.Turn == turn && retry.HasPendingChoice &&
+                retry.FingerprintGame.IdEntityDic[sands.Id].Card.Id == "TIME_EVENT_999t" &&
+                AutoSearchTasks(retry).Length == 3 && retry.FingerprintGame.CurrentPlayer.RemainingMana == 0 &&
+                keep.CurrentPlayerId == other && keep.FingerprintGame.Turn == turn + 1 && !keep.CanExpand &&
+                !keep.HasPendingChoice && root.HasPendingChoice && root.CanExpand, "Rewind changed its parent or wrong turn.");
+        }
+        foreach (bool retry in new[] { false, true })
+        {
+            var live = Game.LoadSnapshot(saved);
+            var fork = trace.ForkReplay();
+            FairMove(live, fork, offered[retry ? 0 : 1].Matches);
+            var opponent = Seat(live, other);
+            Require(live.Turn == (retry ? turn : turn + 1) && live.CurrentPlayer.PlayerId == (retry ? seat : other) &&
+                opponent.HandZone.Count == hand + (retry ? 0 : 1) && opponent.DeckZone.Count == deck - (retry ? 0 : 1) &&
+                fork.Log(other).All()[^1] is { EventType: 5, IsOwn: false, SourceCardId: "", TargetCardId: "" },
+                "Only a retry should undo the opponent draw; neither answer may disclose the private choice.");
+        }
+
+        var options = AutoSearch(new() { ["search_mode"] = "gumbel", ["rollout_k"] = "16",
+            ["rollout_temp"] = "0", ["q_agg"] = "world2max" });
+        var policy = new AutoStoneSeatPolicy(new BeamVerifyEvaluator(), 37, seat, null, 0, 0, options, trace, 0, 1);
+        GumbelSearchSnapshot run = null;
+        policy.ObserveGumbel = snapshot => run = snapshot;
+        policy.Choose(game, legal, recordPolicy: false);
+        Require(!policy.GumbelFallback && run?.Visits.Sum() == 16 && run.Visits.All(n => n > 0) &&
+            run.AllRollouts.Select(r => r.Lane.WorldIndex).Distinct().Count() == 2 &&
+            trace.GumbelFailures(seat, 0) == null && saved.SequenceEqual(game.SaveSnapshot()),
+            "Off-turn Rewind must use the full two-world search without mutating the authoritative state.");
+        Console.WriteLine($"PASS Gumbel off-turn Rewind seat {seat}: both actions, two worlds, 16 visits");
+
+        static void Reject(FairBotState state, BotAction move)
+        {
+            try { state.ApplyLegal(move); }
+            catch (InvalidOperationException) { return; }
+            throw new InvalidOperationException("Accepted a pass or foreign choice during Rewind.");
+        }
+    }
+
     private static void OffTurnChoice(int seat)
     {
         string[] cards = [.. Enumerable.Repeat("CS2_182", 28), "CS2_231", "CS2_200"];

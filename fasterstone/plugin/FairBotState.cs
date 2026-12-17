@@ -1214,6 +1214,7 @@ public sealed class FairBotState
         internal FairBotState Before;
     }
     private Retry retry;
+    private bool waitingForRewind;
 #endif
     private EngineController Bot => game.Player1.PlayerId == owner ? game.Player1 : game.Player2;
     private FairBotState(EngineGame game, int owner, DeckStyle style, BotAction rewindKeep = null,
@@ -1245,6 +1246,7 @@ public sealed class FairBotState
             }
             state.retry = new Retry { Action = BotAction.From(answer), Attempt = attempt, Before = before };
         }
+        else if (source.Rewind?.Stage == RewindStage.Offered) state.waitingForRewind = true;
 #endif
         return state;
     }
@@ -1345,6 +1347,12 @@ public sealed class FairBotState
         var choices = copyChooser.Choice?.Choices;
         var visibleChoices = !exact && choices != null ? FairChoiceOrder.For(copyChooser) ?? choices : choices;
         var offered = new HashSet<int>();
+        // 模拟副本已移除回溯事务和 Choice。仅答题方仍能看到两个选项。
+        if (keep != null)
+        {
+            offered.Add(source.Rewind.RewindEntityId);
+            offered.Add(source.Rewind.KeepEntityId);
+        }
         int choiceSource = copyChooser.Choice?.SourceId ?? 0;
         if (choiceSource > 0) offered.Add(choiceSource);
         if (choices != null)
@@ -2681,6 +2689,7 @@ public sealed class FairBotState
             ownDeckKnowledge, materializeOwnDeckTriggers, opponentSecretSlots);
 #if ENGINE_SOURCE
         state.shownTaughtTargets = shownTaughtTargets;
+        state.waitingForRewind = waitingForRewind;
 #endif
         return InheritReporter(state);
     }
@@ -2776,13 +2785,15 @@ public sealed class FairBotState
             ? card : new FairCard(c)).ToArray();
     }
     internal bool HasOwnSecrets => Bot.SecretZone.Any(c => c.IsSecret);
-    internal bool HasPendingChoice => Bot.Choice != null;
-    // 强制攻击可让非回合方作答。只交接决策权，回合、观察座与私有信息归属不变。
+    internal bool HasPendingChoice => RewindKeep != null || Bot.Choice != null;
+    // 强制攻击或自动结束回合后的回溯可让非回合方作答。只交接决策权，不改变回合归属。
     internal bool OwnsDecision
     {
         get
         {
 #if ENGINE_SOURCE
+            if (RewindKeep != null) return true;
+            if (waitingForRewind) return false;
             if (game.CurrentPlayer.Choice == null && game.CurrentOpponent.Choice?.ChoiceType is ChoiceType.GENERAL or ChoiceType.TARGET)
                 return game.CurrentOpponent.PlayerId == owner;
 #endif
@@ -2799,6 +2810,9 @@ public sealed class FairBotState
     private List<PlayerTask> DecisionTasks(EngineController player)
     {
 #if ENGINE_SOURCE
+        if (retry != null)
+            return new List<PlayerTask> { ChooseTask.Pick(player, retry.Attempt.RewindEntityId),
+                ChooseTask.Pick(player, retry.Attempt.KeepEntityId) };
         if (player != player.Game.CurrentPlayer)
             return player.Choice.Choices.Select(id => (PlayerTask)ChooseTask.Pick(player, id)).ToList();
         return WithShownTargets(player.Options());
@@ -2922,7 +2936,7 @@ public sealed class FairBotState
     {
         if (IsTerminal || game.CurrentPlayer.PlayerId != owner || !OwnsDecision) return this;
         // Unknown draws prohibit expansion, but ending the turn requires no private card identity.
-        if (Bot.Choice != null) throw new InvalidOperationException("Cannot end a pending choice.");
+        if (HasPendingChoice) throw new InvalidOperationException("Cannot end a pending choice.");
         return Apply(BotAction.From(EndTurnTask.Any(Bot)));
     }
     public FairBotState ForReply(bool sampleSecrets = false, bool keepDeckOrder = false)
