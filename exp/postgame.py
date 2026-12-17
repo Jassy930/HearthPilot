@@ -358,7 +358,7 @@ def source_action(tracker, source):
             or tracker.sub_options.get(source)):
         return None
     if entity.tag("ZONE") == "HAND":
-        if entity.itag("PREPARE") or entity.itag("TRADEABLE"):
+        if entity.itag("PREPARE") or entity.itag("TRADEABLE") or tracker._hand_action_state(entity)["prepare"]:
             return None
         return "PLAY_CARD"
     if entity.tag("ZONE") == "PLAY" and entity.card_id not in OLD_GOD_CARD_IDS:

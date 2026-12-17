@@ -666,6 +666,24 @@ class PostgameTest(unittest.TestCase):
         self.assertEqual([m["status"] for m in rows[0]["models"]],
                          ["首选来源目标一致", "同名不同副本，单列", "模型动作与来源不符"])
 
+    def test_granted_prepare_is_ambiguous_even_with_one_power_option(self):
+        tag = "GameState.DebugPrintOptions() - id=16"
+        grant = "".join("GameState.DebugPrintPower() - " + row + "\n" for row in (
+            "FULL_ENTITY - Creating ID=70 CardID=CAP_407e", "tag=CARDTYPE value=ENCHANTMENT",
+            "tag=ZONE value=PLAY", "tag=ATTACHED value=32"))
+        reply = dict(ok=True, type="advise", nodes=16, elapsedMs=4, rootChoices=4,
+                     searchRejected=False, policyFallback=False,
+                     line=[dict(type="PLAY_CARD", sourceEntityId=32, targetEntityId=0)])
+        self.log.write_text(fixture().replace(tag, grant + tag))
+        reqs, rows = review(self.log, 1, code(), [[reply], [reply]])
+        self.assertTrue(json.loads(reqs[0])["ownHand"][1]["prepare"])
+        self.assertIsNone(rows[0]["actual"])
+        self.assertEqual(rows[0]["models"][0]["status"], "模型动作类型不明确")
+        self.assertEqual(review_summary(rows)["excluded"], [1])
+        self.log.write_text(fixture().replace(tag, grant.replace("value=PLAY", "value=REMOVEDFROMGAME") + tag))
+        _, rows = review(self.log, 1, code(), [[reply], [reply]])
+        self.assertEqual(review_summary(rows)["checked"], [1])
+
     def test_forced_moves_and_rejected_searches_stay_visible_but_do_not_score(self):
         old = dict(ok=True, type="advise", nodes=16, elapsedMs=5,
                    line=[dict(type="PLAY_CARD", sourceEntityId=32, targetEntityId=0)])
