@@ -82,26 +82,31 @@ internal static partial class TurnValueExperiment
         public string[] EndOwnBoard => End?.OwnBoard ?? [];
         public string[] EndOppBoard => End?.OppBoard ?? [];
 
-        public bool LethalBoundPlausibleAtStart { get; set; }
+        // 默认输出不带此字段。跳过求解时省略未测结论，保留实际发生的动作和伤害记录。
+        public bool? PostgameSearchSkipped { get; set; }
+        public bool? LethalBoundPlausibleAtStart { get; set; } = false;
         public bool LethalSolverCheckedAtStart { get; set; }
         public string LethalSolverOutcomeAtStart { get; set; } = "Skipped";
         public int LethalSolverNodesAtStart { get; set; }
         public string[] LethalSolverLineAtStart { get; set; } = [];
-        public bool MissedLethalAtTurnStart => LethalSolverOutcomeAtStart == "Found";
-        public bool MissedLethalAtEndOfTurn { get; set; }
+        public bool? MissedLethalAtTurnStart => PostgameSearchSkipped == true ? null : LethalSolverOutcomeAtStart == "Found";
+        public bool? MissedLethalAtEndOfTurn { get; set; } = false;
         public string[] LethalSolverLineAtEnd { get; set; } = [];
-        public bool MissedLethal => MissedLethalAtTurnStart || MissedLethalAtEndOfTurn;
+        public bool? MissedLethal => PostgameSearchSkipped == true ? null :
+            MissedLethalAtTurnStart == true || MissedLethalAtEndOfTurn == true;
 
         public bool DiedNextTurn { get; set; }
         public int EndOppKnownBoardRawDmg { get; set; }
-        public bool OppKnownBoardLethal { get; set; }
-        public bool OppKnownBoardNoHpLethal { get; set; }
+        public bool? OppKnownBoardLethal { get; set; } = false;
+        public bool? OppKnownBoardNoHpLethal { get; set; } = false;
         public string[] OppKnownBoardLethalLine { get; set; } = [];
         public bool OppPlayedCardForKill { get; set; }
         public string[] OppKillActions { get; set; }
-        public bool AvoidableBoardLethal { get; set; }
-        public bool AvoidableBoardLethalFatal => DiedNextTurn && AvoidableBoardLethal;
-        public bool PreventedByOwnLethal => OppKnownBoardLethal && MissedLethalAtTurnStart;
+        public bool? AvoidableBoardLethal { get; set; } = false;
+        public bool? AvoidableBoardLethalFatal => PostgameSearchSkipped == true ? null :
+            DiedNextTurn && AvoidableBoardLethal == true;
+        public bool? PreventedByOwnLethal => PostgameSearchSkipped == true ? null :
+            OppKnownBoardLethal == true && MissedLethalAtTurnStart == true;
         public string[] PreventingLine { get; set; } = [];
         public int DefenseSearchNodes { get; set; }
         public int TelemetryErrorCount { get; set; }
@@ -344,7 +349,7 @@ internal static partial class TurnValueExperiment
             active.BeforeEnd = null;
         }
 
-        public IEnumerable<AutoAutopsyTurn> OnGameFinished(int winner, int gameTurns)
+        public IEnumerable<AutoAutopsyTurn> OnGameFinished(int winner, int gameTurns, bool skipPostgameSearch = false)
         {
             foreach (var entry in turns)
             {
@@ -359,12 +364,20 @@ internal static partial class TurnValueExperiment
                 bool wonThisTurn = row.EndedByTerminal && row.ActorWon;
                 int actor = row.ActorSeat;
                 int fairSeed = Salt(seed, actor, row.Turn);
-                if (entry.Start != null)
+                if (skipPostgameSearch)
+                {
+                    row.PostgameSearchSkipped = true;
+                    row.LethalBoundPlausibleAtStart = row.MissedLethalAtEndOfTurn = null;
+                    row.OppKnownBoardLethal = row.OppKnownBoardNoHpLethal = row.AvoidableBoardLethal = null;
+                    row.LethalSolverLineAtStart = row.LethalSolverLineAtEnd = null;
+                    row.OppKnownBoardLethalLine = row.PreventingLine = null;
+                }
+                else if (entry.Start != null)
                     AutopsyGuard(row, "start lethal", () =>
                     {
                         var fair = SrbFair(entry.Start, actor, fairSeed, entry.StartLedger);
                         row.LethalBoundPlausibleAtStart = LethalBound.Plausible(fair.Facts);
-                        if (wonThisTurn || !(row.LethalBoundPlausibleAtStart || row.StartOppEffHp <= 18)) return;
+                        if (wonThisTurn || !(row.LethalBoundPlausibleAtStart == true || row.StartOppEffHp <= 18)) return;
                         row.LethalSolverCheckedAtStart = true;
                         row.LethalSolverOutcomeAtStart = "Incomplete";
                         var result = LethalSolver.Find(fair, lethalCap);
@@ -372,7 +385,7 @@ internal static partial class TurnValueExperiment
                         row.LethalSolverNodesAtStart = result.Nodes;
                         row.LethalSolverLineAtStart = AutopsyRenderFair(fair, result.Line);
                     });
-                if (entry.BeforeEnd != null)
+                if (!skipPostgameSearch && entry.BeforeEnd != null)
                     AutopsyGuard(row, "end lethal", () =>
                     {
                         var fair = SrbFair(entry.BeforeEnd, actor, fairSeed, entry.EndLedger);
@@ -403,7 +416,7 @@ internal static partial class TurnValueExperiment
             }
             if (next.Start == null) return;
             AutopsyGuard(row, "reply damage", () => row.EndOppKnownBoardRawDmg = AutopsyRawDamage(Seat(next.Start, attacker)));
-            if (!row.DiedNextTurn && row.EndOppKnownBoardRawDmg < row.EndOwnEffHp) return;
+            if (row.PostgameSearchSkipped == true || !row.DiedNextTurn && row.EndOppKnownBoardRawDmg < row.EndOwnEffHp) return;
             AutopsyGuard(row, "board lethal", () =>
             {
                 var result = BoardOnlyLethalSearch(next.Start, attacker, seed, next.StartLedger, true, 1500);
@@ -414,7 +427,7 @@ internal static partial class TurnValueExperiment
             {
                 row.OppKnownBoardNoHpLethal = BoardOnlyLethalSearch(next.Start, attacker, seed, next.StartLedger, false, 1500).Found;
             });
-            if (row.OppKnownBoardLethal && entry.Start != null)
+            if (row.OppKnownBoardLethal == true && entry.Start != null)
                 AutopsyGuard(row, "defense", () =>
                 {
                     var result = FindPreventingBoardLethalPlan(entry.Start, row.ActorSeat, entry.StartLedger,
@@ -782,7 +795,9 @@ internal static partial class TurnValueExperiment
                 player.HeroPowerDisabled = false;
             }
 
-            AutoAutopsyTurn[] Script(Game game, params Func<Game, PlayerTask>[] script)
+            AutoAutopsyTurn[] Script(Game game, params Func<Game, PlayerTask>[] script) => RunScript(game, false, script);
+
+            AutoAutopsyTurn[] RunScript(Game game, bool skipPostgameSearch, params Func<Game, PlayerTask>[] script)
             {
                 var trace = Trace(seed, 1);
                 var tracker = new AutoAutopsyTracker(seed, 1, primary.Label, opponent.Label, trace, null, 4000, 2500);
@@ -798,7 +813,7 @@ internal static partial class TurnValueExperiment
                     trace.AfterTask(game);
                     tracker.AfterTask(game);
                 }
-                return tracker.OnGameFinished(Winner(game), game.Turn).ToArray();
+                return tracker.OnGameFinished(Winner(game), game.Turn, skipPostgameSearch).ToArray();
             }
 
             static PlayerTask End(Game game) => Simulation.Legal(game).Single(t => t.PlayerTaskType == PlayerTaskType.END_TURN);
@@ -868,6 +883,12 @@ internal static partial class TurnValueExperiment
 
             Verify("duel_replay", () =>
             {
+                foreach (var argsWithoutPlan in new[] { new[] { "skip_postgame_search=1" },
+                    new[] { "skip_postgame_search=0", "turn_log=" }, new[] { "skip_postgame_search=2", "turn_log=unused" } })
+                {
+                    try { ReplayFile(argsWithoutPlan); throw new InvalidOperationException("Invalid skip option accepted."); }
+                    catch (InvalidDataException error) { Require(error.Message.Contains("skip_postgame_search"), error.Message); }
+                }
                 var search = AutoSearch(options, duel: true);
                 var model = new SrbMockEvaluator();
                 foreach (int seat in new[] { 1, 2 })
@@ -891,17 +912,38 @@ internal static partial class TurnValueExperiment
                         fallbacks.All(i => times[i].Turn > 0 && times[i].LegalCount > 1), "Lost or misplaced Gumbel fallback.");
                     bool views = seat == 2;
                     var replay = ReplayDuel(run, saved, probes: probes, decisionViews: views);
+                    var observed = ReplayDuel(run, saved, decisionViews: views, skipPostgameSearch: true);
                     string summary = probes.ToString().Trim();
                     Require(summary.StartsWith($"PROBE duel={seed} seat={seat} roots=") &&
                         !summary.Contains("roots=0 ") && !summary.EndsWith("attempts=0"), "Missing duel root probes.");
                     var actual = tracker.OnGameFinished(winner, turns).ToArray();
-                    Require(actual.Length > 0 && actual.Length == replay.Length, "Missing duel turns.");
+                    Require(actual.Length > 0 && actual.Length == replay.Length && observed.Length == replay.Length, "Missing duel turns.");
                     foreach (var row in actual) row.V7LethalHitThisTurn = row.LethalBoostThisTurn = null;
                     for (int i = 0; i < actual.Length; i++)
                     {
                         var row = replay[i];
                         string json = JsonSerializer.Serialize(row, AutoJson);
-                        Require(json.Contains("\"DecisionViews\":") == views, "Unexpected decision view format.");
+                        Require(json.Contains("\"DecisionViews\":") == views && !json.Contains("\"PostgameSearchSkipped\":"),
+                            "Unexpected default turn format.");
+                        var facts = observed[i];
+                        string brief = JsonSerializer.Serialize(facts, AutoJson);
+                        Require(brief.Contains("\"PostgameSearchSkipped\":true") && !brief.Contains("\"MissedLethal\":") &&
+                            !brief.Contains("\"OppKnownBoardLethal\":") && !brief.Contains("\"AvoidableBoardLethal\":") &&
+                            !facts.LethalSolverCheckedAtStart && facts.LethalSolverOutcomeAtStart == "Skipped" &&
+                            facts.LethalSolverNodesAtStart == 0 && facts.DefenseSearchNodes == 0, "Unexpected postgame verdict.");
+                        // 补回求解字段后，所有事实（含逐手视角、漏打动作和实际回击）应逐字相同。
+                        var restored = facts with
+                        {
+                            PostgameSearchSkipped = null, LethalBoundPlausibleAtStart = row.LethalBoundPlausibleAtStart,
+                            LethalSolverCheckedAtStart = row.LethalSolverCheckedAtStart,
+                            LethalSolverOutcomeAtStart = row.LethalSolverOutcomeAtStart,
+                            LethalSolverNodesAtStart = row.LethalSolverNodesAtStart, LethalSolverLineAtStart = row.LethalSolverLineAtStart,
+                            MissedLethalAtEndOfTurn = row.MissedLethalAtEndOfTurn, LethalSolverLineAtEnd = row.LethalSolverLineAtEnd,
+                            OppKnownBoardLethal = row.OppKnownBoardLethal, OppKnownBoardNoHpLethal = row.OppKnownBoardNoHpLethal,
+                            OppKnownBoardLethalLine = row.OppKnownBoardLethalLine, AvoidableBoardLethal = row.AvoidableBoardLethal,
+                            PreventingLine = row.PreventingLine, DefenseSearchNodes = row.DefenseSearchNodes
+                        };
+                        Require(JsonSerializer.Serialize(restored, AutoJson) == json, $"Skipping search changed turn {i}.");
                         if (views && row.ActionCount > 0)
                         {
                             var first = row.DecisionViews[0];
@@ -935,6 +977,12 @@ internal static partial class TurnValueExperiment
                     catch (InvalidDataException) { }
                     try { ReplayDuel(run, item, prefix); throw new InvalidOperationException("Completed duel accepted."); }
                     catch (InvalidDataException) { }
+                    try
+                    {
+                        ReplayDuel(run, item with { MissedFreeDamageSeat1 = item.MissedFreeDamageSeat1 + 1 }, skipPostgameSearch: true);
+                        throw new InvalidOperationException("Skipped search accepted a wrong missed-damage total.");
+                    }
+                    catch (InvalidDataException error) { Require(error.Message.Contains("result mismatch"), error.Message); }
                     times[0] = times[0] with { LegalIndex = times[0].LegalCount };
                     try { ReplayDuel(run, item); throw new InvalidOperationException("Invalid mulligan accepted."); }
                     catch (InvalidDataException) { }
@@ -974,13 +1022,18 @@ internal static partial class TurnValueExperiment
                 game.CurrentOpponent.Hero.Health = 4;
                 game.CurrentOpponent.Hero.Armor = 0;
                 var missed = Script(game.CloneExact(history: true), End).Single();
-                Require(missed.TelemetryErrorCount == 0 && missed.MissedLethalAtTurnStart && missed.MissedLethalAtEndOfTurn &&
+                Require(missed.TelemetryErrorCount == 0 && missed.MissedLethalAtTurnStart == true && missed.MissedLethalAtEndOfTurn == true &&
                     missed.MissedFreeDamageAction?.StartsWith("Minion Attack:") == true &&
                     missed.LethalSolverLineAtStart.Length > 0 && missed.LethalSolverLineAtEnd.Length > 0,
                     JsonSerializer.Serialize(missed, AutoJson));
+                var skipped = RunScript(game.CloneExact(history: true), true, End).Single();
+                Require(skipped.MissedFreeDamageAction == missed.MissedFreeDamageAction && skipped.MissedLethal == null &&
+                    skipped.MissedLethalAtTurnStart == null && skipped.MissedLethalAtEndOfTurn == null &&
+                    skipped.LethalSolverLineAtStart == null && skipped.LethalSolverLineAtEnd == null,
+                    "Skipped search lost the missed attack or reported a lethal result.");
                 var won = Script(game, Face).Single();
                 Require(won.EndedByTerminal && won.ActorWon && won.MissedFreeDamageAction == null &&
-                    !won.LethalSolverCheckedAtStart && !won.MissedLethal &&
+                    !won.LethalSolverCheckedAtStart && won.MissedLethal == false &&
                     won.UnspentMana == 0 && won.UnusedAttacks == 0 && !won.UnusedHeroPower && won.HeroPowerCardId == "" &&
                     won.PlayableHandCardsAtEnd == 0 && won.PlayableMinionsAtEnd == 0 && won.UnusedLocationsAtEnd == 0 &&
                     won.EndOwnBoard.Length == 0, JsonSerializer.Serialize(won, AutoJson));
@@ -1010,12 +1063,17 @@ internal static partial class TurnValueExperiment
                 Require(!startLedger.Observed(taunt.Id) && nextLedger.Observed(taunt.Id), "Ledger snapshots were not isolated.");
                 Require(!FindPreventingBoardLethalPlan(game, actor, nextLedger, seed, game.Turn, true, boardCap: 1).Found,
                     "A capped reply search certified a defense.");
+                var skipped = RunScript(game.CloneExact(history: true), true, End, Face).First();
+                Require(skipped.DiedNextTurn && skipped.EndOppKnownBoardRawDmg == 4 && skipped.OppKillActions.Length == 1 &&
+                    skipped.OppKnownBoardLethal == null && skipped.OppKnownBoardNoHpLethal == null &&
+                    skipped.AvoidableBoardLethalFatal == null && skipped.DefenseSearchNodes == 0 && skipped.PreventingLine == null,
+                    "Skipped search lost the actual kill or reported a defense.");
                 var rows = Script(game, End, Face);
                 var fatal = rows.First();
-                Require(fatal.TelemetryErrorCount == 0 && fatal.DiedNextTurn && fatal.OppKnownBoardLethal &&
-                    fatal.OppKnownBoardNoHpLethal && fatal.OppKnownBoardLethalLine.Length != 0 &&
+                Require(fatal.TelemetryErrorCount == 0 && fatal.DiedNextTurn && fatal.OppKnownBoardLethal == true &&
+                    fatal.OppKnownBoardNoHpLethal == true && fatal.OppKnownBoardLethalLine.Length != 0 &&
                     fatal.EndOppKnownBoardRawDmg == 4 && !fatal.OppPlayedCardForKill &&
-                    fatal.OppKillActions.SequenceEqual(rows[1].Actions) && fatal.AvoidableBoardLethalFatal &&
+                    fatal.OppKillActions.SequenceEqual(rows[1].Actions) && fatal.AvoidableBoardLethalFatal == true &&
                     fatal.PreventingLine.Length == 2, JsonSerializer.Serialize(fatal, AutoJson));
             });
 
@@ -1033,7 +1091,7 @@ internal static partial class TurnValueExperiment
                 var row = Script(game, End, End).First();
                 Require(row.TelemetryErrorCount == 0 && !row.DiedNextTurn &&
                     row.EndOppKnownBoardRawDmg == row.EndOwnEffHp && row.EndOwnEffHp == 4 &&
-                    row.OppKnownBoardLethal && !row.OppKnownBoardNoHpLethal, JsonSerializer.Serialize(row, AutoJson));
+                    row.OppKnownBoardLethal == true && row.OppKnownBoardNoHpLethal == false, JsonSerializer.Serialize(row, AutoJson));
             });
 
             Verify("board_allowlist_and_random_replay", () =>
@@ -1102,7 +1160,7 @@ internal static partial class TurnValueExperiment
                 var row = Script(game, End, g => Simulation.Legal(g).Single(t => t.PlayerTaskType == PlayerTaskType.PLAY_CARD &&
                     t.Source.Card.Id == "CS2_029" && t.ActionTarget == g.CurrentOpponent.Hero)).First();
                 Require(row.DiedNextTurn && row.OppPlayedCardForKill && row.OppKillActions.Length == 1 &&
-                    !row.OppKnownBoardLethal && !row.AvoidableBoardLethalFatal, JsonSerializer.Serialize(row, AutoJson));
+                    row.OppKnownBoardLethal == false && row.AvoidableBoardLethalFatal == false, JsonSerializer.Serialize(row, AutoJson));
             });
 
             Verify("output_paths", () =>

@@ -18,6 +18,9 @@ internal static partial class TurnValueExperiment
     private static int ReplayFile(string[] args)
     {
         var options = V7Options(args);
+        bool skipPostgameSearch = Flag("skip_postgame_search");
+        if (options.ContainsKey("skip_postgame_search") && string.IsNullOrWhiteSpace(options.GetValueOrDefault("turn_log")))
+            throw new InvalidDataException("skip_postgame_search requires a complete duel with turn_log.");
         var plan = MatchPlan.Read(options) ?? throw new ArgumentException("Expected matchups=plan.json");
         var run = new AutoRun(options, 1, plan);
         AutoDuelGame ReadDuel(string line)
@@ -63,12 +66,13 @@ internal static partial class TurnValueExperiment
                 foreach (var line in File.ReadLines(input))
                 {
                     foreach (var turn in ReplayDuel(run, ReadDuel(line), probes: verifyAllRoots ? Console.Out : null,
-                        decisionViews: decisionViews))
+                        decisionViews: decisionViews, skipPostgameSearch: skipPostgameSearch))
                         AutoWrite(output, turn);
                     count++;
                 }
                 if (count == 0) throw new InvalidDataException("Empty duel input.");
                 File.Move(pending, path);
+                if (skipPostgameSearch) Console.WriteLine("SKIPPED postgame lethal and defense searches");
                 Console.WriteLine($"PASS duels={count}");
             }
             finally { File.Delete(pending); }
@@ -97,7 +101,7 @@ internal static partial class TurnValueExperiment
     }
 
     private static AutoAutopsyTurn[] ReplayDuel(AutoRun run, AutoDuelGame item, TextWriter failedPrefix = null,
-        TextWriter probes = null, bool decisionViews = false)
+        TextWriter probes = null, bool decisionViews = false, bool skipPostgameSearch = false)
     {
         var (primary, opponent) = run.DeckPair(item.Seed);
         if (item.Seat is not (1 or 2) || item.DecisionTimes is not { Count: > 0 } ||
@@ -157,7 +161,7 @@ internal static partial class TurnValueExperiment
             trace.TurnsSeat1 != item.TurnsSeat1 || trace.TurnsSeat2 != item.TurnsSeat2 ||
             trace.MissedFreeDamageSeat1 != item.MissedFreeDamageSeat1 || trace.MissedFreeDamageSeat2 != item.MissedFreeDamageSeat2)
             throw new InvalidDataException($"Duel {item.Seed}/{item.Seat} result mismatch.");
-        var rows = tracker.OnGameFinished(item.Winner, item.Turns).ToArray();
+        var rows = tracker.OnGameFinished(item.Winner, item.Turns, skipPostgameSearch).ToArray();
         CheckReplayTurns(item, rows, failure);
         if (decisionViews && (rows.Any(row => row.DecisionViews?.Count != row.ActionCount) ||
             !rows.SelectMany(row => row.DecisionViews).Select(view => view.ActorSeat)
