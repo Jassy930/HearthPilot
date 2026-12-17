@@ -15,6 +15,7 @@ internal static partial class TurnValueExperiment
         foreach (int seat in new[] { 1, 2 })
         {
             OffTurnChoice(seat);
+            OffTurnRewind(seat);
             var baseline = Search(seat);
             Require(baseline.SequenceEqual(Search(seat, discount: true)), "Hidden cost changed a Gumbel input.");
             Require(baseline.SequenceEqual(Search(seat, swap: true)), "Hidden slot changed a Gumbel input.");
