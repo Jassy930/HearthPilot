@@ -155,6 +155,15 @@ class EntityState:
     def itag(self, name, default=0):
         return _to_int(self.tags.get(name), default)
 
+    def is_secret(self, source_zone=""):
+        return (self.itag("SECRET") == 1 or
+                ("SECRET" in (source_zone, self.tag("ZONE")) and
+                 self.itag("QUEST") != 1 and not self.itag("QUEST_PROGRESS_TOTAL")))
+
+    def revealed_secret(self):
+        return (self.tag("ZONE") in ("PLAY", "GRAVEYARD") and
+                self.card_id not in ("", "UNKNOWN", "INVALID", "UNKNOWN_SECRET"))
+
 
 @dataclass
 class _ActionBlock:
@@ -517,7 +526,7 @@ class PowerLogTracker:
             self._record_cthun_cast(source_player, progress_card)
         if (src_id and block in ("PLAY", "POWER") and
                 fields.get("TriggerKeyword") not in ("TRADE", "TRADE_CARD", "TRADEABLE")):
-            self._spell_casts[self.block_depth] = (src_id, source_player)
+            self._spell_casts[self.block_depth] = (src_id, source_player, source_zone)
         if block == "ATTACK" and src_id and dst_id:
             self.last_attack = (self.input_serial, src_id, dst_id)
         if block in ("DECK_ACTION", "TRADE") and src_id:
@@ -603,7 +612,8 @@ class PowerLogTracker:
         if self._cthun_attack is not None and self._cthun_attack[0] == self.block_depth:
             self._cthun_attack = None
         cast = self._spell_casts.pop(self.block_depth, None)
-        if cast is not None:
+        # 同一法术的内层 POWER 可能早于外层 PLAY 的奥秘标签和移区。
+        if cast is not None and not any(outer[0] == cast[0] for outer in self._spell_casts.values()):
             self._finish_spell_cast(*cast, action)
         if action is None or action.depth != self.block_depth:
             return
@@ -612,7 +622,7 @@ class PowerLogTracker:
         for event in action.following_events:
             self._record_event(*event)
 
-    def _finish_spell_cast(self, eid, pid, action):
+    def _finish_spell_cast(self, eid, pid, source_zone, action):
         spell = self.entities.get(eid)
         if spell is None or spell.tag("CARDTYPE") != "SPELL":
             return
@@ -621,6 +631,9 @@ class PowerLogTracker:
                  (action.moved_to_deck and spell.itag("TRADEABLE") == 1))):
             return
         pid = pid or spell.itag("CONTROLLER")
+        # 未确认本人座位时也不能从暗置奥秘推断派系。公开触发后只采用明牌。
+        if pid != self.local_player_id and spell.is_secret(source_zone) and not spell.revealed_secret():
+            return
         school = spell.tag("SPELL_SCHOOL")
         school_id = SPELL_SCHOOLS.get(school, _to_int(school))
         if pid in self.spell_schools and 1 <= school_id <= 7 and school_id not in self.spell_schools[pid]:
@@ -672,13 +685,12 @@ class PowerLogTracker:
         target_zone = action.target_zone or dst.tag("ZONE")
         target_kind = (0 if not dst.id else 1 if target_type == "HERO" else 3 if target_zone == "PLAY"
                        else 5 if target_zone == "HAND" else 6)
-        secret = kind == 1 and (src.itag("SECRET") == 1 or
-                  (src.tag("ZONE") == "SECRET" and src.itag("QUEST") != 1 and not src.itag("QUEST_PROGRESS_TOTAL")))
+        secret = kind == 1 and src.is_secret()
         if kind == 1 and action.from_hand and source_type != "HERO_POWER":
             played_card = action.played_card
             card = _event_card_id(played_card, source_type)
             if (played_card and played_card not in ("UNKNOWN", "UNKNOWN_SECRET", "INVALID")
-                    and (not secret or pid == self.local_player_id or src.tag("ZONE") != "SECRET")):
+                    and (not secret or pid == self.local_player_id or src.revealed_secret())):
                 self.played_cards_by_turn.setdefault((pid, action.turn), []).append((src.id, played_card))
                 self.dirty = True
             if not action.board_play_invalidated and source_type == "MINION" and src.tag("ZONE") == "PLAY":
