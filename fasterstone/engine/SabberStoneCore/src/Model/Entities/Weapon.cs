@@ -103,7 +103,8 @@ namespace SabberStoneCore.Model.Entities
 			get => base.ToBeDestroyed;
 			set
 			{
-				(Game.ClearWeapons ??= new System.Collections.Generic.List<int>()).Add(Controller.Hero.Id);
+				if (value)
+					(Game.ClearWeapons ??= new System.Collections.Generic.List<int>()).Add(Id);
 				base.ToBeDestroyed = value;
 			}
 		}
