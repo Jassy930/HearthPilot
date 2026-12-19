@@ -1572,7 +1572,7 @@ namespace SabberStoneCore.Model
 			c.TemporaryMana = 0;
 
 			// overload
-			c.OverloadLocked = c.OverloadOwed;
+			c.OverloadLocked = Math.Min(c.OverloadOwed, c.BaseMana);
 			c.OverloadOwed = 0;
             TemporaryRules.ControllerStart(c);
 
